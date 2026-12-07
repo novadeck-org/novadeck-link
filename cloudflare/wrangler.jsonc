@@ -20,7 +20,7 @@
       "preview_urls": false,
       "routes": [{ "pattern": "*.novadeck.link/*", "zone_name": "novadeck.link" }],
       "durable_objects": { "bindings": [{ "name": "SLOT", "class_name": "SlotObject" }] },
-      "vars": { "MODE": "open", "DOMAIN": "novadeck.link", "COMMIT": "dev" },
+      "vars": { "MODE": "open", "DOMAIN": "novadeck.link", "ORIGIN": "", "COMMIT": "dev" },
       "observability": { "enabled": false, "logs": { "enabled": false } }
     }
   }
