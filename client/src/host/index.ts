@@ -9,6 +9,7 @@ import {
   beatMs,
   channelVersions,
   Close,
+  guest as guestPolicy,
   host as policy,
   manifestMax,
   minimumCap,
@@ -157,7 +158,8 @@ class HostImpl implements Host {
     // trailing slash, upper case or `:443` would otherwise fail every handshake.
     const origin = serializeOrigin(options.origin)
     if (origin === null) throw new TypeError(`origin isn't an http(s) origin: ${options.origin}`)
-    this.o = { ...options, origin }
+    // Contract 2 §2.5: the guest takes at most 40 MiB in one message, so no budget goes past it.
+    this.o = { ...options, origin, maxSend: Math.min(options.maxSend, guestPolicy.maxReceive) }
     this.clock = options.clock ?? realClock
   }
 

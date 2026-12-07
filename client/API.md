@@ -442,7 +442,7 @@ export type HostEvent =
 ## What the host side needs from the runner
 
 - The host key and slot key (store, migration), the slot, the slot's origin, and the data URL.
-- `maxSend`: its snapshot size + 8 MiB.
+- `maxSend`: its snapshot size + 8 MiB (the library caps it at 40 MiB, the guest's fixed limit; contract 2 §2.5).
 - For wire: `serveChannel` as above, with a key-row lookup and `runner.device` record checks.
 - For bootstrap: `device`, `signIn` (the shared sign-in core), `manifest`, `file`, `signOut`.
 - Revocation calls `host.closeDevice(id)`; turning off calls `host.closeAll()`.
