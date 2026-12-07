@@ -63,6 +63,6 @@ older computers.
   `ORIGIN=http://{slot}.localhost:<port>`), and `test/real/host.mjs`, a host on the channel
   library's host role serving a small app; `single.spec.ts` runs an owner-mode single-layout relay
   through a rebind. `RELAY_DIR` and `LINK_CLIENT_HOST` point at another relay repo or host role
-  entry, and `pnpm build --client <guest entry>` builds against another client.
+  entry (a relay that takes a same-minute rebind, contract 1 draft 3 or later), and `pnpm build --client <guest entry>` builds against another client.
 - `pnpm test:ci`: what CI runs, after `pnpm -r build`: typecheck, units, then both browser suites on
   Chromium and WebKit (`playwright install --with-deps chromium webkit` first). Firefox stays local.
