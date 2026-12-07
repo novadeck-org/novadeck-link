@@ -50,3 +50,9 @@ older computers.
 - `pnpm test:e2e`: Chromium, Firefox and WebKit against `test/stub/server.mjs`, a stub relay and
   host speaking HTTP to the stub client (WebKit needs `libavif16` on Linux). Per-slot origins are `http://<slot>.localhost:<port>`, single-origin is
   `http://localhost:<port>`.
+- `pnpm test:real`: end to end, after `pnpm build`: the real `/client.js` in Chromium, Firefox and
+  WebKit, the Node relay (`node/src/main.ts`, started on `RELAY_PORT`, default 8788, wildcard with
+  `ORIGIN=http://{slot}.localhost:<port>`), and `test/real/host.mjs`, a host on the channel
+  library's host role serving a small app. Until the packages share a workspace, `RELAY_DIR` names
+  the repo holding `node/` and `LINK_CLIENT_HOST` the host role's entry, and `pnpm build --client
+  <guest entry>` builds against a given client.

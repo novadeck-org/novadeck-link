@@ -15,7 +15,8 @@
     "add-frame": "node scripts/add-frame.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.sw.json && tsc --noEmit -p tsconfig.test.json",
     "test": "vitest run",
-    "test:e2e": "node scripts/build.mjs --stub && playwright test"
+    "test:e2e": "node scripts/build.mjs --stub && playwright test",
+    "test:real": "playwright test -c playwright.real.config.ts"
   },
   "dependencies": {
     "jsqr": "1.4.0"
