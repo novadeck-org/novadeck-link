@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// §1.9, §1.11, §1.12: drain, owner mode, unconfigured, and the single layout's binding.
+import assert from "node:assert/strict";
+import { after, before, describe, it } from "node:test";
+import { computer, dial, DOMAIN, get, Guest, Host, hostName, pair, SECRET, Sock, startRelay, type Computer, type Relay } from "../src/harness.ts";
+
+const FAST = { TEST_TIMESCALE: "10", IP_RATE: "1000000" };
+
+describe("drain at the front", () => {
+  let relay: Relay;
+  before(async () => (relay = await startRelay({ ...FAST, MODE: "open", DOMAIN, DRAIN: "1" })));
+  after(() => relay.stop());
+
+  it("every upgrade is accepted, then closed 4007 drained", async () => {
+    const c = computer();
+    for (const s of [new Host(relay, c), new Guest(relay, hostName(c), c.knock), dial(relay, hostName(c), "x")]) {
+      await s.opened;
+      assert.deepEqual(await s.closedWithin(), { code: 4007, reason: "drained" });
+    }
+  });
+
+  it("/version, /r1/state and the loader answer with drained: true", async () => {
+    const c = computer();
+    assert.equal(JSON.parse((await get(relay, hostName(c), "/version")).text).drained, true);
+    assert.equal(JSON.parse((await get(relay, hostName(c), "/r1/state")).text).drained, true);
+    assert.equal((await get(relay, hostName(c), "/")).status, 200);
+  });
+});
+
+describe("owner mode, wildcard", () => {
+  let relay: Relay;
+  before(async () => (relay = await startRelay({ ...FAST, MODE: "owner", DOMAIN, ADMIT_SECRET: SECRET })));
+  after(() => relay.stop());
+
+  it("refuses a wrong or missing secret with 401 secret", async () => {
+    const c = computer();
+    for (const secret of [undefined, SECRET + "x", SECRET.slice(0, -1), SECRET + "\n"]) {
+      const r = await new Host(relay, c, { secret }).refused;
+      assert.equal(`${r.status} ${r.reason}`, "401 secret", JSON.stringify(secret));
+    }
+  });
+
+  it("admits the right secret, and any number of computers on their own slots", async () => {
+    const a = computer();
+    const b = computer();
+    const ha = new Host(relay, a, { secret: SECRET });
+    const hb = new Host(relay, b, { secret: SECRET });
+    await ha.opened;
+    await hb.opened;
+    const p = await pair(relay, hb, b);
+    for (const s of [p.guest, p.data, ha, hb]) s.close();
+  });
+
+  it("/version says owner, wildcard, no slot", async () => {
+    const v = JSON.parse((await get(relay, hostName(computer()), "/version")).text);
+    assert.equal(v.mode, "owner");
+    assert.equal(v.layout, "wildcard");
+    assert.equal(v.slot, null);
+  });
+});
+
+describe("a missing MODE means owner mode", () => {
+  let relay: Relay;
+  before(async () => (relay = await startRelay({ ...FAST, DOMAIN, ADMIT_SECRET: SECRET })));
+  after(() => relay.stop());
+
+  it("refuses a host without the secret", async () => {
+    const r = await new Host(relay, computer()).refused;
+    assert.equal(`${r.status} ${r.reason}`, "401 secret");
+    const v = JSON.parse((await get(relay, hostName(computer()), "/version")).text);
+    assert.equal(v.mode, "owner");
+    assert.equal(v.configured, true);
+  });
+});
+
+const unconfigured: [string, Record<string, string>][] = [
+  ["owner mode with no secret", { DOMAIN }],
+  ["a secret under 32 bytes", { DOMAIN, ADMIT_SECRET: "x".repeat(31) }],
+  ["an unknown mode", { DOMAIN, MODE: "public", ADMIT_SECRET: SECRET }],
+  ["a cap below the floor", { DOMAIN, MODE: "open", CAP: String(2.5 * 1024 * 1024 - 1) }],
+  ["open mode on a single origin", { MODE: "open" }],
+];
+for (const [name, env] of unconfigured) {
+  describe(`unconfigured: ${name}`, () => {
+    let relay: Relay;
+    before(async () => (relay = await startRelay({ ...FAST, ...env })));
+    after(() => relay.stop());
+
+    it("refuses admission 503 unconfigured; closes a guest 4003 unconfigured; answers /version, /r1/state and the loader", async () => {
+      const c = computer();
+      const host = env.DOMAIN ? hostName(c) : "relay.example";
+      const h = await new Host(relay, c, { host, origin: `https://${host}`, secret: env.ADMIT_SECRET }).refused;
+      assert.equal(`${h.status} ${h.reason}`, "503 unconfigured");
+      const d = await dial(relay, host, "x").refused;
+      assert.equal(`${d.status} ${d.reason}`, "503 unconfigured");
+      const g = new Guest(relay, host, c.knock);
+      await g.opened;
+      assert.deepEqual(await g.closedWithin(), { code: 4003, reason: "unconfigured" });
+      assert.equal(JSON.parse((await get(relay, host, "/version")).text).configured, false);
+      assert.equal(JSON.parse((await get(relay, host, "/r1/state")).text).configured, false);
+      assert.equal((await get(relay, host, "/")).status, 200);
+      assert.equal((await get(relay, host, "/elsewhere")).status, 503);
+    });
+  });
+}
+
+describe("single layout (owner mode, one origin)", () => {
+  let relay: Relay;
+  const HOST = "relay.example.workers.dev";
+  const ORIGIN = `https://${HOST}`;
+  const as = (c: Computer, o: { rebind?: string | null; secret?: string } = {}) =>
+    new Host(relay, c, { host: HOST, origin: ORIGIN, secret: o.secret ?? SECRET, rebind: o.rebind });
+  const version = async () => JSON.parse((await get(relay, HOST, "/version")).text);
+  before(async () => (relay = await startRelay({ ...FAST, MODE: "owner", ADMIT_SECRET: SECRET })));
+  after(() => relay.stop());
+
+  const a = computer();
+  const b = computer();
+  const z = computer();
+
+  it("starts unbound; the first admitted slot takes the binding", async () => {
+    let v = await version();
+    assert.equal(v.layout, "single");
+    assert.equal(v.slot, null);
+    const h = as(a);
+    await h.opened;
+    v = await version();
+    assert.equal(v.slot, a.slot);
+    const p = await pair(relay, h, a, HOST);
+    for (const s of [p.guest, p.data]) s.close();
+    h.close();
+  });
+
+  it("another slot without a rebind: 403 not-this-relay", async () => {
+    const r = await as(b).refused;
+    assert.equal(`${r.status} ${r.reason}`, "403 not-this-relay");
+  });
+
+  it("a rebind whose expected slot doesn't match: 409 conflict, and the current host still serves a guest", async () => {
+    const h = as(a);
+    await h.opened;
+    const r = await as(b, { rebind: z.slot }).refused;
+    assert.equal(`${r.status} ${r.reason}`, "409 conflict");
+    const r2 = await as(b, { rebind: "" }).refused;
+    assert.equal(`${r2.status} ${r2.reason}`, "409 conflict");
+    assert.equal((await version()).slot, a.slot);
+    const p = await pair(relay, h, a, HOST);
+    for (const s of [p.guest, p.data, h]) s.close();
+  });
+
+  it("a rebind from the bound slot moves it; the old slot's sockets close 4003 rebound", async () => {
+    const h = as(a);
+    await h.opened;
+    const p = await pair(relay, h, a, HOST);
+    // the binding last moved in this minute: a move needs a later admission minute
+    const { minuteNow } = await import("../src/r1.ts");
+    const hb = new Host(relay, b, { host: HOST, origin: ORIGIN, secret: SECRET, rebind: a.slot, minute: minuteNow() + 1 });
+    await hb.opened;
+    assert.deepEqual(await h.closedWithin(), { code: 4003, reason: "rebound" });
+    assert.deepEqual(await p.guest.closedWithin(), { code: 4003, reason: "rebound" });
+    assert.equal((await version()).slot, b.slot);
+    // a retry of the same rebind is acknowledged (already bound to this slot)
+    const again = new Host(relay, b, { host: HOST, origin: ORIGIN, secret: SECRET, rebind: a.slot, minute: minuteNow() + 1 });
+    await again.opened;
+    const q = await pair(relay, again, b, HOST);
+    for (const s of [q.guest, q.data, again, hb]) s.close();
+  });
+
+  it("a rebind admission from a minute at or before the binding's last move: 409 replay", async () => {
+    const { minuteNow } = await import("../src/r1.ts");
+    const r = await new Host(relay, a, { host: HOST, origin: ORIGIN, secret: SECRET, rebind: b.slot, minute: minuteNow() }).refused;
+    assert.equal(`${r.status} ${r.reason}`, "409 replay");
+  });
+
+  it("the binding survives a restart", async (t) => {
+    if (process.env.RELAY_TARGET === "cloudflare") return t.skip("a build test on Node");
+    await relay.restart();
+    assert.equal((await version()).slot, b.slot);
+  });
+
+  it("guests on a single origin belong to the bound slot", async () => {
+    const h = as(b);
+    await h.opened;
+    const p = await pair(relay, h, b, HOST);
+    const wrong = new Guest(relay, HOST, a.knock);
+    assert.equal((await wrong.closedWithin()).code, 4002);
+    for (const s of [p.guest, p.data, h]) s.close();
+  });
+
+  it("a stranger's socket on a single origin gets nothing", async () => {
+    const s = new Sock(relay, HOST, "/r1/host", {});
+    assert.equal((await s.refused).status, 400);
+  });
+});

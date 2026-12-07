@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Starts the Node relay (node/src/main.ts) for the loader's end-to-end tests, serving this
+// package's dist/serve.js, and stops it (its own process only).
+import { spawn } from "node:child_process"
+import { mkdtempSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "../..")
+
+/** `RELAY_DIR` is the repo holding node/ (default: this one). */
+export const startRelay = async ({ port, layout = "wildcard", secret }) => {
+  const repo = process.env.RELAY_DIR ?? join(root, "..")
+  const env = {
+    PATH: process.env.PATH,
+    HOME: process.env.HOME,
+    PORT: String(port),
+    HOST: "::",
+    LOADER_MODULE: join(root, "dist/serve.js"),
+    STATE_DIR: mkdtempSync(join(process.env.SCRATCH ?? tmpdir(), "relay-state-")),
+    ...(layout === "wildcard"
+      ? { MODE: "open", DOMAIN: "localhost", ORIGIN: `http://{slot}.localhost:${port}` }
+      : { MODE: "owner", ORIGIN: `http://localhost:${port}`, ADMIT_SECRET: secret }),
+  }
+  const child = spawn(process.execPath, ["node/src/main.ts"], { cwd: repo, env, stdio: ["ignore", "pipe", "pipe"] })
+  let output = ""
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`the relay didn't start:\n${output}`)), 15_000)
+    const read = (chunk) => {
+      output += chunk
+      if (output.includes("listening on")) {
+        clearTimeout(timer)
+        resolve()
+      }
+    }
+    child.stdout.on("data", read)
+    child.stderr.on("data", read)
+    child.on("exit", (code) => reject(new Error(`the relay exited (${code}):\n${output}`)))
+  })
+  return {
+    output: () => output,
+    stop: () =>
+      new Promise((resolve) => {
+        if (child.exitCode !== null) return resolve()
+        child.on("exit", resolve)
+        child.kill("SIGTERM")
+      }),
+  }
+}

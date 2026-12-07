@@ -3,3 +3,6 @@ dist/
 .wrangler/
 *.log
 .dev.vars
+state/
+test-results/
+playwright-report/

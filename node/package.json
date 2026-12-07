@@ -1,0 +1,24 @@
+{
+  "name": "@novadeck-link/relay-node",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-or-later",
+  "description": "The novadeck-link relay on Node, with ws.",
+  "type": "module",
+  "imports": {
+    "#loader": "./src/loader.ts"
+  },
+  "scripts": {
+    "start": "node src/main.ts",
+    "typecheck": "tsc -p .",
+    "test": "node --test --test-concurrency=1 'test/*.test.ts'"
+  },
+  "dependencies": {
+    "@novadeck-link/relay": "workspace:*",
+    "ws": "8.23.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "@types/ws": "8.18.2"
+  }
+}

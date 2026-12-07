@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": [
+      "es2024",
+      "webworker"
+    ]
+  },
+  "include": [
+    "src/sw",
+    "src/shared"
+  ],
+  "exclude": []
+}

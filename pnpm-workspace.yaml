@@ -1,6 +1,9 @@
 packages:
   - client
   - loader
+  - relay
   - node
   - cloudflare
   - contract-tests
+allowBuilds:
+  esbuild: true

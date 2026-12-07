@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// A stub relay and host for the loader's browser tests: it serves `dist/serve.js` as the relay
+// does, a `/version` the test controls, and the stub client's `/__stub/*` calls answered as a
+// host would, with an app build the test controls.
+import { createHash, randomBytes } from "node:crypto"
+import http from "node:http"
+import { dirname, join } from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "../..")
+
+export const hostKeyA = Buffer.alloc(32, 7).toString("base64url")
+export const hostKeyB = Buffer.alloc(32, 9).toString("base64url")
+export const slotA = "abcdefghijklmnopqrstuvwxyz"
+export const slotB = "zyxwvutsrqponmlkjihgfedcba"
+
+const sha = (bytes) => createHash("sha256").update(bytes).digest("hex")
+
+/** An app build as the host would describe it, with `label` in its asset. */
+export const appBuild = (label, { policy = true } = {}) => {
+  const csp = "default-src 'none'; script-src 'self'; connect-src 'self'; frame-src 'self'; style-src 'self'"
+  const index = Buffer.from(
+    `<!doctype html><html><head><meta charset="utf-8">${policy ? `<meta http-equiv="Content-Security-Policy" content="${csp}">` : ""}<title>App</title><script type="module" src="./app.js"></script></head><body><p id="app">starting</p></body></html>`,
+  )
+  const app = Buffer.from(`
+const out = document.getElementById("app")
+const client = await import("/client.js")
+const asset = await (await fetch("./asset.txt")).text()
+const answer = await fetch("./index.html")
+window.__app = { asset, api: client.apiVersion, controlled: !!navigator.serviceWorker.controller, headers: Object.fromEntries(answer.headers) }
+out.textContent = "App running " + asset
+out.dataset.build = asset
+`)
+  const files = {
+    "index.html": {
+      bytes: index,
+      headers: {
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Security-Policy": `${csp}; frame-ancestors 'none'`,
+        "Cross-Origin-Opener-Policy": "same-origin",
+        "X-Frame-Options": "SAMEORIGIN",
+        "Set-Cookie": "dropped=1",
+      },
+    },
+    "app.js": { bytes: app, headers: { "Content-Type": "text/javascript; charset=utf-8" } },
+    "asset.txt": { bytes: Buffer.from(label), headers: { "Content-Type": "text/plain; charset=utf-8" } },
+  }
+  return {
+    files,
+    manifest: {
+      build: label,
+      files: Object.entries(files).map(([path, f]) => ({ path, size: f.bytes.length, sha256: sha(f.bytes), headers: f.headers })),
+    },
+  }
+}
+
+export const startStub = async () => {
+  const { serveLoader, loader } = await import(pathToFileURL(join(root, "dist/serve.js")).href)
+  const state = {
+    layout: "wildcard",
+    slot: null,
+    configured: true,
+    drained: false,
+    versionDown: false,
+    hostHere: true,
+    hostKey: hostKeyA,
+    codes: new Set(["GOODCODE00000000"]),
+    devices: new Set(),
+    build: appBuild("build-1"),
+    requests: [],
+  }
+  const code = () => {
+    const made = randomBytes(8).toString("hex").toUpperCase()
+    state.codes.add(made)
+    return made
+  }
+  const json = (res, status, value) => {
+    res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" })
+    res.end(JSON.stringify(value))
+  }
+  const bodyOf = (req) =>
+    new Promise((resolve) => {
+      let text = ""
+      req.on("data", (d) => (text += d))
+      req.on("end", () => resolve(text ? JSON.parse(text) : {}))
+    })
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, "http://x")
+    state.requests.push(url.pathname)
+    if (url.pathname === "/version") {
+      if (state.versionDown) {
+        req.socket.destroy()
+        return
+      }
+      return json(res, 200, {
+        relay: "stub",
+        commit: "stub",
+        protocols: ["r1"],
+        channels: loader.channelVersions,
+        mode: "open",
+        layout: state.layout,
+        configured: state.configured,
+        drained: state.drained,
+        time: Date.now(),
+        slot: state.layout === "single" ? state.slot : null,
+        loader: loader.commit,
+      })
+    }
+    if (url.pathname.startsWith("/__stub/")) {
+      const what = url.pathname.slice("/__stub/".length)
+      if (what === "host") return json(res, 200, { here: state.hostHere })
+      if (what === "handshake") return json(res, 200, { ok: (await bodyOf(req)).hostKey === state.hostKey })
+      if (what === "sign-in") {
+        const { code: given } = await bodyOf(req)
+        if (!state.codes.delete(given)) return json(res, 200, { ok: false, reason: "code" })
+        const id = randomBytes(16).toString("base64url")
+        state.devices.add(id)
+        return json(res, 200, { ok: true, id })
+      }
+      if (what === "hello") return json(res, 200, { ok: state.devices.has((await bodyOf(req)).id) })
+      if (what === "manifest") return json(res, 200, state.build.manifest)
+      if (what === "file") {
+        const file = state.build.files[url.searchParams.get("path")]
+        if (!file) return json(res, 404, {})
+        res.writeHead(200, { "content-type": "application/octet-stream" })
+        return res.end(file.bytes)
+      }
+    }
+    const answer = serveLoader(req.method, url.pathname)
+    if (!answer) {
+      res.writeHead(404, { "content-type": "text/plain" })
+      return res.end("relay 404")
+    }
+    res.writeHead(answer.status, answer.headers)
+    res.end(answer.body ? Buffer.from(answer.body) : undefined)
+  })
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const port = server.address().port
+  return {
+    state,
+    port,
+    loader,
+    code,
+    /** The page's address: `<slot>.localhost` per slot, `localhost` in single-origin mode. */
+    origin: (slot) => (slot ? `http://${slot}.localhost:${port}` : `http://localhost:${port}`),
+    close: () => new Promise((resolve) => server.close(resolve)),
+  }
+}
+
+// Run by hand: `node test/stub/server.mjs` serves until stopped, on the port it prints.
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const stub = await startStub()
+  console.log(`stub relay on ${stub.origin(slotA)}/#t1.${hostKeyA}.GOODCODE00000000`)
+}
