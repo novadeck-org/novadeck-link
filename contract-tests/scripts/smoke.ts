@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// A post-deploy smoke check of a live open-mode wildcard relay, on a fresh throwaway slot:
+// /version, /r1/state, the loader's `/`, a host's admission and `ping`, a guest's knock, a pair
+// with `ready` on both, 1 MiB each way with receipts, a close crossing, and how late each close
+// arrived. Prints one JSON report; exits 1 if any step fails.
+//
+//   node scripts/smoke.ts                                  # https://{slot}.novadeck.link
+//   node scripts/smoke.ts --origin 'https://{slot}.example.net'
+//   node scripts/smoke.ts --origin 'http://{slot}.localhost:8789' --connect 127.0.0.1:8789
+//
+// --connect sends every request to that address with the slot's Host header (local runs only).
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { randomBytes } from "node:crypto";
+import WebSocket from "ws";
+import { admitHeader, b64u, knockOf, minuteNow, newSlotKey, slotOf } from "../src/r1.ts";
+
+const arg = (name: string, fallback: string | null = null): string | null => {
+  const i = process.argv.indexOf(name);
+  return i >= 0 ? (process.argv[i + 1] ?? null) : fallback;
+};
+const template = arg("--origin", "https://{slot}.novadeck.link")!;
+const connect = arg("--connect");
+
+const key = newSlotKey();
+const slot = slotOf(key.publicKey);
+const hostKey = randomBytes(32);
+const knock = knockOf(hostKey);
+const origin = template.replace("{slot}", slot);
+const url = new URL(origin);
+const target = connect ? `${url.protocol}//${connect}` : origin;
+const wsBase = target.replace(/^http/, "ws");
+const report: Record<string, unknown> = { origin, steps: {} };
+const steps = report.steps as Record<string, unknown>;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+function get(path: string): Promise<{ status: number; headers: Record<string, unknown>; body: string }> {
+  const t = new URL(path, target);
+  const req = (t.protocol === "https:" ? httpsRequest : httpRequest)(t, { headers: { host: url.host } });
+  return new Promise((resolve, reject) => {
+    req.on("response", (res) => {
+      let body = "";
+      res.on("data", (d: Buffer) => (body += d.toString()));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }));
+    });
+    req.on("error", reject);
+    req.setTimeout(10_000, () => req.destroy(new Error("timeout")));
+    req.end();
+  });
+}
+
+class Sock {
+  readonly ws: WebSocket;
+  readonly inbox: (string | Buffer)[] = [];
+  received = 0;
+  closeAt = 0;
+  closeFrame: { code: number; reason: string } | null = null;
+  readonly opened: Promise<void>;
+  readonly closed: Promise<{ code: number; reason: string }>;
+  private waiters: (() => void)[] = [];
+  constructor(path: string, headers: Record<string, string> = {}) {
+    // closeTimeout: end the TCP 2 s after the close handshake, as browsers do (PROTOCOL §1.13).
+    this.ws = new WebSocket(wsBase + path, { headers: { host: url.host, ...headers }, perMessageDeflate: false, closeTimeout: 2000 } as ConstructorParameters<typeof WebSocket>[2]);
+    this.opened = new Promise((resolve, reject) => {
+      this.ws.once("open", () => resolve());
+      this.ws.once("unexpected-response", (_q, res) => reject(new Error(`refused ${res.statusCode} ${res.headers["novadeck-tunnel-reason"] ?? ""}`)));
+      this.ws.once("error", reject);
+    });
+    this.closed = new Promise((resolve) => this.ws.once("close", (code, reason) => resolve({ code, reason: reason.toString() })));
+    this.ws.on("message", (d: Buffer, binary: boolean) => {
+      if (binary) this.received += d.length;
+      this.inbox.push(binary ? d : d.toString());
+      for (const w of this.waiters.splice(0)) w();
+    });
+    // The close frame's own arrival, before any TCP end (ws's receiver emits 'conclude').
+    this.opened.then(() => {
+      const r = (this.ws as unknown as { _receiver?: { on(e: string, f: (code: number, r: Buffer) => void): void } })._receiver;
+      r?.on("conclude", (code: number, reason: Buffer) => {
+        this.closeAt = Date.now();
+        this.closeFrame = { code, reason: reason.toString() };
+      });
+    }, () => {});
+  }
+  async text(ms = 10_000): Promise<string> {
+    const end = Date.now() + ms;
+    for (;;) {
+      const i = this.inbox.findIndex((m) => typeof m === "string");
+      if (i >= 0) return this.inbox.splice(i, 1)[0] as string;
+      if (Date.now() > end) throw new Error("no text within " + ms + " ms");
+      await new Promise<void>((r) => {
+        this.waiters.push(r);
+        setTimeout(r, 100);
+      });
+    }
+  }
+}
+
+async function step<T>(name: string, f: () => Promise<T>): Promise<T> {
+  const t0 = Date.now();
+  try {
+    const v = await f();
+    // Only plain facts go in the report, never the sockets a step hands on.
+    const facts = v instanceof Sock || !v || typeof v !== "object" ? {} : Object.fromEntries(Object.entries(v).filter(([, x]) => !(x instanceof Sock)));
+    steps[name] = { ok: true, ms: Date.now() - t0, ...facts };
+    return v;
+  } catch (e) {
+    steps[name] = { ok: false, ms: Date.now() - t0, error: String(e) };
+    throw e;
+  }
+}
+
+/** Send `total` bytes in 65,535-byte messages, acking at the far end per 256 KiB as contract 1 says. */
+async function move(from: Sock, to: Sock, total: number): Promise<{ bytes: number }> {
+  let step = 0;
+  const onMsg = (_d: Buffer, binary: boolean) => {
+    if (!binary) return;
+    const k = Math.floor(to.received / (256 * 1024));
+    if (k > step) {
+      step = k;
+      to.ws.send("ack " + to.received);
+    }
+  };
+  to.ws.on("message", onMsg);
+  const start = to.received;
+  const chunk = randomBytes(65535);
+  for (let sent = 0; sent < total; sent += chunk.length) {
+    from.ws.send(chunk);
+    while (from.ws.bufferedAmount > 512 * 1024) await sleep(2);
+  }
+  const want = Math.ceil(total / chunk.length) * chunk.length;
+  const end = Date.now() + 20_000;
+  while (to.received - start < want && Date.now() < end) await sleep(10);
+  to.ws.off("message", onMsg);
+  if (to.received - start !== want) throw new Error(`got ${to.received - start} of ${want}`);
+  return { bytes: want };
+}
+
+let failed = false;
+const open: Sock[] = [];
+try {
+  await step("version", async () => {
+    const r = await get("/version");
+    const v = JSON.parse(r.body);
+    if (r.status !== 200 || v.relay !== "novadeck-link" || !v.configured || v.drained || v.layout !== "wildcard") throw new Error(`${r.status} ${r.body}`);
+    return { commit: v.commit, loader: v.loader, mode: v.mode, rate: v.rate, cap: v.cap, skewMs: Number(r.headers["novadeck-tunnel-time"]) - Date.now() };
+  });
+  await step("state", async () => {
+    const r = await get("/r1/state");
+    if (r.status !== 200) throw new Error(`${r.status} ${r.body}`);
+    return { body: JSON.parse(r.body) };
+  });
+  await step("loader", async () => {
+    const r = await get("/");
+    if (r.status !== 200) throw new Error(`${r.status}`);
+    return { bytes: r.body.length, contentType: r.headers["content-type"] };
+  });
+  const host = await step("host", async () => {
+    const h = new Sock("/r1/host", { "novadeck-tunnel-admit": admitHeader({ key, origin, minute: minuteNow(), knock }).header });
+    open.push(h);
+    await h.opened;
+    h.ws.send("ping");
+    if ((await h.text()) !== "pong") throw new Error("no pong");
+    return h;
+  });
+  const { guest, data } = await step("pair", async () => {
+    const guest = new Sock("/r1/guest");
+    open.push(guest);
+    await guest.opened;
+    guest.ws.send("knock " + b64u(knock));
+    const openMsg = await host.text();
+    if (!openMsg.startsWith("open ")) throw new Error("host got " + openMsg);
+    const data = new Sock("/r1/data", { "novadeck-tunnel-pair": openMsg.slice(5) });
+    open.push(data);
+    await data.opened;
+    const ready = await data.text();
+    if (!/^ready rate=\d+ burst=\d+ cap=\d+/.test(ready)) throw new Error("data got " + ready);
+    const g = await guest.text();
+    if (g !== "ready") throw new Error("guest got " + g);
+    return { guest, data, ready };
+  });
+  await step("host→guest 1 MiB", () => move(data, guest, 1024 * 1024));
+  await step("guest→host 1 MiB", () => move(guest, data, 1024 * 1024));
+  await step("close crosses", async () => {
+    const t0 = Date.now();
+    guest.ws.close(1000, "smoke");
+    const c = await Promise.race([data.closed, sleep(40_000).then(() => null)]);
+    if (!c || c.code !== 1000 || c.reason !== "smoke") throw new Error("data closed " + JSON.stringify(c ?? data.closeFrame));
+    return { frameMs: data.closeAt ? data.closeAt - t0 : null, closedMs: Date.now() - t0 };
+  });
+  await step("host closed", async () => {
+    const t0 = Date.now();
+    host.ws.close(1000);
+    await host.closed;
+    return { closedMs: Date.now() - t0 };
+  });
+} catch {
+  failed = true;
+} finally {
+  for (const s of open) if (s.ws.readyState <= 1) s.ws.terminate();
+}
+report.ok = !failed;
+console.log(JSON.stringify(report, null, 2));
+process.exit(failed ? 1 : 0);
