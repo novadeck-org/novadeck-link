@@ -2,19 +2,22 @@
 // The host role (Node, in Novadeck's runner): data dials, the channel's responder side, the
 // per-device limit, the slot-wide heartbeat with proof, budgets, and the bootstrap server.
 
-import { b64u, equal, fromB64u, random, type Bytes } from "../bytes.ts"
+import { b64u, equal, fromB64u, random, utf8, type Bytes } from "../bytes.ts"
 import { encodeEnvelope, decodeEnvelope } from "../bootstrap.ts"
 import { SecureChannel, type ChannelEnd, type ControlFrame } from "../channel.ts"
 import {
   beatMs,
   channelVersions,
   Close,
+  guest as guestPolicy,
   host as policy,
+  manifestMax,
   minimumCap,
   oldestSafeVersion,
 } from "../constants.ts"
 import { encodeKeepalive } from "../frames.ts"
 import { HandshakeError, respond } from "../handshake.ts"
+import { serializeOrigin } from "../negotiate.ts"
 import type { KeyPair } from "../noise.ts"
 import {
   againMessage,
@@ -28,6 +31,7 @@ import {
   verifyP256,
   wireMessage,
 } from "../proofs.ts"
+import { Pacer } from "../pace.ts"
 import { parseReady, realClock, RelaySocket, type Clock, type Timer, type WebSocketLike } from "../relay.ts"
 
 export { admissionHeader, generateHostKey, generateSlotKey, knockOf, slotOf } from "./keys.ts"
@@ -74,12 +78,20 @@ export type SignInRequest = {
   readonly name: string
   readonly deviceId: string
   readonly publicKey: Uint8Array
-  readonly replaces?: { readonly deviceId: string; readonly checkReplaces: (oldPublicKey: Uint8Array) => boolean }
+  /** Already checked by the library before this call: the old device is known and unrevoked
+   *  (`device()` gave its key) and signed the new key over this connection. The runner checks its
+   *  own conditions (no `via`, this slot's origin) before the code, and answers `bad-proof` when
+   *  one fails, so nothing is spent. `checkReplaces` stays for older callers. */
+  readonly replaces?: {
+    readonly deviceId: string
+    readonly publicKey: Uint8Array
+    readonly checkReplaces: (oldPublicKey: Uint8Array) => boolean
+  }
 }
 
 export type SignInAnswer =
   | { readonly ok: true }
-  | { readonly refused: "known-key" | "code" }
+  | { readonly refused: "known-key" | "code" | "bad-proof" }
   | { readonly refused: "refused"; readonly words: string }
 
 type MaybePromise<T> = T | Promise<T>
@@ -142,7 +154,12 @@ class HostImpl implements Host {
 
   constructor(options: HostOptions) {
     if (!(options.maxSend > 0)) throw new TypeError("maxSend must be positive")
-    this.o = options
+    // The prologue binds the origin's serialization (contract 2 §2.2): a setting saved with a
+    // trailing slash, upper case or `:443` would otherwise fail every handshake.
+    const origin = serializeOrigin(options.origin)
+    if (origin === null) throw new TypeError(`origin isn't an http(s) origin: ${options.origin}`)
+    // Contract 2 §2.5: the guest takes at most 40 MiB in one message, so no budget goes past it.
+    this.o = { ...options, origin, maxSend: Math.min(options.maxSend, guestPolicy.maxReceive) }
     this.clock = options.clock ?? realClock
   }
 
@@ -290,7 +307,7 @@ class Connection {
     this.stage = "handshake"
     const deadlineAt = this.clock.now() + policy.modeDeadlineMs
     this.#deadline = this.clock.setTimeout(() => this.close(Close.lost, "timeout"), policy.modeDeadlineMs)
-    const pace = { rate: rate * policy.paceFactor, burst: burst * policy.paceFactor }
+    const pacer = new Pacer({ rate, burst }, this.clock)
     const o = this.host.o
     respond(this.socket, {
       hostKey: o.hostKey,
@@ -312,7 +329,9 @@ class Connection {
           transport: established.transport,
           clock: this.clock,
           maxReceive: policy.maxReceive,
-          pace,
+          pacer,
+          controls: ["mode", "answer"],
+          modeFirst: true,
           onMessage: (data) => this.#message(data),
           onControl: (frame) => this.#control(frame),
           onHeard: () => {
@@ -487,6 +506,18 @@ class Connection {
     this.#deadline = null
   }
 
+  /** Resolves when nothing waits in this connection's own queue, or after `maxMs`. */
+  #drained(maxMs: number): Promise<void> {
+    const until = this.clock.now() + maxMs
+    return new Promise((resolve) => {
+      const check = () => {
+        if (this.#isEnded() || this.channel === null || this.channel.queued === 0 || this.clock.now() >= until) return resolve()
+        this.clock.setTimeout(check, 20)
+      }
+      check()
+    })
+  }
+
   close(code: number = Close.normal, reason = ""): void {
     if (this.stage === "ended") return
     if (this.channel) this.channel.close(code, reason)
@@ -527,16 +558,23 @@ class Connection {
     try {
       switch (h["op"]) {
         case "hello": {
-          if (this.stage !== "proof") return reply({ refused: "bound" })
+          if (this.stage !== "proof" || this.#signingIn) return reply({ refused: "bound" })
           const deviceId = h["device"]
           const signature = typeof h["signature"] === "string" ? fromB64u(h["signature"]) : null
           if (typeof deviceId !== "string" || !isDeviceId(deviceId) || signature === null) return reply({ refused: "bad-proof" })
-          const answer = await handlers.device(deviceId)
+          // One authentication at a time: a hello and a sign-in racing would leave one unanswered.
+          this.#signingIn = true
+          let answer: DeviceAnswer
+          try {
+            answer = await handlers.device(deviceId)
+          } finally {
+            this.#signingIn = false
+          }
           if ("refused" in answer) return reply(answer.refused === "unknown" ? { refused: "unknown" } : { refused: "refused", words: answer.words })
           if (deviceIdOf(answer.publicKey) !== deviceId || !verifyP256(answer.publicKey, signature, bootstrapMessage(this.handshakeHash))) {
             return reply({ refused: "bad-proof" })
           }
-          if (!this.#bind({ deviceId, publicKey: answer.publicKey })) return
+          if (!this.#bind({ deviceId, publicKey: answer.publicKey })) return this.#isEnded() ? undefined : reply({ refused: "bound" })
           return reply({ ok: true })
         }
         case "sign-in": {
@@ -557,27 +595,38 @@ class Connection {
             const old = rec["device"]
             const rsig = typeof rec["signature"] === "string" ? fromB64u(rec["signature"]) : null
             if (typeof old !== "string" || !isDeviceId(old) || rsig === null) return reply({ refused: "bad-proof" })
-            const hh = this.handshakeHash
-            replaces = {
-              deviceId: old,
-              checkReplaces: (oldPublicKey) =>
-                deviceIdOf(oldPublicKey) === old && verifyP256(oldPublicKey, rsig, replacesMessage(publicKey, hh)),
-            }
           }
           this.#signingIn = true
           let answer: SignInAnswer
           try {
+            if (r !== undefined) {
+              // `replaces` is checked before the runner sees the code, so a bad one spends nothing
+              // (contract 2 §2.10): a device the computer knows, unrevoked, that signed this key.
+              const rec = r as Record<string, unknown>
+              const old = rec["device"] as string
+              const rsig = fromB64u(rec["signature"] as string)!
+              const known = await handlers.device(old)
+              const hh = this.handshakeHash
+              if ("refused" in known || deviceIdOf(known.publicKey) !== old || !verifyP256(known.publicKey, rsig, replacesMessage(publicKey, hh))) {
+                return reply({ refused: "bad-proof" })
+              }
+              const oldKey = known.publicKey
+              replaces = { deviceId: old, publicKey: oldKey, checkReplaces: (k) => equal(k, oldKey) }
+            }
             answer = await handlers.signIn({ code, name, deviceId, publicKey, ...(replaces && { replaces }) })
           } finally {
             this.#signingIn = false
           }
           if ("refused" in answer) return reply(answer.refused === "refused" ? { refused: "refused", words: answer.words } : { refused: answer.refused })
-          if (!this.#bind({ deviceId, publicKey })) return
+          if (!this.#bind({ deviceId, publicKey })) return this.#isEnded() ? undefined : reply({ refused: "bound" })
           return reply({ ok: true, device: deviceId })
         }
         case "page.manifest": {
           if (this.stage !== "bound" || this.deviceId === null) return reply({ refused: "unbound" })
-          return reply({ ok: true, manifest: await handlers.manifest(this.deviceId) })
+          // The manifest goes in the body, like a file: a real build's is far over the 64 KiB header.
+          const body = utf8(JSON.stringify(await handlers.manifest(this.deviceId)))
+          if (body.length > manifestMax) return reply({ refused: "error" })
+          return reply({ ok: true, size: body.length }, body)
         }
         case "page.file": {
           if (this.stage !== "bound" || this.deviceId === null) return reply({ refused: "unbound" })
@@ -591,8 +640,10 @@ class Connection {
           if (this.stage !== "bound" || this.deviceId === null) return reply({ refused: "unbound" })
           const deviceId = this.deviceId
           reply({ ok: true })
+          // The answer may sit behind a large page.file, and revoking ends this connection: wait
+          // until it's written (or 10 s) before the runner signs the device out.
+          await this.#drained(10_000)
           await handlers.signOut(deviceId)
-          // Revoking ends the device's connections through the runner; make sure of this one.
           this.close(Close.unknownPhone, "signed-out")
           return
         }

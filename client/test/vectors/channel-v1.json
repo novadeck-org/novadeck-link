@@ -91,6 +91,55 @@
   "guestPrologue": "000f6e6f76616465636b2d74756e6e656c00060102000100020003020001001a63633567716c656b3265327268667936726e6c697167766c7270003068747470733a2f2f63633567716c656b3265327268667936726e6c697167766c72702e6e6f76616465636b2e6c696e6b",
   "hostPrologue": "000f6e6f76616465636b2d74756e6e656c0004010100010003020001001a63633567716c656b3265327268667936726e6c697167766c7270003068747470733a2f2f63633567716c656b3265327268667936726e6c697167766c72702e6e6f76616465636b2e6c696e6b"
  },
+ "origins": {
+  "note": "The origin's bytes in the prologue are its RFC 6454 serialization (location.origin). serialized null: not an origin, refused.",
+  "cases": [
+   {
+    "input": "https://cc5gqlek2e2rhfy6rnliqgvlrp.novadeck.link",
+    "serialized": "https://cc5gqlek2e2rhfy6rnliqgvlrp.novadeck.link"
+   },
+   {
+    "input": "HTTPS://CC5GQLEK2E2RHFY6RNLIQGVLRP.NovaDeck.Link",
+    "serialized": "https://cc5gqlek2e2rhfy6rnliqgvlrp.novadeck.link"
+   },
+   {
+    "input": "https://cc5gqlek2e2rhfy6rnliqgvlrp.novadeck.link:443",
+    "serialized": "https://cc5gqlek2e2rhfy6rnliqgvlrp.novadeck.link"
+   },
+   {
+    "input": "https://cc5gqlek2e2rhfy6rnliqgvlrp.novadeck.link/",
+    "serialized": "https://cc5gqlek2e2rhfy6rnliqgvlrp.novadeck.link"
+   },
+   {
+    "input": "http://cc5gqlek2e2rhfy6rnliqgvlrp.localhost:8787/",
+    "serialized": "http://cc5gqlek2e2rhfy6rnliqgvlrp.localhost:8787"
+   },
+   {
+    "input": "https://cc5gqlek2e2rhfy6rnliqgvlrp.novadeck.link:8443",
+    "serialized": "https://cc5gqlek2e2rhfy6rnliqgvlrp.novadeck.link:8443"
+   },
+   {
+    "input": "https://cc5gqlek2e2rhfy6rnliqgvlrp.novadeck.link/app",
+    "serialized": null
+   },
+   {
+    "input": "https://cc5gqlek2e2rhfy6rnliqgvlrp.novadeck.link/?x=1",
+    "serialized": null
+   },
+   {
+    "input": "https://user@cc5gqlek2e2rhfy6rnliqgvlrp.novadeck.link",
+    "serialized": null
+   },
+   {
+    "input": "wss://cc5gqlek2e2rhfy6rnliqgvlrp.novadeck.link",
+    "serialized": null
+   },
+   {
+    "input": "not an origin",
+    "serialized": null
+   }
+  ]
+ },
  "signed": {
   "note": "What the device key signs, over case 0's handshake hash; replaces = 32 × 0x55, nonce = 32 × 0x44, new key = 0x04 || 64 × 0x66.",
   "wire": "7769726572fbb3f6ba6bbee8dd0e4638b8a02aa5433a470e79433b6deadc894f3b8cb7a2",

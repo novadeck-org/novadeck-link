@@ -23,7 +23,15 @@ const answer = serveLoader(method, pathname)   // { status, headers, body } | nu
 ```
 
 Every header is already set (CSP, `frame-ancestors`, COOP, `X-Frame-Options`, `nosniff`,
-`Cache-Control`). `pnpm build --stub` builds with `test/stub/client.ts` in place of the real client.
+`Cache-Control`). `pnpm build --stub` builds with `test/stub/client.ts` in place of the real client,
+into `dist-stub/`, which only the stub tests use.
+
+## The P3 bench
+
+`pnpm build --bench` (or `LOADER_BENCH=1`) also serves `/loader/bench.html`, the channel library's
+self-contained throughput page (`client/bench/dist/bench.html`, from `pnpm -C client bench:build`;
+`LOADER_BENCH_FILE` names another). Its inline script and style are allowed by their hashes, never
+`'unsafe-inline'`. Production builds leave it out.
 
 ## The service worker's rules
 
@@ -53,6 +61,6 @@ older computers.
 - `pnpm test:real`: end to end, after `pnpm build`: the real `/client.js` in Chromium, Firefox and
   WebKit, the Node relay (`node/src/main.ts`, started on `RELAY_PORT`, default 8788, wildcard with
   `ORIGIN=http://{slot}.localhost:<port>`), and `test/real/host.mjs`, a host on the channel
-  library's host role serving a small app. Until the packages share a workspace, `RELAY_DIR` names
-  the repo holding `node/` and `LINK_CLIENT_HOST` the host role's entry, and `pnpm build --client
-  <guest entry>` builds against a given client.
+  library's host role serving a small app; `single.spec.ts` runs an owner-mode single-layout relay
+  through a rebind. `RELAY_DIR` and `LINK_CLIENT_HOST` point at another relay repo or host role
+  entry, and `pnpm build --client <guest entry>` builds against another client.

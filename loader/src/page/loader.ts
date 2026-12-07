@@ -98,7 +98,7 @@ const openInBrowser = (pairing: Pairing | undefined): void => {
   })
 }
 
-const showEnding = (ending: Ending | undefined, retry: Action): void => {
+const showEndingScreen = (ending: Ending | undefined, retry: Action): void => {
   switch (ending?.advice) {
     case "offline":
       return show({ id: "computer-offline", title: "Your computer isn't connected", lines: ["Make sure Novadeck is running on it and it's awake."], actions: [retry] })
@@ -123,6 +123,13 @@ const showEnding = (ending: Ending | undefined, retry: Action): void => {
     default:
       return show({ id: "lost", title: "The connection dropped", lines: ["Check this phone's internet connection."], actions: [retry] })
   }
+}
+
+// The words, then the close code and reason in small print: on a phone, with no console, it's what
+// a person can read back to whoever helps them.
+const showEnding = (ending: Ending | undefined, retry: Action): void => {
+  showEndingScreen(ending, retry)
+  if (ending) document.getElementById("main")?.append(element("p", { className: "detail", textContent: `${ending.code}${ending.reason ? ` ${ending.reason}` : ""}` }))
 }
 
 const scan = (where: Where, client: GuestModule, worker: ServiceWorker, state: WorkerState, note?: string): void => {

@@ -4,8 +4,9 @@
 // (what the relays import): every file inlined with the headers it's served with.
 //
 //   node scripts/build.mjs            the real client (@novadeck/link-client/guest)
-//   node scripts/build.mjs --stub     the test stub in place of the client
+//   node scripts/build.mjs --stub     the test stub in place of the client, into dist-stub/
 //   node scripts/build.mjs --client <entry>
+//   node scripts/build.mjs --bench    also /loader/bench.html (client/bench/dist/bench.html), for P3
 import { createHash } from "node:crypto"
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
@@ -13,10 +14,12 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import * as esbuild from "esbuild"
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..")
-const dist = join(root, "dist")
-const www = join(dist, "www")
 const args = process.argv.slice(2)
 const stub = args.includes("--stub")
+const bench = args.includes("--bench") || process.env.LOADER_BENCH === "1"
+// A stub build never lands where the relays import from.
+const dist = join(root, stub ? "dist-stub" : "dist")
+const www = join(dist, "www")
 const clientFlag = args.indexOf("--client")
 
 const sha256 = (bytes, encoding = "hex") => createHash("sha256").update(bytes).digest(encoding)
@@ -76,16 +79,46 @@ const bundle = async (entry, options = {}) => {
   return Buffer.from(result.outputFiles[0].contents)
 }
 
+// A self-contained page's inline scripts and styles, as CSP hashes: no 'unsafe-inline' anywhere.
+const inlineHashes = (html, name) => {
+  if (/\son[a-z]+\s*=/i.test(html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ""))) throw new Error(`${name} has an on…= attribute, which no hash can allow`)
+  const hashes = (pattern) => [...html.matchAll(pattern)].map((match) => `'sha256-${sha256(match[1], "base64")}'`)
+  const scripts = hashes(/<script(?![^>]*\ssrc=)[^>]*>([\s\S]*?)<\/script>/gi)
+  const styles = hashes(/<style[^>]*>([\s\S]*?)<\/style>/gi)
+  return { script: scripts.join(" ") || "'none'", style: styles.join(" ") || "'none'" }
+}
+
 // The offline screen's policy allows its own inline script and style by their hashes.
 const offlineOf = async () => {
   const html = await readFile(join(root, "static/offline.html"), "utf8")
-  const script = /<script>([\s\S]*?)<\/script>/.exec(html)[1]
-  const style = /<style>([\s\S]*?)<\/style>/.exec(html)[1]
+  const { script, style } = inlineHashes(html, "offline.html")
   const policy = [
     "default-src 'none'",
-    `script-src 'sha256-${sha256(script, "base64")}'`,
-    `style-src 'sha256-${sha256(style, "base64")}'`,
+    `script-src ${script}`,
+    `style-src ${style}`,
     "connect-src 'self'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+  ].join("; ")
+  return { html, policy }
+}
+
+// The P3 bench (client/bench/dist/bench.html), only in a `--bench` build: one self-contained page
+// whose inline code is allowed by hash. It keeps its own IndexedDB name, never the client's.
+const benchOf = async () => {
+  const file = process.env.LOADER_BENCH_FILE ?? join(root, "../client/bench/dist/bench.html")
+  const html = await readFile(file, "utf8").catch(() => {
+    throw new Error(`--bench: ${file} isn't built (pnpm -C client bench:build)`)
+  })
+  const { script, style } = inlineHashes(html, "bench.html")
+  const policy = [
+    "default-src 'none'",
+    `script-src ${script} 'wasm-unsafe-eval'`,
+    `style-src ${style}`,
+    "img-src 'self' data: blob:",
+    "connect-src 'self'",
+    "worker-src 'self' blob:",
     "base-uri 'none'",
     "form-action 'none'",
     "frame-ancestors 'none'",
@@ -122,6 +155,16 @@ const main = async () => {
   put("/loader/loader.js", await bundle(join(root, "src/page/loader.ts")), { "content-type": types.js, ...fresh })
   put("/loader/qr.js", await bundle(join(root, "src/page/qr.ts")), { "content-type": types.js, ...fresh })
   put("/client.js", await bundle(clientEntry()), { "content-type": types.js, ...fresh })
+  if (bench) {
+    const page = await benchOf()
+    put("/loader/bench.html", Buffer.from(page.html), {
+      "content-type": types.html,
+      "content-security-policy": page.policy,
+      "cross-origin-opener-policy": "same-origin",
+      "x-frame-options": "DENY",
+      ...fresh,
+    })
+  }
   put(
     "/sw.js",
     await bundle(join(root, "src/sw/sw.ts"), {
@@ -160,7 +203,7 @@ const main = async () => {
   const digest = createHash("sha256")
   for (const [path, { bytes, headers }] of [...files].sort(([a], [b]) => (a < b ? -1 : 1)))
     digest.update(`${path}\n${JSON.stringify(headers)}\n`).update(bytes)
-  const meta = { commit: digest.digest("hex").slice(0, 12), channelVersions, viewerFrames, stub }
+  const meta = { commit: digest.digest("hex").slice(0, 12), channelVersions, viewerFrames, stub, bench }
 
   const assets = {}
   for (const [path, { bytes, headers }] of files) {
@@ -193,7 +236,7 @@ const main = async () => {
   })
   await rm(join(dist, "policy.mjs"))
   const size = (await readFile(join(dist, "serve.js"))).byteLength
-  console.log(`loader ${meta.commit}${stub ? " (stub client)" : ""}: ${files.size} files, serve.js ${(size / 1024).toFixed(0)} KiB, channels ${channelVersions.join(",")}, frames ${viewerFrames.length}`)
+  console.log(`loader ${meta.commit}${stub ? " (stub client)" : ""}${bench ? " (with bench)" : ""}: ${files.size} files, serve.js ${(size / 1024).toFixed(0)} KiB, channels ${channelVersions.join(",")}, frames ${viewerFrames.length}`)
 }
 
 await main()

@@ -49,6 +49,9 @@ export class StubRunner {
   readonly revoked = new Set<string>()
   readonly codes = new Set<string>()
   readonly signOuts: string[] = []
+  /** Devices whose row the runner won't let be replaced (a `via` device, another origin's). */
+  readonly unreplaceable = new Set<string>()
+  readonly spent: string[] = []
   /** When set, sign-in finishes on the runner but its answer never reaches the guest. */
   loseNextAnswer = false
   readonly files = new Map<string, Uint8Array>([
@@ -121,14 +124,14 @@ export class StubRunner {
     signIn: (request) => {
       const known = this.devices.get(request.deviceId)
       if (known) return { refused: "known-key" }
+      // The runner's own `replaces` conditions (no `via`, this origin) come before the code.
+      if (request.replaces && this.unreplaceable.has(request.replaces.deviceId)) return { refused: "bad-proof" }
       if (!this.codes.has(request.code)) return { refused: "code" }
       this.codes.delete(request.code)
+      this.spent.push(request.code)
       if (request.replaces) {
-        const old = this.devices.get(request.replaces.deviceId)
-        if (old && request.replaces.checkReplaces(old.publicKey)) {
-          this.devices.delete(request.replaces.deviceId)
-          this.host.closeDevice(request.replaces.deviceId)
-        }
+        this.devices.delete(request.replaces.deviceId)
+        this.host.closeDevice(request.replaces.deviceId)
       }
       this.devices.set(request.deviceId, { publicKey: request.publicKey, name: request.name })
       if (this.loseNextAnswer) {
@@ -160,7 +163,7 @@ export type World = {
   guest(options?: Partial<GuestOptions> & { storage?: GuestStorage; view?: ClockView }): Promise<{ guest: Guest; view: ClockView; storage: GuestStorage }>
 }
 
-export const world = (options: { uplink?: LinkSpec; downlink?: LinkSpec; limits?: Partial<RelayLimits>; maxSend?: number; aggregateBudget?: number } = {}): World => {
+export const world = (options: { uplink?: LinkSpec; downlink?: LinkSpec; limits?: Partial<RelayLimits>; maxSend?: number; aggregateBudget?: number; hostOrigin?: string } = {}): World => {
   const clock = new VirtualClock()
   const relay = new SimRelay(clock, options.limits)
   if (options.uplink) relay.uplink = options.uplink
@@ -173,7 +176,7 @@ export const world = (options: { uplink?: LinkSpec; downlink?: LinkSpec; limits?
   const host = createHost({
     hostKey,
     slot,
-    origin,
+    origin: options.hostOrigin ?? origin,
     dataUrl: `wss://${slot}.novadeck.link/r1/data`,
     maxSend: options.maxSend ?? 40 * 1024 * 1024,
     ...(options.aggregateBudget !== undefined && { aggregateBudget: options.aggregateBudget }),
@@ -206,6 +209,7 @@ export const world = (options: { uplink?: LinkSpec; downlink?: LinkSpec; limits?
         hostKey: hostKey.publicKey,
         storage,
         clock: view,
+        pace: { rate: relay.limits.rate, burst: relay.limits.burst },
         webSocket: (url) => {
           const socket = relay.guestSocket(url)
           socket.view = view

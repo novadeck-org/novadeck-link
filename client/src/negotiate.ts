@@ -55,6 +55,25 @@ export const acceptSelection = (
   oldestSafe: number,
 ): boolean => offered.includes(selection) && selection >= oldestSafe
 
+/**
+ * The origin's bytes in the prologue: its RFC 6454 ASCII serialization, exactly what a page's
+ * `location.origin` gives (lowercase scheme and host, punycode, no default port, no slash). An
+ * http(s) origin with nothing else in it serializes; anything else (a path, a query, credentials,
+ * another scheme) is no origin: null.
+ */
+export const serializeOrigin = (input: string): string | null => {
+  let url: URL
+  try {
+    url = new URL(input)
+  } catch {
+    return null
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null
+  if (url.username !== "" || url.password !== "" || url.search !== "" || url.hash !== "" || url.pathname !== "/") return null
+  if (/[?#]/.test(input)) return null
+  return url.origin
+}
+
 /** "novadeck-tunnel", the offer and the selection as sent, the slot, the slot's origin, each
  *  with a u16 length prefix. */
 export const prologue = (offer: Uint8Array, selection: Uint8Array, slot: string, origin: string): Bytes =>
