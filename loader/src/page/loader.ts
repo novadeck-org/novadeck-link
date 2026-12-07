@@ -228,6 +228,10 @@ const pair = async (where: Where, client: GuestModule, worker: ServiceWorker, st
     const { kind, ending } = linkErrorOf(error)
     if (kind === "aborted") return scan(where, client, worker, state)
     if (kind === "pin-mismatch") return show({ id: "wrong-computer", title: "This link is for a different computer", lines: ["Nothing was changed."] })
+    // The computer at this address couldn't read the handshake: the QR code came from an earlier
+    // setup of it. Nothing was pinned.
+    if (kind === "handshake")
+      return scan(where, client, worker, state, "This QR code doesn't match your computer any more. Make a new QR code on your computer.")
     return showEnding(ending, { label: "Try again", primary: true, run: () => void pair(where, client, worker, state, pairing) })
   }
   if (!result.ok) {
@@ -285,6 +289,24 @@ const refresh = async (where: Where, guest: Guest, worker: ServiceWorker, state:
       await guest.forget().catch(() => undefined)
       return start()
     }
+    // The computer at this address no longer holds the key this phone paired with (set up again,
+    // or another computer). Never trusted silently: the person pairs again, from a new QR code.
+    if (kind === "handshake")
+      return show({
+        id: "computer-changed",
+        title: "Your computer has a new key",
+        lines: ["Novadeck on it was set up again, or this is a different computer. To use it from this phone, pair again."],
+        actions: [
+          {
+            label: "Pair again",
+            primary: true,
+            run: async () => {
+              await guest.forget().catch(() => undefined)
+              await start()
+            },
+          },
+        ],
+      })
     if (!fresh && state.current && (away || kind === "aborted" || kind === "network" || ["offline", "reconnect", "backoff", "paused"].includes(ending?.advice ?? "")))
       return goApp()
     return showEnding(ending, again())

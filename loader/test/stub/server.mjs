@@ -64,6 +64,7 @@ export const startStub = async () => {
     versionDown: false,
     hostHere: true,
     hostKey: hostKeyA,
+    unreadable: false,
     codes: new Set(["GOODCODE00000000"]),
     devices: new Set(),
     build: appBuild("build-1"),
@@ -109,7 +110,10 @@ export const startStub = async () => {
     if (url.pathname.startsWith("/__stub/")) {
       const what = url.pathname.slice("/__stub/".length)
       if (what === "host") return json(res, 200, { here: state.hostHere })
-      if (what === "handshake") return json(res, 200, { ok: (await bodyOf(req)).hostKey === state.hostKey })
+      if (what === "handshake") {
+        if (state.unreadable) return json(res, 200, { ok: false, unreadable: true })
+        return json(res, 200, { ok: (await bodyOf(req)).hostKey === state.hostKey })
+      }
       if (what === "sign-in") {
         const { code: given } = await bodyOf(req)
         if (!state.codes.delete(given)) return json(res, 200, { ok: false, reason: "code" })

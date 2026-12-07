@@ -96,6 +96,26 @@ test("a failed handshake leaves a new slot unpinned", async ({ page }) => {
   await expectApp(page)
 })
 
+test("a QR code from an earlier setup of the computer asks for a new one, pinning nothing", async ({ page }) => {
+  stub.state.unreadable = true
+  await page.goto(linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+  await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+  await expect(screen(page)).toContainText("doesn't match your computer")
+  stub.state.unreadable = false
+  await page.goto(linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+  await expectApp(page)
+})
+
+test("a paired phone whose computer got a new key is asked to pair again", async ({ page }) => {
+  await pairA(page)
+  stub.state.unreadable = true
+  await page.goto(`${stub.origin(slotA)}/`)
+  await expect(screen(page)).toHaveAttribute("data-screen", "computer-changed")
+  stub.state.unreadable = false
+  await page.getByRole("button", { name: "Pair again" }).click()
+  await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+})
+
 test("a paired phone opens its cached build when the computer is away", async ({ page }) => {
   await pairA(page)
   stub.state.hostHere = false
