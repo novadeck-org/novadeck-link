@@ -19,6 +19,7 @@
     "checkJs": false
   },
   "include": [
+    "scripts",
     "src",
     "test",
     "vectors"
