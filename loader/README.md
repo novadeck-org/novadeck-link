@@ -47,7 +47,6 @@ older computers.
 ## Tests
 
 - `pnpm test`: unit tests (link, manifest, policy, and `dist/serve.js` when built).
-- `pnpm test:e2e`: Chromium and Firefox against `test/stub/server.mjs`, a stub relay and host
-  speaking HTTP to the stub client. `PW_WEBKIT=1` adds WebKit where its system libraries are
-  installed. Per-slot origins are `http://<slot>.localhost:<port>`, single-origin is
+- `pnpm test:e2e`: Chromium, Firefox and WebKit against `test/stub/server.mjs`, a stub relay and
+  host speaking HTTP to the stub client (WebKit needs `libavif16` on Linux). Per-slot origins are `http://<slot>.localhost:<port>`, single-origin is
   `http://localhost:<port>`.
