@@ -65,6 +65,8 @@ export const startStub = async () => {
     hostHere: true,
     hostKey: hostKeyA,
     unreadable: false,
+    // A close the host side ends every connection with, as the client reports it (an Ending).
+    close: undefined,
     codes: new Set(["GOODCODE00000000"]),
     devices: new Set(),
     build: appBuild("build-1"),
@@ -109,7 +111,7 @@ export const startStub = async () => {
     }
     if (url.pathname.startsWith("/__stub/")) {
       const what = url.pathname.slice("/__stub/".length)
-      if (what === "host") return json(res, 200, { here: state.hostHere })
+      if (what === "host") return json(res, 200, { here: state.hostHere, ...(state.close ? { close: state.close } : {}) })
       if (what === "handshake") {
         if (state.unreadable) return json(res, 200, { ok: false, unreadable: true })
         return json(res, 200, { ok: (await bodyOf(req)).hostKey === state.hostKey })

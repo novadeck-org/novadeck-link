@@ -30,6 +30,8 @@ test.beforeEach(() => {
     versionDown: false,
     hostHere: true,
     hostKey: hostKeyA,
+    unreadable: false,
+    close: undefined,
     build: appBuild("build-1"),
     requests: [],
   })
@@ -161,6 +163,61 @@ test("a build whose page says no policy isn't activated", async ({ page }) => {
   await expect(screen(page)).toContainText("no meta policy")
 })
 
+test("a new build that fails its checks leaves the last one in place", async ({ page }) => {
+  await pairA(page)
+  // build-2's asset doesn't match the hash its manifest gives.
+  const broken = appBuild("build-2")
+  broken.files["asset.txt"].bytes = Buffer.from("tampered")
+  stub.state.build = broken
+  await page.goto(`${stub.origin(slotA)}/`)
+  await expect(screen(page)).toHaveAttribute("data-screen", "build-refused")
+  await page.goto(`${stub.origin(slotA)}/app/`)
+  await expectApp(page, "build-1")
+})
+
+test.describe("what the relay and the computer say", () => {
+  test("a relay that isn't set up says so", async ({ page }) => {
+    stub.state.configured = false
+    await page.goto(`${stub.origin(slotA)}/`)
+    await expect(screen(page)).toHaveAttribute("data-screen", "unconfigured")
+  })
+
+  test("a drained relay says it's paused", async ({ page }) => {
+    stub.state.drained = true
+    await page.goto(linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+    await expect(screen(page)).toHaveAttribute("data-screen", "paused")
+  })
+
+  test("no shared channel version says which side needs an update, before the code is spent", async ({ page }) => {
+    const code = stub.code()
+    stub.state.close = { code: 4005, reason: "versions", advice: "update-host" }
+    await page.goto(linkFor(stub.origin(slotA), hostKeyA, code))
+    await expect(screen(page)).toHaveAttribute("data-screen", "host-update")
+    await expect(screen(page)).toContainText("4005")
+    stub.state.close = { code: 4005, reason: "versions", advice: "update-page" }
+    await page.goto(linkFor(stub.origin(slotA), hostKeyA, code))
+    await expect(screen(page)).toHaveAttribute("data-screen", "relay-update")
+    // The code wasn't spent: once the versions meet, the same link pairs.
+    stub.state.close = undefined
+    await page.goto(linkFor(stub.origin(slotA), hostKeyA, code))
+    await expectApp(page)
+  })
+
+  test("a client.js with an API version the loader doesn't know means the relay needs an update", async ({ page }) => {
+    await page.route("**/client.js", (route) =>
+      route.fulfill({ contentType: "text/javascript", body: "export const apiVersion = 99\nexport const channelVersions = [1]\nexport const openGuest = () => {}\n" }),
+    )
+    await page.goto(`${stub.origin(slotA)}/`)
+    await expect(screen(page)).toHaveAttribute("data-screen", "relay-update")
+  })
+
+  test("a client.js that fails to load means the relay needs an update", async ({ page }) => {
+    await page.route("**/client.js", (route) => route.fulfill({ status: 404, body: "" }))
+    await page.goto(`${stub.origin(slotA)}/`)
+    await expect(screen(page)).toHaveAttribute("data-screen", "relay-update")
+  })
+})
+
 test("pairs from a pasted link", async ({ page }) => {
   await page.goto(`${stub.origin(slotA)}/`)
   await expect(screen(page)).toHaveAttribute("data-screen", "scan")
@@ -216,6 +273,36 @@ test.describe("single origin", () => {
     await expect(page.locator("main")).toHaveAttribute("data-screen", "offline")
     stub.state.versionDown = false
     await page.getByRole("button", { name: "Try again" }).click()
+    await expectApp(page)
+  })
+
+  test("back online with the same binding, the offline screen opens the cached build by itself", async ({ page }) => {
+    await pairA(page, stub.origin(null))
+    stub.state.versionDown = true
+    await page.reload()
+    await expect(screen(page)).toHaveAttribute("data-screen", "offline")
+    stub.state.versionDown = false
+    await page.evaluate(() => dispatchEvent(new Event("online")))
+    await expectApp(page)
+  })
+
+  test("back online after a rebind, the old computer's data is cleared before anything runs", async ({ page }) => {
+    await pairA(page, stub.origin(null))
+    stub.state.versionDown = true
+    await page.reload()
+    await expect(screen(page)).toHaveAttribute("data-screen", "offline")
+    // The relay was rebound while the phone couldn't see it.
+    Object.assign(stub.state, { versionDown: false, slot: slotB, hostKey: hostKeyB })
+    await page.evaluate(() => dispatchEvent(new Event("online")))
+    await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+    expect((await page.evaluate(() => caches.keys())).some((name) => name.startsWith("nd-build-"))).toBe(false)
+  })
+
+  test("a crafted link can't un-pair the phone: its key must match the bound slot's pin", async ({ page }) => {
+    await pairA(page, stub.origin(null))
+    await page.goto(linkFor(stub.origin(null), hostKeyB, stub.code()))
+    await expect(screen(page)).toHaveAttribute("data-screen", "wrong-computer")
+    await page.goto(`${stub.origin(null)}/`)
     await expectApp(page)
   })
 
