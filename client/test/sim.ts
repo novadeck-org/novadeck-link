@@ -71,9 +71,11 @@ export class VirtualClock implements Clock {
   }
 }
 
-/** One endpoint's view of the clock; a frozen page's timers don't fire until it thaws. */
+/** One endpoint's view of the clock; a frozen page's timers don't fire and its sockets deliver
+ *  nothing until it thaws. */
 export class ClockView implements Clock {
   frozen = false
+  readonly backlog: (() => void)[] = []
   readonly clock: VirtualClock
   constructor(clock: VirtualClock) {
     this.clock = clock
@@ -90,9 +92,17 @@ export class ClockView implements Clock {
   freeze(): void {
     this.frozen = true
   }
-  thaw(): void {
+  /** Wake: missed timers fire now (late); what arrived while frozen is delivered after
+   *  `deliverAfterMs`, as frames queued in the OS reach a waking page a moment later. */
+  thaw(deliverAfterMs = 0): void {
     this.frozen = false
     this.clock.thaw(this)
+    const backlog = this.backlog.splice(0)
+    const run = () => {
+      for (const fn of backlog) fn()
+    }
+    if (deliverAfterMs === 0) run()
+    else this.clock.schedule(run, deliverAfterMs, this)
   }
 }
 
@@ -108,6 +118,8 @@ export class FakeSocket implements WebSocketLike {
   readonly sentLog: (string | Uint8Array)[] = []
   #listeners = new Map<string, Listener[]>()
   side: Side | null = null
+  /** The page this socket belongs to, if it can freeze. */
+  view: ClockView | null = null
   readonly headers: Record<string, string>
   readonly url: string
 
@@ -141,6 +153,10 @@ export class FakeSocket implements WebSocketLike {
   }
   /** The relay ends this socket. */
   remoteClose(code: number, reason: string): void {
+    if (this.view?.frozen) {
+      this.view.backlog.push(() => this.remoteClose(code, reason))
+      return
+    }
     if (this.readyState >= 2) return
     this.readyState = 3
     this.emit("close", { code, reason })
@@ -150,6 +166,10 @@ export class FakeSocket implements WebSocketLike {
     this.emit("open", {})
   }
   deliver(data: string | Uint8Array): void {
+    if (this.view?.frozen) {
+      this.view.backlog.push(() => this.deliver(data))
+      return
+    }
     if (this.readyState !== 1) return
     this.emit("message", { data: typeof data === "string" ? data : data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) })
   }
@@ -301,6 +321,12 @@ export class Pair {
   /** Per receiving socket: forwarded binary bytes and last good ack. */
   readonly toGuest = { forwarded: 0, acked: 0 }
   readonly toHost = { forwarded: 0, acked: 0 }
+  /** Binary bytes written by each endpoint, delivered to the other, and the most ever between. */
+  readonly flow = {
+    up: { written: 0, delivered: 0, maxInTransit: 0 },
+    down: { written: 0, delivered: 0, maxInTransit: 0 },
+    maxGuestPending: 0,
+  }
   #closed = false
 
   constructor(relay: SimRelay, guest: FakeSocket, host: FakeSocket) {
@@ -331,7 +357,9 @@ export class Pair {
     if (this.#closed) return
     const size = typeof data === "string" ? data.length : data.length
     this.stats.guestWrites.push(typeof data === "string" ? data : data.length)
+    if (typeof data !== "string") this.#wrote(this.flow.up, data.length)
     this.guest.pending += size
+    this.flow.maxGuestPending = Math.max(this.flow.maxGuestPending, this.guest.pending)
     this.up.carry(size, () => (this.guest.pending -= size), () => this.#atRelayFromGuest(data))
   }
 
@@ -339,19 +367,31 @@ export class Pair {
     if (this.#closed) return
     if (typeof data === "string") return this.#text("guest", data)
     if (!this.#forward(this.toHost, data.length)) return
-    this.relay.clock.setTimeout(() => this.host.deliver(data), fast.latencyMs)
+    this.relay.clock.setTimeout(() => {
+      this.flow.up.delivered += data.length
+      this.host.deliver(data)
+    }, fast.latencyMs)
   }
 
   fromHost(data: string | Uint8Array): void {
     if (this.#closed) return
     this.stats.hostWrites.push(typeof data === "string" ? data : data.length)
+    if (typeof data !== "string") this.#wrote(this.flow.down, data.length)
     // The host's hop to the relay is fast; its backlog for a slow phone sits at the relay.
     this.relay.clock.setTimeout(() => {
       if (this.#closed) return
       if (typeof data === "string") return this.#text("host", data)
       if (!this.#forward(this.toGuest, data.length)) return
-      this.down.carry(data.length, () => {}, () => this.guest.deliver(data))
+      this.down.carry(data.length, () => {}, () => {
+        this.flow.down.delivered += data.length
+        this.guest.deliver(data)
+      })
     }, fast.latencyMs)
+  }
+
+  #wrote(flow: { written: number; delivered: number; maxInTransit: number }, size: number): void {
+    flow.written += size
+    flow.maxInTransit = Math.max(flow.maxInTransit, flow.written - flow.delivered)
   }
 
   #forward(to: { forwarded: number; acked: number }, size: number): boolean {

@@ -98,6 +98,12 @@ export class StubRunner {
         }
         return
       }
+      if (data === "quiet") return
+      if (typeof data === "string" && data.startsWith("one ")) {
+        const n = Number(data.slice(4))
+        connection.channel.send(new Uint8Array(n).map((_, i) => (i * 7) % 256))
+        return
+      }
       if (data instanceof ArrayBuffer) {
         connection.channel.send(JSON.stringify({ got: data.byteLength }))
         return
@@ -200,7 +206,11 @@ export const world = (options: { uplink?: LinkSpec; downlink?: LinkSpec; limits?
         hostKey: hostKey.publicKey,
         storage,
         clock: view,
-        webSocket: relay.guestSocket,
+        webSocket: (url) => {
+          const socket = relay.guestSocket(url)
+          socket.view = view
+          return socket
+        },
         ...o,
       })
       return { guest, view, storage }
