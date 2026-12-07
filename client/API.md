@@ -260,6 +260,13 @@ The manifest's shape is the host's and the loader's to agree on; the library onl
 
 ## Host role: `@novadeck/link-client/host` (Node 26)
 
+**Sockets on Node: use `ws` with `closeTimeout: 2000`**, for the data dial (`wsDial`) and the
+runner's own control socket. Node's global WebSocket, like `ws` with its defaults, reports a close
+the relay passes on only when the TCP connection ends: measured under `wrangler dev`, ~10 s after
+the close (7 ms on the Node relay). A 2 s `closeTimeout` bounds it at 2 s and keeps the real code,
+which the runner's control socket needs (`1000 superseded`, `4004`, `retry=`).
+(`client/test/loops/close-lag.ts`.)
+
 The runner keeps the control socket (dial `/r1/host`, `ping` every 30 s, readmission, backoff,
 `/r1/state`). The library gives it the admission header, and owns every data socket from the
 `open` onwards.
@@ -309,13 +316,17 @@ export type HostOptions = {
   readonly maxConnections?: number
   readonly versions?: readonly number[]           // default channelVersions
   readonly oldestSafe?: number                    // default oldestSafeVersion
-  /** Override the data dial (default: Node's global WebSocket, which takes headers). */
+  /** The data dial. **Node hosts: pass `wsDial(WebSocket)`** with `ws`'s class (below). Left out,
+   *  Node's global WebSocket is used, which hears relay-passed closes late under Cloudflare. */
   readonly dial?: (url: string, headers: Record<string, string>) => WebSocketLike
   /** A wire connection, Noise done and mode read. Serve it (below). */
   readonly wire: (connection: HostWireConnection) => void
   readonly bootstrap: BootstrapHandlers
   readonly onEvent?: (event: HostEvent) => void
 }
+
+/** The documented dial for Node hosts: `ws` with a 2 s closeTimeout and no compression. */
+export function wsDial(WebSocket: WsClass, closeTimeoutMs?: number): NonNullable<HostOptions["dial"]>
 
 export interface Host {
   /** The relay sent `open <token>`. `busy`: the runner sends `busy <token>` on its control

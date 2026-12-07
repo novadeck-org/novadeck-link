@@ -144,6 +144,20 @@ const defaultDial = (url: string, headers: Record<string, string>): WebSocketLik
 
 export const createHost = (options: HostOptions): Host => new HostImpl(options)
 
+/** The `ws` package's WebSocket class, as far as `wsDial` uses it (the library doesn't depend on it). */
+export type WsClass = new (url: string, options: { headers: Record<string, string>; closeTimeout: number; perMessageDeflate: boolean }) => unknown
+
+/**
+ * The documented dial for Node hosts: `createHost({ dial: wsDial(WebSocket) })` with the caller's
+ * `ws` class. Node's global WebSocket hears a close the relay passes on only when the TCP
+ * connection ends, which under Cloudflare can be ~10 s later; `ws` with a 2 s `closeTimeout` bounds
+ * that at 2 s and keeps the real close code.
+ */
+export const wsDial =
+  (WebSocket: WsClass, closeTimeoutMs = 2000) =>
+  (url: string, headers: Record<string, string>): WebSocketLike =>
+    new WebSocket(url, { headers, closeTimeout: closeTimeoutMs, perMessageDeflate: false }) as WebSocketLike
+
 class HostImpl implements Host {
   readonly o: HostOptions
   readonly clock: Clock
