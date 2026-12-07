@@ -8,7 +8,9 @@
   "include": [
     "test/unit",
     "test/e2e",
+    "test/real",
     "playwright.config.ts",
+    "playwright.real.config.ts",
     "vitest.config.ts"
   ],
   "exclude": []
