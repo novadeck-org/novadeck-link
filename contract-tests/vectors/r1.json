@@ -59,5 +59,57 @@
       "header": "AQHQSrIydCu0qzoTaL1GFeTm0CJKtxoBa6-FIKMyyXeHNwHA5OAzMzMzMzMzMzMzMzMzMzMzRERERERERERERERERERERJ7d8BcftNl6qtkH0hXffQqkDRK2RjlahLLYtCAse9ZQGmFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl67NiwVzlm-Chq-qVNOMJrtQEFc95MoJq2pUNVdSd6FxBF1eOW9XLsVzwDq5hU4QFBX--bzKh8a7QDFRSf2_2WAgEAc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzcw",
       "headerLength": 602
     }
+  ],
+  "refusals": [
+    {
+      "name": "trailing byte",
+      "header": "AQDQSrIydCu0qzoTaL1GFeTm0CJKtxoBa6-FIKMyyXeHNwHA5OAzMzMzMzMzMzMzMzMzMzMzRERERERERERERERERERERJ7d8BcftNl6qtkH0hXffQqkDRK2RjlahLLYtCAse9ZQ-OE4hPFo5xY3WaCQgXLSKymYx--zkFOV7XAEp1f9ldYFjMg-DzbSbh9Z1SnueC9FPg1LcBgbjgAwIVNLjB0mAQAAAA",
+      "expect": "400 malformed"
+    },
+    {
+      "name": "flags bit 1",
+      "header": "AQLQSrIydCu0qzoTaL1GFeTm0CJKtxoBa6-FIKMyyXeHNwHA5OAzMzMzMzMzMzMzMzMzMzMzRERERERERERERERERERERJ7d8BcftNl6qtkH0hXffQqkDRK2RjlahLLYtCAse9ZQ-OE4hPFo5xY3WaCQgXLSKymYx--zkFOV7XAEp1f9ldYFjMg-DzbSbh9Z1SnueC9FPg1LcBgbjgAwIVNLjB0mAQAA",
+      "expect": "400 malformed"
+    },
+    {
+      "name": "format 2",
+      "header": "AgDQSrIydCu0qzoTaL1GFeTm0CJKtxoBa6-FIKMyyXeHNwHA5OAzMzMzMzMzMzMzMzMzMzMzRERERERERERERERERERERJ7d8BcftNl6qtkH0hXffQqkDRK2RjlahLLYtCAse9ZQ-OE4hPFo5xY3WaCQgXLSKymYx--zkFOV7XAEp1f9ldYFjMg-DzbSbh9Z1SnueC9FPg1LcBgbjgAwIVNLjB0mAQAA",
+      "expect": "400 malformed"
+    },
+    {
+      "name": "rebind n=5",
+      "header": "AQHQSrIydCu0qzoTaL1GFeTm0CJKtxoBa6-FIKMyyXeHNwHA5OAzMzMzMzMzMzMzMzMzMzMzRERERERERERERERERERERJ7d8BcftNl6qtkH0hXffQqkDRK2RjlahLLYtCAse9ZQBWFiY2Rl-OE4hPFo5xY3WaCQgXLSKymYx--zkFOV7XAEp1f9ldYFjMg-DzbSbh9Z1SnueC9FPg1LcBgbjgAwIVNLjB0mAQAA",
+      "expect": "400 malformed"
+    },
+    {
+      "name": "rebind, uppercase expected slot",
+      "header": "AQHQSrIydCu0qzoTaL1GFeTm0CJKtxoBa6-FIKMyyXeHNwHA5OAzMzMzMzMzMzMzMzMzMzMzRERERERERERERERERERERJ7d8BcftNl6qtkH0hXffQqkDRK2RjlahLLYtCAse9ZQGkFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlajATC5FOji-EyVFtfXV8AbO0CO-BgNliP5rGLQ_58FI_NyL_QTuZO0dt-w-o55b44eM_Lvnw3lyAFvk4_L28oDgAA",
+      "expect": "400 malformed"
+    },
+    {
+      "name": "padded",
+      "header": "AQDQSrIydCu0qzoTaL1GFeTm0CJKtxoBa6-FIKMyyXeHNwHA5OAzMzMzMzMzMzMzMzMzMzMzRERERERERERERERERERERJ7d8BcftNl6qtkH0hXffQqkDRK2RjlahLLYtCAse9ZQ-OE4hPFo5xY3WaCQgXLSKymYx--zkFOV7XAEp1f9ldYFjMg-DzbSbh9Z1SnueC9FPg1LcBgbjgAwIVNLjB0mAQAA=",
+      "expect": "400 malformed"
+    },
+    {
+      "name": "standard base64 alphabet",
+      "header": "AQDQ+7IydCu0qzoTaL1GFeTm0CJKtxoBa6+FIKMyyXeHNwHA5OAzMzMzMzMzMzMzMzMzMzMzRERERERERERERERERERERJ7d8BcftNl6qtkH0hXffQqkDRK2RjlahLLYtCAse9ZQ+OE4hPFo5xY3WaCQgXLSKymYx++zkFOV7XAEp1f9ldYFjMg+DzbSbh9Z1SnueC9FPg1LcBgbjgAwIVNLjB0mAQAA",
+      "expect": "400 malformed"
+    },
+    {
+      "name": "non-canonical trailing bits",
+      "header": "AQDQSrIydCu0qzoTaL1GFeTm0CJKtxoBa6-FIKMyyXeHNwHA5OAzMzMzMzMzMzMzMzMzMzMzRERERERERERERERERERERJ7d8BcftNl6qtkH0hXffQqkDRK2RjlahLLYtCAse9ZQ-OE4hPFo5xY3WaCQgXLSKymYx--zkFOV7XAEp1f9ldYFjMg-DzbSbh9Z1SnueC9FPg1LcBgbjgAwIVNLjB0mAQD",
+      "expect": "400 malformed"
+    },
+    {
+      "name": "secret sent in open mode (parses)",
+      "header": "AQDQSrIydCu0qzoTaL1GFeTm0CJKtxoBa6-FIKMyyXeHNwHA5OAzMzMzMzMzMzMzMzMzMzMzRERERERERERERERERERERJ7d8BcftNl6qtkH0hXffQqkDRK2RjlahLLYtCAse9ZQ-OE4hPFo5xY3WaCQgXLSKymYx--zkFOV7XAEp1f9ldYFjMg-DzbSbh9Z1SnueC9FPg1LcBgbjgAwIVNLjB0mAQAoeHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eA",
+      "expect": "401 clock"
+    },
+    {
+      "name": "rebind to no binding (parses)",
+      "header": "AQHQSrIydCu0qzoTaL1GFeTm0CJKtxoBa6-FIKMyyXeHNwHA5OAzMzMzMzMzMzMzMzMzMzMzRERERERERERERERERERERJ7d8BcftNl6qtkH0hXffQqkDRK2RjlahLLYtCAse9ZQAPrCxU7P88b9QS9FtsONgFWrcIEzRvJ4TEwJwy1ecC9tXVA2w9DHrrLDRr_5HtpGkMuln0YHWfbH_O6YNtkXVggAAA",
+      "expect": "401 clock"
+    }
   ]
 }

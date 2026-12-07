@@ -1,6 +1,7 @@
 packages:
   - client
   - loader
+  - relay
   - node
   - cloudflare
   - contract-tests

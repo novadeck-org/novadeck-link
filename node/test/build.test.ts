@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// The Node build's own checks (design §8): the bufferedAmount close, and settings taking effect on
+// restart. The contract suite covers everything else (RELAY_TARGET=node).
+import assert from "node:assert/strict";
+import { after, before, describe, it } from "node:test";
+import { computer, DOMAIN, Host, pair, SECRET, sleep, startRelay, type Relay } from "../../contract-tests/src/harness.ts";
+
+const FAST = { TEST_TIMESCALE: "10", IP_RATE: "1000000" };
+const KiB = 1024;
+const MiB = 1024 * KiB;
+
+describe("node build", () => {
+  let relay: Relay;
+  // A high pair rate, so 80 MiB in a few seconds stays under it.
+  before(async () => (relay = await startRelay({ ...FAST, MODE: "owner", DOMAIN, ADMIT_SECRET: SECRET, RATE: String(64 * MiB) })));
+  after(() => relay.stop());
+
+  it("closes a pair when the receiver's bufferedAmount passes the cap, even with receipts that lie", async () => {
+    const c = computer();
+    const host = new Host(relay, c, { secret: SECRET });
+    await host.opened;
+    const { guest, data } = await pair(relay, host, c);
+    // The guest stops reading its TCP socket, but receipts arrive as if it read everything:
+    // the host-side test sends them on the guest's behalf, from what it sent.
+    (guest.ws as unknown as { _socket: { pause(): void } })._socket.pause();
+    const chunk = Buffer.alloc(65535, 3);
+    let sent = 0;
+    let acked = 0;
+    let closed: { code: number; reason: string } | null = null;
+    void data.closed.then((x) => (closed = x));
+    while (!closed && sent < 80 * MiB) {
+      data.send(chunk);
+      sent += chunk.length;
+      // Send one message at a time, so the relay has forwarded about all of it, and ack 512 KiB
+      // behind, in steps the relay accepts: never past what it forwarded, never tripping its count.
+      const n = sent - 512 * KiB;
+      if (n >= acked + 256 * KiB) {
+        acked = n;
+        guest.send("ack " + n);
+      }
+      while (!closed && data.ws.bufferedAmount > 0) await sleep(0);
+      await sleep(0);
+    }
+    const result = await data.closedWithin(5000);
+    assert.equal(result.code, 4006);
+    assert.match(result.reason, /^backlog retry=\d+$/);
+    host.close();
+  });
+
+  it("a changed secret takes effect on restart", async () => {
+    const c = computer();
+    await relay.restart({ ...FAST, MODE: "owner", DOMAIN, ADMIT_SECRET: SECRET + "-new" });
+    const r = await new Host(relay, c, { secret: SECRET }).refused;
+    assert.equal(`${r.status} ${r.reason}`, "401 secret");
+    const h = new Host(relay, c, { secret: SECRET + "-new" });
+    await h.opened;
+    h.close();
+  });
+
+  it("drain takes effect on restart", async () => {
+    const c = computer();
+    await relay.restart({ ...FAST, MODE: "owner", DOMAIN, ADMIT_SECRET: SECRET, DRAIN: "1" });
+    const h = new Host(relay, c, { secret: SECRET });
+    await h.opened;
+    assert.deepEqual(await h.closedWithin(), { code: 4007, reason: "drained" });
+  });
+});

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Contract 1 (r1) encoders for the black-box suite: slot, knock, admission header.
 // Independent of the relay builds on purpose: the suite checks them, it doesn't share their code.
-import { createHash, createPrivateKey, createPublicKey, sign, randomBytes } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, sign, randomBytes, type KeyObject } from "node:crypto";
 
 const B32 = "abcdefghijklmnopqrstuvwxyz234567";
 
-export function base32(bytes) {
+export function base32(bytes: Uint8Array): string {
   let bits = 0, value = 0, out = "";
   for (const b of bytes) {
     value = (value << 8) | b;
@@ -19,55 +19,61 @@ export function base32(bytes) {
   return out;
 }
 
-export const b64u = (bytes) => Buffer.from(bytes).toString("base64url");
-export const sha256 = (...parts) => {
+export const b64u = (bytes: Uint8Array): string => Buffer.from(bytes).toString("base64url");
+export const sha256 = (...parts: Uint8Array[]): Buffer => {
   const h = createHash("sha256");
   for (const p of parts) h.update(p);
   return h.digest();
 };
 
-export function slotOf(slotPublicKey) {
+export function slotOf(slotPublicKey: Uint8Array): string {
   return base32(sha256(slotPublicKey)).slice(0, 26);
 }
 
-export function knockOf(hostPublicKey) {
+export function knockOf(hostPublicKey: Uint8Array): Buffer {
   return sha256(Buffer.from("novadeck-tunnel knock", "ascii"), hostPublicKey);
 }
 
 const PKCS8_ED25519 = Buffer.from("302e020100300506032b657004220420", "hex");
 
-export function ed25519FromSeed(seed) {
+export interface SlotKey {
+  privateKey: KeyObject;
+  publicKey: Buffer;
+}
+
+export function ed25519FromSeed(seed: Uint8Array): SlotKey {
   const privateKey = createPrivateKey({ key: Buffer.concat([PKCS8_ED25519, seed]), format: "der", type: "pkcs8" });
   const spki = createPublicKey(privateKey).export({ format: "der", type: "spki" });
   return { privateKey, publicKey: spki.subarray(spki.length - 32) };
 }
 
-export function newSlotKey() {
+export function newSlotKey(): SlotKey {
   return ed25519FromSeed(randomBytes(32));
 }
 
-/**
- * @param {object} o
- * @param {{privateKey, publicKey}} o.key slot key
- * @param {string} o.origin the slot's origin
- * @param {number} o.minute
- * @param {Buffer} [o.nonce] 16 bytes
- * @param {Buffer} [o.instance] 16 bytes
- * @param {Buffer} o.knock 32 bytes
- * @param {string|null} [o.rebind] expected slot ("" = no binding); undefined/null = no rebind
- * @param {Buffer|string} [o.secret]
- * @returns {{header: string, signed: Buffer, bytes: Buffer}}
- */
-export function admitHeader(o) {
+export interface AdmitInput {
+  key: SlotKey;
+  /** The slot's origin. */
+  origin: string;
+  minute: number;
+  nonce?: Buffer;
+  instance?: Buffer;
+  knock: Buffer;
+  /** Expected slot ("" = no binding); undefined or null = no rebind. */
+  rebind?: string | null;
+  secret?: Buffer | string;
+}
+
+export function admitHeader(o: AdmitInput): { header: string; signed: Buffer; bytes: Buffer } {
   const nonce = o.nonce ?? randomBytes(16);
   const instance = o.instance ?? randomBytes(16);
   const hasRebind = o.rebind !== undefined && o.rebind !== null;
-  const parts = [Buffer.from([1, hasRebind ? 1 : 0]), o.key.publicKey];
+  const parts: Buffer[] = [Buffer.from([1, hasRebind ? 1 : 0]), o.key.publicKey];
   const minute = Buffer.alloc(4);
   minute.writeUInt32BE(o.minute >>> 0);
   parts.push(minute, nonce, instance, o.knock);
   if (hasRebind) {
-    const exp = Buffer.from(o.rebind, "ascii");
+    const exp = Buffer.from(o.rebind as string, "ascii");
     parts.push(Buffer.from([exp.length]), exp);
   }
   const fields = Buffer.concat(parts);
@@ -83,4 +89,4 @@ export function admitHeader(o) {
   return { header: b64u(bytes), signed, bytes };
 }
 
-export const minuteNow = (ms = Date.now()) => Math.floor(ms / 60000);
+export const minuteNow = (ms = Date.now()): number => Math.floor(ms / 60000);

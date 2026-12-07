@@ -15,8 +15,8 @@ contract: where they differ, this file wins, and the design is fixed to match.
 
 # Contract 1: the relay protocol (`r1`)
 
-Status: **draft 1, 12-07.** Changes after it's sent to the client and host agents go through the
-lead first.
+Status: **draft 2, 12-07** (draft 1 plus a review's fixes; changelog at the end of this contract).
+Changes after it's sent to the client and host agents go through the lead first.
 
 ## 1.1 Words
 
@@ -31,9 +31,13 @@ lead first.
 | **pair** | a guest socket spliced to a data socket |
 | **splice** | the moment a pair is made; after it the relay forwards binary as is |
 
-Numbers: `u8`, `u16`, `u32` are unsigned, **big-endian**. `base64url` is RFC 4648 §5 **without
-padding**. `SHA-256`, `Ed25519` (RFC 8032, pure), `X25519` as usual. Text is UTF-8. KiB = 1024 bytes,
-MiB = 1024 KiB.
+Numbers: `u8`, `u16`, `u32` are unsigned, **big-endian**. `SHA-256`, `Ed25519` (RFC 8032, pure),
+`X25519` as usual. Text is UTF-8. KiB = 1024 bytes, MiB = 1024 KiB. MUST, SHOULD, MAY as in RFC 2119.
+
+**base64url** is RFC 4648 §5 **without padding**, decoded strictly: a decoder MUST reject `=`, any
+character outside `[A-Za-z0-9_-]`, a length ≡ 1 (mod 4), and non-zero unused trailing bits (so
+every byte string has exactly one encoding). Anything that fails is `malformed` (or the knock's
+`4006 knock`).
 
 ## 1.2 Slots, hostnames and origins
 
@@ -53,7 +57,7 @@ knock = SHA-256("novadeck-tunnel knock" || host public key)        32 bytes
 
 (`"novadeck-tunnel knock"` is the 21 ASCII bytes, no terminator.) The host presents it at
 admission; the guest computes it from the link's host key and sends it first. The relay only
-compares the two.
+compares the two, as bytes, in constant time.
 
 **Two origin layouts**, set by the relay's `DOMAIN` setting (§1.12):
 
@@ -79,6 +83,12 @@ Every path below is on a slot's origin (wildcard) or the relay's origin (single)
 | `/`, `/client.js`, `/sw.js`, `/loader/*` | GET | browser | the loader's files, as the loader package lists them, with the headers it lists (contract 3). Not part of contract 1 beyond being served on every slot origin, configured or not |
 
 Anything else: `404 not-found`. A non-upgrade request to an upgrade path: `426 upgrade`.
+
+**Per-IP rate.** Every request under `/r1/` (upgrade or not, `/r1/state` included) counts against
+its IP: 50 per 10 s by default. Past it, the answer is `429 rate`, on every path and every role,
+checked right after drain and before any other work. A browser sees a refused guest upgrade only as
+a failed handshake, and backs off. On Cloudflare this is a rate-limiting rule in front of the
+Worker; on Node it's code (`IP_RATE`).
 
 **Every HTTP answer** (refusals and JSON alike) carries:
 - `Date`;
@@ -109,10 +119,12 @@ refuses the upgrade. A control socket is never held open undecided.
 | 70 | 32 | knock (§1.2) |
 | 102 | 1 + n | **only if rebind:** `u8 n` (0 or 26), then the expected slot as `n` ASCII bytes; `n = 0` means "expected: no binding" |
 | S | 64 | Ed25519 signature by the slot key (below) |
-| S + 64 | 2 + m | `u16 m`, then `m` bytes of admission secret; `m = 0` when sending none |
+| S + 64 | 2 + m | `u16 m`, then `m` bytes of admission secret: the UTF-8 bytes of the setting, exact, never trimmed; `m = 0` when sending none |
 
 `S` is 102 without a rebind, 103 + n with one. Nothing may follow the secret: trailing bytes are
-`malformed`. The rebind's new slot is always the slot this header admits; it isn't sent.
+`malformed`. An expected slot that isn't exactly 26 of `[a-z2-7]` (when `n = 26`), any `n` but 0 or
+26, a `format` other than 1, or a set unknown flag bit: `malformed`. The rebind's new slot is always
+the slot this header admits; it isn't sent.
 
 **The signature** covers:
 
@@ -130,29 +142,35 @@ Size: the largest header (rebind with 26, a 256-byte secret) is 129 + 64 + 2 + 2
 
 | # | Check | Refusal |
 | --- | --- | --- |
-| 1 | the relay is configured (§1.12) | `503 unconfigured` |
-| 2 | the header is present, ≤ 1024 characters, decodes, and parses exactly | `400 malformed` |
-| 3 | wildcard: the key's slot equals the hostname's slot | `400 slot` |
-| 4 | `|minute − relay minute| ≤ 1` | `401 clock` (the host reads `Novadeck-Tunnel-Time`, corrects its offset, retries once) |
-| 5 | the signature verifies | `401 signature` |
-| 6 | owner mode: the secret equals `ADMIT_SECRET` (constant-time) | `401 secret` |
-| 7 | the nonce hasn't been seen for this slot; it's remembered until its minute can no longer pass check 4 (≤ 3 minutes). Memory only: lost on hibernation or restart | `409 replay` |
-| 8 | single layout: the binding (§1.9) admits this slot, applying the rebind if asked | `403 not-this-relay` / `409 conflict` |
-| 9 | per-IP rate (Node; a Cloudflare rule on ours) | `429 rate` |
+| 0 | not drained (§1.11) | accepted, then closed `4007 drained` |
+| 1 | per-IP rate (§1.3) | `429 rate` |
+| 2 | the relay is configured (§1.12) | `503 unconfigured` |
+| 3 | the header is present, ≤ 1024 characters, decodes strictly, and parses exactly | `400 malformed` |
+| 4 | wildcard: the key's slot equals the hostname's slot | `400 slot` |
+| 5 | `|minute − relay minute| ≤ 1` | `401 clock` (the host reads `Novadeck-Tunnel-Time`, corrects its offset, retries once) |
+| 6 | the signature verifies | `401 signature` |
+| 7 | owner mode: the secret equals `ADMIT_SECRET`, byte for byte, in constant time | `401 secret` |
+| 8 | not a replay: the nonce hasn't been seen for this slot (remembered until its minute can no longer pass check 5, ≤ 3 minutes, in memory, so lost on hibernation or restart); **and**, against the current control socket's own admission (kept in its attachment, so it survives hibernation), a header from the **same instance** with the same nonce or an earlier minute is refused | `409 replay` |
+| 9 | single layout: the binding (§1.9) admits this slot, applying the rebind if asked | `403 not-this-relay` / `409 conflict` / `409 replay` |
 
-Open mode ignores any secret sent. Wildcard layout ignores the rebind (there is no binding).
+Checks 0–8 change nothing. Only check 9 can change state (the binding), and only on a pass. Open mode
+ignores any secret sent. Wildcard layout ignores the rebind (there is no binding).
 
 **On pass** the socket is accepted in state `admitted`, and only then installed:
 - **Same instance id** as the current control socket: the older one is closed with `1000
   superseded`.
 - **Different instance id:** the older one is closed with **`4004 replaced`** (that host backs off
   for an hour and says so).
-- In owner mode the socket's attachment keeps `SHA-256(secret)`, and each of its data sockets copies
-  it (§1.11).
+- The socket's attachment keeps the admission's instance, minute and nonce (check 8), and in owner
+  mode `SHA-256(secret)`, which each of its data sockets copies (§1.11).
 - Waiting guests are then checked against the new knock (§1.6).
 
 Every refusal leaves the current control socket, its reservations and its pairs untouched (a
 `conflict` included).
+
+**Spliced pairs are independent of the control socket.** No control-socket close, replacement
+(1000 or 4004), heartbeat close or readmission touches them. A pair ends only by §1.7 (either side,
+a limit), §1.9 (`rebound`) or §1.11 (drain, a changed secret).
 
 ### Control socket messages (text only; binary closes it with `4006 binary`)
 
@@ -160,22 +178,31 @@ Every refusal leaves the current control socket, its reservations and its pairs 
 | --- | --- | --- |
 | host → relay | `ping` | liveness, every **30 s**. Answered `pong` (on Cloudflare by auto-response, without waking the slot) |
 | relay → host | `open <token>` | a checked guest's turn: dial `/r1/data` with `<token>` within 10 s, or answer `busy` |
-| host → relay | `busy <token>` | the host won't take this guest: the guest is closed `4001 busy` and the reservation is freed |
+| host → relay | `busy <token>` | the host won't take this guest: the guest is closed `4001 busy` and the reservation is freed. An unknown, used or expired token is ignored |
 | relay → host | `pong` | answer to `ping` |
 
-`<token>` is 32 random bytes, base64url (43 characters). It's single-use, bound to this control
-socket and one guest, and dies after 10 s, on splice, on `busy`, or when this control socket goes.
+`<token>` is 32 random bytes, base64url (43 characters), compared as an exact string. It's
+single-use, bound to this control socket (stricter than the design's "instance") and one guest, and
+dies after 10 s, on splice, on `busy`, or when this control socket goes.
 
-Unknown text from the host is ignored (room for additive messages). A message over 256 bytes closes
-the socket with `4006 size`.
+Unknown text from the host is ignored, and the host ignores unknown text from the relay (room for
+additive messages). A message over 256 bytes closes the socket with `4006 size retry=5`; binary,
+`4006 binary retry=5`.
 
 **Liveness.** The relay keeps the time of the last `ping` (its admission time until the first).
 - **Live:** last ping ≤ 45 s ago. A guest arriving otherwise waits as if the host were offline.
 - **Dead:** last ping > 60 s ago (two intervals). The relay closes it with `4008 heartbeat` at its
   next event or alarm.
 - A missed or refused dial never drops the control socket.
-- **When the control socket goes** (closed, dead, replaced), every `checked` or `pairing` guest goes
-  back to `waiting` (and is sent `waiting`), and every reservation is voided.
+- **When the control socket goes** (closed, dead, replaced with none newer), every `checked` or
+  `pairing` guest goes back to `waiting` as if just arrived (sent `waiting`, its 10-minute deadline
+  restarted), and every reservation is voided.
+- **The relay looks again by itself.** Cloudflare auto-answers pings without waking the slot, so a
+  host that recovers on the same socket brings no event. So, while a control socket exists and any
+  guest is `waiting` or `checked`, the relay re-evaluates (liveness, knocks, the queue) at least
+  every **10 s**, and at the next `open` turn, with no new connection needed. A waiting guest is
+  checked within 10 s of the host's first ping after it recovers; a queue drains at the `open` rate
+  on its own.
 
 ## 1.5 Limits
 
@@ -185,24 +212,27 @@ Defaults; a relay may set its own (§1.12) and publishes them (§1.10, and the h
 | --- | --- | --- |
 | guest pool per slot (sockets before their knock + `waiting` + `checked` + `pairing`) | 24 | the oldest **unchecked** guest (no knock yet, or `waiting`) is closed `4000 evicted`; if none is unchecked, the newcomer is closed `4001 full` |
 | `waiting` guests per slot | 16 | the oldest `waiting` guest is closed `4000 evicted` |
-| first frame (knock) deadline | 5 s | `4006 knock retry=1` |
-| `waiting` deadline | 10 min from arrival | `4000 offline` |
+| first frame (knock) deadline | 5 s (a `ping` doesn't extend it) | `4006 knock retry=5` |
+| `waiting` and `checked` deadline | 10 min from arrival (or from going back to `waiting`) | `4000 offline` |
 | data reservations per slot | 8 | the guest whose turn comes waits for the next turn |
 | reservation deadline (`pairing`) | 10 s | guest closed `4001 timeout`, token void |
 | `open` rate per slot | 4 per second, burst 8 | the queue moves at this rate |
 | spliced pairs per slot (reservations count) | 16 | the guest whose turn comes is closed `4001 pairs` |
-| per pair, per direction: token bucket | rate 8 MiB/s, burst 4 MiB | pair closed `4006 rate retry=10` |
+| per pair, per direction: bytes in any 10 s | `rate × 10 s + burst`: 8 MiB/s × 10 s + 4 MiB = 84 MiB | pair closed `4006 rate retry=10` |
 | unacked bytes per receiving socket (the **cap**) | 4 MiB; floor 2.5 MiB | pair closed `4006 backlog retry=5` |
-| message size before the splice (text) | 256 bytes | `4006 size` |
-| message size after the splice (binary) | 65,535 bytes | pair closed `4006 size` |
-| per IP, upgrades under `/r1/` (Node) | 50 per 10 s | `429 rate` |
+| message size before the splice (text) | 256 bytes | `4006 size retry=5` |
+| message size after the splice (binary) | 65,535 bytes | pair closed `4006 size retry=5` |
+| per IP, every request under `/r1/` | 50 per 10 s | `429 rate` (§1.3) |
 
-The token bucket: each direction of a pair starts full at `burst` bytes, refills at `rate` bytes
-per second up to `burst`, and each forwarded message takes its length. A message that would take it
-below zero closes the pair. So any interval `t` carries at most `burst + rate × t`.
+**The pair rate** is "8 MiB/s averaged over 10 s, plus a burst of 4 MiB" (design §3), counted in
+whole seconds of the relay's clock: for each direction of a pair, the bytes forwarded in the current
+second and the 9 before it, plus the message at hand, may not pass `rate × 10 + burst`. A message
+that would pass it closes the pair instead of being forwarded. The window is kept in memory: a slot
+hibernates only after 10 s of quiet, when the window is empty anyway. The host paces against this.
 
-The cap's floor is `2 × (1 MiB window + 256 KiB receipt step)` (design §3). A relay configured below
-it is `unconfigured`.
+Only `RATE`, `BURST` and `CAP` are settable (§1.12). The cap's floor is `2 × (1 MiB window + 256 KiB
+receipt step)` = 2.5 MiB (design §3); `RATE` and `BURST` must each be at least 64 KiB, so a
+maximum-size message always fits. A relay configured below a floor is `unconfigured`.
 
 ## 1.6 The guest, `/r1/guest`
 
@@ -210,13 +240,14 @@ No request headers beyond a browser's. On drain or an unconfigured relay the upg
 closed at once (`4007 drained`, `4003 unconfigured`). Otherwise it's accepted and takes a seat in
 the guest pool (§1.5).
 
-**Its first message is the knock,** text, within 5 s:
+**Its first message is the knock,** text, within 5 s (`ping` is answered at any time, and is never
+the first message: it neither counts as one nor extends the deadline):
 
 ```
 knock <base64url of the 32-byte knock>            (49 characters)
 ```
 
-Anything else first closes it `4006 knock`.
+Anything else first closes it `4006 knock retry=5`. The knock MUST decode strictly to 32 bytes.
 
 **Then:**
 
@@ -234,9 +265,13 @@ is live, else when it's next admitted or seen live.
 text before `ready` (room for additive messages), and must accept `ready` followed by a space and
 parameters, which they may ignore.
 
-**Guest → relay before the splice:** only `knock` (first) and `ping` (answered `pong`). Other text is
-ignored; binary closes it `4006 early`. A guest that closes before `ready` frees its seat and voids
-any reservation: a late dial for it is refused.
+**Guest → relay before the splice:** only `knock` (first) and `ping` (answered `pong`, any time).
+Other text after the knock is ignored; binary closes it `4006 early retry=5`. A guest that closes
+before `ready` frees its seat and voids any reservation: a late dial for it is refused.
+
+**Who's online is visible.** Anyone who knows a slot (it's in DNS and SNI) can learn whether its host
+is live: a wrong knock gets `waiting` when it isn't, `4002` at once when it is. The design implies
+this; `PRIVACY.md` says it.
 
 ## 1.7 Pairing and the splice, `/r1/data`
 
@@ -251,7 +286,9 @@ claims the token's live reservation in one step, before the socket is accepted:
 
   and starts forwarding. Nothing forwarded reaches either socket before its `ready`. Parameters are
   `key=value`, decimal, space-separated; endpoints ignore keys they don't know. If `/version`
-  differs, `ready` wins. **The host refuses a relay whose `cap` is under 2.5 MiB**.
+  differs, `ready` wins. **The host refuses a `ready` whose `cap` is missing or under 2.5 MiB, or
+  whose `rate` or `burst` is missing,** by closing its data socket `4005 update` (the guest sees
+  4005 cross; "this relay's limits are too tight").
 
 **After `ready`:**
 - **Binary** is forwarded to the other socket as is: the same bytes, one message for one message,
@@ -261,22 +298,24 @@ claims the token's live reservation in one step, before the socket is accepted:
   - `ping` → the relay answers `pong`. Nothing else: no counters, no deadlines.
   - `ack <n>` → a delivery receipt (below).
 
-  Any other text closes the pair `4006 text`.
+  Any other text closes the pair `4006 text retry=5`.
 
 ### Delivery receipts (`ack`)
 
 Each socket of a pair counts the binary payload bytes it has received from the relay on this pair
 (every binary message, negotiation and Noise overhead included; text not counted).
 
-- **When:** a socket sends `ack <n>`, `n` its running total, each time its total **crosses a 256 KiB
-  boundary** (it may send one at most once per crossing). A smaller tail stays unacked.
+- **When:** a socket MUST send exactly one `ack <n>`, `n` its running total, for each binary message
+  that takes its total across a 256 KiB boundary (a message is at most 65,535 bytes, so it crosses
+  at most one), and MUST NOT send others. A smaller tail stays unacked.
 - **Format:** `n` is decimal ASCII, 1 to 15 digits, no leading zero, no sign, no spaces besides the
   one after `ack`.
 - **Order:** a due `ack` is written before anything else on that socket, credit frames included.
 - **The relay keeps,** per socket, `forwarded` (binary bytes it sent to that socket) and `acked`
   (its last good `n`), in the socket's attachment.
 
-The pair is closed **`4006 ack`** on a bad receipt:
+The pair is closed **`4006 ack retry=5`** on a bad receipt (any text starting `ack ` that breaks a
+rule):
 - malformed;
 - `n > forwarded`;
 - `n < acked + 65536` (decreasing, equal, or too close: this bounds receipt rate with no clock).
@@ -300,6 +339,9 @@ When one socket of a pair closes, the relay closes the other:
 A close the relay makes itself (`4006 …`, `4007`, a changed secret) goes to both sides as stated
 there.
 
+**Rebuilt after hibernation** (Cloudflare): a spliced socket whose other half is gone, and a socket
+whose attachment format the build doesn't know, are closed `4008 lost`; the peer reconnects.
+
 **So a code on a pair says nothing about the relay.** 4003, 4004 and 4007 are relay-wide facts only
 on the control socket, in an HTTP refusal, or from `/r1/state`; on a pair the far side may have sent
 them. A host that sees one on a pair checks `/r1/state`.
@@ -319,7 +361,7 @@ Each waits a random 0.5–3 s first. A socket that never opened follows normal b
 | 4003 | `not-this-relay` | `not-this-relay`, `secret`, `unconfigured`, `rebound` | the slot isn't admitted or bound here; `secret`: the owner's secret changed; `unconfigured`: the relay isn't set up; `rebound`: the binding moved to another slot |
 | 4004 | `replaced` | `replaced` | another instance took the slot (control socket only) |
 | 4005 | `update` | (endpoints only) | versions don't overlap |
-| 4006 | `limit` | `rate`, `backlog`, `ack`, `text`, `size`, `binary`, `knock`, `early`, each with `retry=<s>` where a retry makes sense | a capacity or traffic limit was hit |
+| 4006 | `limit` | `rate`, `backlog`, `ack`, `text`, `size`, `binary`, `knock`, `early`; the relay's always end with `retry=<s>` | a capacity or traffic limit was hit; an endpoint's 4006 without `retry` means 5 s |
 | 4007 | `drained` | `drained` | the operator is shedding traffic |
 | 4008 | `lost` | `lost`, `heartbeat` | the other side dropped without a close, or a socket missed its heartbeat; retry |
 
@@ -334,6 +376,8 @@ codes (the host's `4006 … retry=…`, the channel's `4008 heartbeat`).
 
 The relay stores **one bound slot** (or none).
 
+The relay stores the binding with the admission minute that last moved it.
+
 - **Admission without a rebind:** no binding → this slot becomes bound; bound to this slot → pass;
   bound to another → `403 not-this-relay`.
 - **Admission with `rebind {expected}`**, a compare-and-set, decided before any socket is installed
@@ -342,8 +386,10 @@ The relay stores **one bound slot** (or none).
   | Current binding | Result |
   | --- | --- |
   | already this slot | pass (an idempotent retry) |
-  | equals `expected` (`n = 0`: no binding) | moves to this slot, in one step, then pass |
+  | equals `expected` (`n = 0`: no binding) | moves to this slot, in one step, then pass; **unless** the admission's minute is at or before the minute that last moved it: `409 replay`, nothing changed (a replayed rebind can't undo a later one) |
   | anything else | `409 conflict`, nothing changed |
+
+  A host whose rebind gets `409 replay` retries in the next minute.
 
 - **When the binding moves,** every socket of the old slot is closed **`4003 rebound`** (control,
   guests, pairs: both sides).
@@ -362,6 +408,7 @@ Open mode is never single layout (§1.12).
 {
   "relay": "novadeck-link",
   "commit": "<build commit, or \"dev\">",
+  "loader": "<the loader build's id>",
   "protocols": ["r1"],
   "channels": [1],
   "mode": "open",
@@ -418,13 +465,16 @@ The same names in both builds (Worker vars and secrets; environment variables fo
 | Setting | Values | Default | Notes |
 | --- | --- | --- | --- |
 | `MODE` | `open`, `owner` | `owner` | anything else: unconfigured |
-| `ADMIT_SECRET` | 32–256 bytes | none | owner mode needs it; shorter, longer or missing: unconfigured. Ignored in open mode |
+| `ADMIT_SECRET` | 32–256 bytes | none | the UTF-8 bytes of the value, exactly as set: never trimmed (mind a trailing newline from a file or `wrangler secret put`). Owner mode needs it; shorter, longer or missing: unconfigured. Ignored in open mode |
 | `DOMAIN` | e.g. `novadeck.link` | none | set: wildcard layout. Unset: single layout, which needs owner mode (open + single: unconfigured) |
 | `ORIGIN` | `https://host` | `https://` + request host | single layout's origin; set it behind a proxy |
 | `DRAIN` | `1` or not | not | |
-| `RATE`, `BURST`, `CAP` | bytes | 8 MiB/s, 4 MiB, 4 MiB | `CAP` under 2.5 MiB: unconfigured |
+| `RATE`, `BURST`, `CAP` | bytes | 8 MiB/s, 4 MiB, 4 MiB | `CAP` under 2.5 MiB, `RATE` or `BURST` under 64 KiB: unconfigured |
 | `COMMIT` | text | `dev` | set by CI |
-| `PORT`, `TRUST_PROXY` | Node only | 8787, off | `TRUST_PROXY=1` takes the client IP from `X-Forwarded-For`'s last hop and the host from `X-Forwarded-Host` |
+| `PORT`, `HOST`, `STATE_DIR` | Node only | 8787, 127.0.0.1, none | `STATE_DIR` keeps the single layout's binding across restarts |
+| `TRUST_PROXY` | Node only | off | `1`: the client IP from `X-Forwarded-For`'s last hop, the host from `X-Forwarded-Host` |
+| `IP_RATE` | Node only | 50 | requests under `/r1/` per IP per 10 s |
+| `TEST_TIMESCALE` | tests only | 1 | divides every relay deadline; never set in a deployment |
 
 Self-hosters behind a proxy keep `Novadeck-Tunnel-Admit` and `Novadeck-Tunnel-Pair` out of their
 access logs: the first carries the owner secret.
@@ -435,22 +485,60 @@ access logs: the first carries the owner secret.
 1. `GET /version` (clock offset from `time`, checks `configured`, `drained`, `channels`, `slot`).
 2. Dial `/r1/host` with `Novadeck-Tunnel-Admit`. On `401 clock`: correct from
    `Novadeck-Tunnel-Time`, retry once.
-3. `ping` every 30 s.
+3. `ping` every 30 s. Ignore text it doesn't know.
+   - **`1000 superseded` on its newest control socket** (one it didn't replace itself): readmit at
+     once with a fresh nonce. That's how a replayed header loses the slot again. On an older socket
+     it replaced itself: ignore it.
+   - **`4004 replaced`:** another instance holds the slot; back off an hour and say so.
+   - Any other close: readmit with backoff (0.5–3 s random first, after a 1006).
 4. On `open <token>`: dial `/r1/data` with `Novadeck-Tunnel-Pair: <token>`, or send `busy <token>`.
-5. On the data socket: wait for `ready …` (check `cap ≥ 2.5 MiB`), then run contract 2; send
-   `ack <n>` per 256 KiB received.
+5. On the data socket: wait for `ready …` (refuse a missing or low `cap` with `4005`), then run
+   contract 2; send `ack <n>` per 256 KiB boundary crossed, before anything else on that socket.
 6. Check `GET /r1/state` on the design's schedule.
 
 **Guest:**
 1. Open `/r1/guest`, send `knock <base64url>` at once.
 2. Show "waiting for your computer" on `waiting`; keep the socket open.
-3. On `ready`, run contract 2; send `ack <n>` per 256 KiB received.
+3. On `ready`, run contract 2; send `ack <n>` per 256 KiB boundary crossed.
 
 ## 1.14 Test vectors
 
-See `contract-tests/vectors/r1.json` (slot, knock, admission headers with and without rebind and
-secret, signed bytes). Generated with RFC 8032 Ed25519 from fixed seeds; both relay builds and the
-host's encoder are checked against them.
+See `contract-tests/vectors/r1.json`: slot, knock, admission headers with and without rebind and
+secret, signed bytes, and refusals (each a header with the status and reason it must get from a
+fresh open-mode wildcard relay, or the owner-mode one named). Generated with RFC 8032 Ed25519 from
+fixed seeds, and recomputed independently in review; both relay builds and the host's encoder are
+checked against them.
+
+## 1.15 Known gaps (before open mode ships)
+
+- **The switch that refuses new slots** (design §8, "Cost control") isn't in `r1` yet: no setting, no
+  refusal, no record of known slots. It's needed before open mode ships to the public, not for the
+  thin slice.
+- **A replay of another instance's header** (seen only by TLS's far end, the relay operator) within
+  its 3 minutes, on a slot that hibernated since, takes the slot with `4004` for the real host,
+  which backs off an hour. The design accepts the operator's view of headers (promise A); a later
+  `r` version could bind admission to a relay challenge.
+- **The receiver that acks without reading** (design §3) is bounded only by Cloudflare's buffers; a
+  platform check runs before open mode.
+
+## 1.16 Changes
+
+**Draft 2** (from review; ⚑ = endpoints must change):
+- ⚑ Host: on `1000 superseded` of its newest control socket, readmit at once (§1.13).
+- ⚑ Host: refuse a `ready` with a missing or low `cap` (or no `rate`/`burst`) with `4005` (§1.7).
+- ⚑ Both: `ack` is MUST, exactly one per 256 KiB boundary crossed (§1.7).
+- ⚑ Both: base64url is strict, no padding (§1.1); the secret is the setting's exact UTF-8 bytes.
+- ⚑ Both: a 4006 from the relay always carries `retry=<s>`; one without means 5 s (§1.8).
+- ⚑ Host: a rebind can get `409 replay` (minute at or before the binding's last move): retry next
+  minute (§1.9). A same-instance header older than the current socket's: `409 replay` (§1.4).
+- Guest `ping` is answered any time and is never the first message (§1.6).
+- The pair rate is a 10 s window, `rate × 10 + burst` (84 MiB), as the design says (§1.5).
+- Per-IP rate is checked right after drain, before anything else, on every `/r1/` request (§1.3).
+- Pairs are independent of the control socket (§1.4). The relay re-checks queued guests every 10 s
+  while a host socket exists (§1.4). A guest sent back to `waiting` restarts its deadline.
+- Expected slot not slot-shaped: `malformed`. Knock compared in constant time. `busy` with an
+  unknown token is ignored. `/version` gains `loader`. Floors for `RATE`/`BURST`.
+- Known gaps listed (§1.15).
 
 ---
 
