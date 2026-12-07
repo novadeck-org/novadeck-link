@@ -1,0 +1,15 @@
+{
+  "name": "@novadeck-link/relay",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-or-later",
+  "description": "The relay's logic, shared by the Node and Cloudflare builds: settings, admission, routing and the per-slot state machine. No platform I/O.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p .",
+    "test": "node --test 'test/*.test.ts'"
+  }
+}

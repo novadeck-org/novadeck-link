@@ -1,0 +1,287 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// The relay on Node: an HTTP server, ws for the sockets, and the shared core (@novadeck-link/relay).
+// Each slot gets a platform shaped like a Durable Object: tagged sockets with attachments, one
+// alarm (a timer), and storage (the single layout's binding, kept in a file across restarts).
+
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import type { Duplex } from "node:stream";
+import { join } from "node:path";
+import { WebSocketServer, type WebSocket } from "ws";
+import {
+  readSettings,
+  refusal,
+  route,
+  Slot,
+  versionAnswer,
+  type Answer,
+  type Decision,
+  type Env,
+  type FrontRequest,
+  type Loader,
+  type Platform,
+  type RelaySocket,
+  type Settings,
+} from "@novadeck-link/relay";
+
+class NodeSocket implements RelaySocket {
+  attachment: unknown = null;
+  readonly ws: WebSocket;
+  readonly tags: string[];
+  constructor(ws: WebSocket, tags: string[]) {
+    this.ws = ws;
+    this.tags = tags;
+  }
+  send(m: string | ArrayBuffer | ArrayBufferView): void {
+    this.ws.send(m as Parameters<WebSocket["send"]>[0]);
+  }
+  close(code?: number, reason?: string): void {
+    this.ws.close(code, reason);
+  }
+  serializeAttachment(v: unknown): void {
+    this.attachment = structuredClone(v);
+  }
+  deserializeAttachment(): unknown {
+    return structuredClone(this.attachment);
+  }
+  get bufferedAmount(): number {
+    return this.ws.bufferedAmount;
+  }
+}
+
+class NodePlatform implements Platform {
+  readonly checkBuffered = true;
+  readonly all = new Set<NodeSocket>();
+  private alarmAt: number | null = null;
+  private timer: NodeJS.Timeout | null = null;
+  slot!: Slot;
+  private readonly file: string | null;
+  private readonly onIdle: () => void;
+  constructor(file: string | null, onIdle: () => void) {
+    this.file = file;
+    this.onIdle = onIdle;
+  }
+  now(): number {
+    return Date.now();
+  }
+  sockets(tag?: string): RelaySocket[] {
+    return [...this.all].filter((s) => tag === undefined || s.tags.includes(tag));
+  }
+  autoPing(): number | null {
+    return null;
+  }
+  async getAlarm(): Promise<number | null> {
+    return this.alarmAt;
+  }
+  async setAlarm(at: number): Promise<void> {
+    if (this.timer) clearTimeout(this.timer);
+    this.alarmAt = at;
+    this.timer = setTimeout(
+      () => {
+        this.timer = null;
+        this.alarmAt = null;
+        void this.slot.alarm().then(() => this.idleCheck());
+      },
+      Math.max(0, at - Date.now()),
+    );
+  }
+  async deleteAlarm(): Promise<void> {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    this.alarmAt = null;
+  }
+  private store(): Record<string, unknown> {
+    if (!this.file) return {};
+    try {
+      return JSON.parse(readFileSync(this.file, "utf8")) as Record<string, unknown>;
+    } catch {
+      return {};
+    }
+  }
+  async get<T>(key: string): Promise<T | undefined> {
+    return this.store()[key] as T | undefined;
+  }
+  async put(key: string, value: unknown): Promise<void> {
+    if (!this.file) return;
+    const data = { ...this.store(), [key]: value };
+    writeFileSync(this.file + ".tmp", JSON.stringify(data));
+    renameSync(this.file + ".tmp", this.file);
+  }
+  idleCheck(): void {
+    if (this.all.size === 0 && this.alarmAt === null) this.onIdle();
+  }
+  stop(): void {
+    if (this.timer) clearTimeout(this.timer);
+  }
+}
+
+export interface RelayOptions {
+  env: Env;
+  loader: Loader;
+  port?: number;
+  host?: string;
+  /** Where the single layout keeps its binding. */
+  stateDir?: string;
+}
+
+export interface RunningRelay {
+  port: number;
+  settings: Settings;
+  close(): Promise<void>;
+}
+
+function writeRaw(socket: Duplex, a: Answer): void {
+  const body = a.body === null ? Buffer.alloc(0) : Buffer.from(a.body);
+  const lines = [`HTTP/1.1 ${a.status} ${http.STATUS_CODES[a.status] ?? ""}`];
+  for (const [k, v] of Object.entries(a.headers)) lines.push(`${k}: ${v}`);
+  lines.push(`content-length: ${body.length}`, "connection: close", "", "");
+  socket.end(Buffer.concat([Buffer.from(lines.join("\r\n")), body]));
+}
+
+export async function startRelay(o: RelayOptions): Promise<RunningRelay> {
+  const settings = await readSettings(o.env);
+  const trustProxy = o.env.TRUST_PROXY === "1";
+  const stateDir = o.stateDir ?? o.env.STATE_DIR ?? null;
+  if (stateDir) mkdirSync(stateDir, { recursive: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 128 * 1024, perMessageDeflate: false });
+  const slots = new Map<string, NodePlatform>();
+
+  const platformFor = (object: string): NodePlatform => {
+    let p = slots.get(object);
+    if (!p) {
+      const file = stateDir && settings.layout === "single" ? join(stateDir, `${object}.json`) : null;
+      const created: NodePlatform = new NodePlatform(file, () => {
+        // Forget an idle wildcard slot. The single layout's one slot stays (its binding is on disk anyway).
+        if (settings.layout === "wildcard" && slots.get(object) === created) slots.delete(object);
+      });
+      created.slot = new Slot(created, settings);
+      slots.set(object, created);
+      p = created;
+    }
+    return p;
+  };
+
+  // Per IP, every request under /r1/ (as Cloudflare's rule counts them), over a sliding 10 s.
+  const hits = new Map<string, number[]>();
+  const overRate = (ip: string, now: number): boolean => {
+    const list = (hits.get(ip) ?? []).filter((t) => t > now - 10_000);
+    list.push(now);
+    hits.set(ip, list);
+    return list.length > settings.ipRate;
+  };
+  const sweep = setInterval(() => {
+    const now = Date.now();
+    for (const [ip, list] of hits) if (!list.some((t) => t > now - 10_000)) hits.delete(ip);
+  }, 30_000);
+  sweep.unref();
+
+  const front = (req: http.IncomingMessage, upgrade: boolean): FrontRequest => {
+    const url = new URL(req.url ?? "/", "http://x");
+    const fwdHost = trustProxy ? (req.headers["x-forwarded-host"] as string | undefined)?.split(",").pop()?.trim() : undefined;
+    return {
+      method: req.method ?? "GET",
+      host: fwdHost || req.headers.host || "",
+      pathname: url.pathname,
+      upgrade,
+      header: (name) => {
+        const v = req.headers[name.toLowerCase()];
+        return Array.isArray(v) ? (v[0] ?? null) : (v ?? null);
+      },
+    };
+  };
+  const ipOf = (req: http.IncomingMessage): string => {
+    if (trustProxy) {
+      const xff = req.headers["x-forwarded-for"];
+      const last = (Array.isArray(xff) ? xff.join(",") : (xff ?? "")).split(",").pop()?.trim();
+      if (last) return last;
+    }
+    return req.socket.remoteAddress ?? "";
+  };
+  const rateRefused = (req: http.IncomingMessage, f: FrontRequest, now: number): Answer | null => {
+    if (!f.pathname.startsWith("/r1/")) return null;
+    if (settings.drained && f.upgrade) return null; // drain answers first
+    return overRate(ipOf(req), now) ? refusal(429, "rate", now) : null;
+  };
+
+  const server = http.createServer(async (req, res) => {
+    const now = Date.now();
+    const f = front(req, false);
+    let a = rateRefused(req, f, now);
+    if (!a) {
+      const r = await route(f, settings, o.loader, now);
+      if (r.kind === "answer") a = r.answer;
+      else if (r.kind === "version") a = versionAnswer(settings, o.loader.loader, now, await platformFor(r.object).slot.bound());
+      else a = refusal(426, "upgrade", now);
+    }
+    res.writeHead(a.status, a.headers);
+    res.end(req.method === "HEAD" || a.body === null ? undefined : a.body);
+  });
+
+  server.on("upgrade", async (req: http.IncomingMessage, socket: Duplex, head: Buffer) => {
+    socket.on("error", () => socket.destroy());
+    const now = Date.now();
+    const f = front(req, true);
+    const limited = rateRefused(req, f, now);
+    if (limited) return writeRaw(socket, limited);
+    const r = await route(f, settings, o.loader, now);
+    if (r.kind === "answer") return writeRaw(socket, r.answer);
+    if (r.kind === "version") return writeRaw(socket, refusal(400, "not-an-upgrade", now));
+    if (r.kind === "accept-close") {
+      return wss.handleUpgrade(req, socket, head, (ws) => ws.close(r.code, r.reason));
+    }
+    const p = platformFor(r.object);
+    let d: Decision;
+    if (r.kind === "host") d = await p.slot.admitHost(r.admission);
+    else if (r.kind === "guest") d = await p.slot.admitGuest();
+    else d = await p.slot.claim(r.token);
+    if (d.kind === "refuse") return writeRaw(socket, refusal(d.status, d.reason, Date.now()));
+    const decision = d;
+    let accepted: NodeSocket | null = null;
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      const s = new NodeSocket(ws, decision.tags);
+      s.serializeAttachment(decision.attachment);
+      p.all.add(s);
+      accepted = s;
+      ws.on("message", (data: Buffer, isBinary: boolean) => {
+        void p.slot.message(s, isBinary ? data : data.toString("utf8"));
+      });
+      ws.on("error", () => {
+        // the close event follows with 1006
+      });
+      ws.on("close", (code: number, reason: Buffer) => {
+        void p.slot.closed(s, code, reason.toString("utf8")).then(() => {
+          p.all.delete(s);
+          p.idleCheck();
+        });
+      });
+      decision.after(s);
+    });
+    if (!accepted) {
+      // The client went before the upgrade finished: end what the decision started.
+      const ghost = new NodeSocket(null as unknown as WebSocket, decision.tags);
+      ghost.serializeAttachment(decision.attachment);
+      ghost.close = () => {};
+      ghost.send = () => {};
+      p.all.add(ghost);
+      await p.slot.closed(ghost, 1006, "");
+      p.all.delete(ghost);
+    }
+  });
+
+  await new Promise<void>((resolve) => server.listen(o.port ?? 8787, o.host ?? "127.0.0.1", resolve));
+  const addr = server.address();
+  const port = typeof addr === "object" && addr ? addr.port : (o.port ?? 8787);
+  return {
+    port,
+    settings,
+    close: async () => {
+      clearInterval(sweep);
+      for (const p of slots.values()) {
+        p.stop();
+        for (const s of p.all) s.ws?.terminate();
+      }
+      wss.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}

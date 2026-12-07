@@ -1,0 +1,22 @@
+{
+  "name": "@novadeck-link/contract-tests",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-or-later",
+  "description": "One black-box suite for contract 1, run against both relay builds. RELAY_TARGET=node (default) or cloudflare.",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p .",
+    "test": "node --test --test-concurrency=1 'test/*.test.ts'",
+    "test:node": "RELAY_TARGET=node node --test --test-concurrency=1 'test/*.test.ts'",
+    "test:cloudflare": "RELAY_TARGET=cloudflare node --test --test-concurrency=1 'test/*.test.ts'",
+    "vectors": "node vectors/gen.ts"
+  },
+  "dependencies": {
+    "ws": "8.23.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "@types/ws": "8.18.2"
+  }
+}
