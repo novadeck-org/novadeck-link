@@ -11,6 +11,7 @@ import { adviseClose, type Ending } from "../close.ts"
 import { channelVersions, Close, guest as policy, manifestMax, oldestSafeVersion } from "../constants.ts"
 import { encodeAnswer, encodeMode, type ModeName } from "../frames.ts"
 import { HandshakeError, initiate } from "../handshake.ts"
+import { serializeOrigin } from "../negotiate.ts"
 import { knockOf } from "../host/keys.ts"
 import {
   againMessage,
@@ -168,7 +169,8 @@ const makeKey = async (): Promise<{ publicKey: Bytes; privateKey: CryptoKey }> =
 }
 
 export const openGuest = async (options: GuestOptions): Promise<Guest> => {
-  const origin = options.origin ?? globalThis.location.origin
+  const origin = serializeOrigin(options.origin ?? globalThis.location.origin)
+  if (origin === null) throw new LinkError("bad-link")
   const storage = options.storage ?? indexedDbStorage()
   const candidate = options.hostKey === undefined ? null : decodeHostKey(options.hostKey)
   let pin: Awaited<ReturnType<GuestStorage["getPin"]>>
@@ -205,7 +207,6 @@ class GuestImpl implements Guest {
   #rate: Promise<RelayRate> | null = null
   /** This page's last wire connection, named by `replaces` once it has ended. */
   #lastWire: { handshakeHash: Bytes; ended: boolean } | null = null
-  #session: BootstrapSessionImpl | null = null
 
   constructor(options: GuestOptions, origin: string, storage: GuestStorage, hostKey: Bytes, pinned: boolean) {
     this.#o = options
@@ -498,7 +499,7 @@ class GuestImpl implements Guest {
   }
 
   async #hello(record: DeviceRecord, waits: Waits): Promise<
-    { ok: true; session: BootstrapSessionImpl } | { ok: false; refused: "unknown" | "refused" | "bad-proof" | "ended"; words?: string }
+    { ok: true } | { ok: false; refused: "unknown" | "refused" | "bad-proof" | "ended"; words?: string }
   > {
     let session: BootstrapSessionImpl
     try {
@@ -509,20 +510,14 @@ class GuestImpl implements Guest {
     }
     const answer = await session.request({ op: "hello", device: record.id, signature: b64u(await sign(record.privateKey, bootstrapMessage(session.handshakeHash))) })
     if (answer.header["ok"] === true) {
-      session.bind(record)
-      this.#keep(session)
-      return { ok: true, session }
+      session.close()
+      return { ok: true }
     }
     session.close()
     const refused = answer.header["refused"]
     if (refused === "unknown") return { ok: false, refused: "unknown" }
     if (refused === "bad-proof") return { ok: false, refused: "bad-proof" }
     return { ok: false, refused: "refused", words: typeof answer.header["words"] === "string" ? answer.header["words"] : "" }
-  }
-
-  #keep(session: BootstrapSessionImpl): void {
-    if (this.#session && this.#session !== session) this.#session.close()
-    this.#session = session
   }
 
   async signIn(options: {
@@ -568,7 +563,10 @@ class GuestImpl implements Guest {
       // 3. The first sign-in finished meanwhile: back to step 1, once.
       const hello = await this.#hello(pending, { signal, onState: options.onState })
       if (hello.ok) return { ok: true, device: publicDevice(await this.#promote(pending)) }
+      // `known-key` proved the computer holds this key: a lost connection keeps it for settle().
+      if (hello.refused === "ended") throw new LinkError("ended", adviseClose(Close.lost, "", true))
       await this.#storage.deleteDevice(pending.id)
+      if (hello.refused === "refused") return { ok: false, reason: "refused", words: hello.words ?? "" }
       return { ok: false, reason: "known-key" }
     }
     // 4. `code` (or a refusal): the next sign-in comes with a fresh code and a fresh key.
@@ -598,21 +596,15 @@ class GuestImpl implements Guest {
       request["replaces"] = { device: active.id, signature: b64u(await sign(active.privateKey, replacesMessage(pending.publicKey, h))) }
     }
     const answer = await session.request(request)
-    if (answer.header["ok"] === true) {
-      session.bind(pending)
-      this.#keep(session)
-      return { ok: true, device: publicDevice(pending) }
-    }
     session.close()
+    if (answer.header["ok"] === true) return { ok: true, device: publicDevice(pending) }
     const refused = answer.header["refused"]
     if (refused === "code" || refused === "known-key" || refused === "bad-proof") return { ok: false, reason: refused }
     return { ok: false, reason: "refused", words: typeof answer.header["words"] === "string" ? answer.header["words"] : "" }
   }
 
   async bootstrap(options: { readonly prepared?: Prepared } & Waits = {}): Promise<BootstrapSession> {
-    if (this.#session && this.#session.live && options.prepared === undefined) return this.#session
     const device = await this.#pendingSettled(options)
-    if (this.#session && this.#session.live && options.prepared === undefined) return this.#session
     if (!device) throw new LinkError("unpaired")
     const session = await this.#openSession(options.prepared, options)
     const answer = await session.request({ op: "hello", device: device.id, signature: b64u(await sign(device.privateKey, bootstrapMessage(session.handshakeHash))) })
@@ -625,7 +617,6 @@ class GuestImpl implements Guest {
       throw new LinkError("protocol")
     }
     session.bind(device)
-    this.#keep(session)
     return session
   }
 
@@ -633,17 +624,18 @@ class GuestImpl implements Guest {
     const { active, pending } = await this.#records()
     let told = false
     if (active) {
+      let session: BootstrapSessionImpl | undefined
       try {
-        const session = (await this.bootstrap(options)) as BootstrapSessionImpl
+        session = (await this.bootstrap(options)) as BootstrapSessionImpl
         const answer = await session.request({ op: "sign-out" })
         told = answer.header["ok"] === true
       } catch (error) {
         // An end with "signed-out"/"revoked" means the computer heard it.
         if (error instanceof LinkError && error.ending?.code === Close.unknownPhone) told = true
+      } finally {
+        session?.close()
       }
     }
-    this.#session?.close()
-    this.#session = null
     for (const record of [active, pending]) if (record) await this.#storage.deleteDevice(record.id)
     return { told }
   }
@@ -654,7 +646,19 @@ class GuestImpl implements Guest {
       readonly onProgress?: (done: number, total: number) => void
     } = {},
   ): Promise<Build> {
+    // A bootstrap connection is short (design §2): this one closes when the build is in.
     const session = await this.bootstrap({ signal: options.signal, onState: options.onState })
+    try {
+      return await this.#fetchFiles(session, options)
+    } finally {
+      session.close()
+    }
+  }
+
+  async #fetchFiles(
+    session: BootstrapSession,
+    options: { readonly signal?: AbortSignal | undefined; readonly have?: (file: ManifestFile) => boolean | Promise<boolean>; readonly onProgress?: (done: number, total: number) => void },
+  ): Promise<Build> {
     const manifest = await session.manifest()
     const wanted: ManifestFile[] = []
     for (const file of manifest.files) if (!(await options.have?.(file))) wanted.push(file)
@@ -676,8 +680,6 @@ class GuestImpl implements Guest {
   }
 
   async forget(): Promise<void> {
-    this.#session?.close()
-    this.#session = null
     for (const record of await this.#storage.devices(this.origin)) await this.#storage.deleteDevice(record.id)
     await this.#storage.deletePin(this.slot)
     this.#pinned = false

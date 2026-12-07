@@ -25,9 +25,21 @@ const binaryBytes = (received: unknown[]) =>
 
 const pending = <T>(promise: Promise<T>) => Promise.race([promise, Promise.resolve(null)])
 
+/** The relay's and the endpoints' byte counters, for a failure message (review M5). */
+const counters = (p: Pair) =>
+  JSON.stringify({
+    closed: p.stats.closed,
+    toGuest: { forwarded: p.toGuest.forwarded, acked: p.toGuest.acked },
+    toHost: { forwarded: p.toHost.forwarded, acked: p.toHost.acked },
+    guestAcks: p.stats.guestAcks.slice(-20),
+    hostWrites: p.stats.hostWrites.slice(-60),
+    guestWrites: p.stats.guestWrites.slice(-60),
+    flow: p.flow,
+  })
+
 /** Every relay close a cooperative pair could cause: receipts, the cap, rate, size. */
 const assertNoRelayLimit = (p: Pair) => {
-  if (p.stats.closed?.by === "relay") assert.fail(`the relay closed the pair: ${JSON.stringify(p.stats.closed)}`)
+  if (p.stats.closed?.by === "relay") assert.fail(`the relay closed the pair: ${counters(p)}`)
 }
 
 /** A due receipt always goes before the credit for the same bytes: at every point of a socket's
@@ -128,7 +140,7 @@ test("control frames come between the fragments of one big message, sealed at wr
   const size = 5 * MiB
   c.channel.send(`one ${size}`)
   for (let t = 0; t < 200 && !received.some((d) => d instanceof ArrayBuffer); t++) await w.clock.advance(1000)
-  assert.equal(await pending(c.ended), null)
+  assert.equal(await pending(c.ended), null, counters(p))
   const big = received.find((d) => d instanceof ArrayBuffer) as ArrayBuffer
   assert.equal(big.byteLength, size)
   const bytes = new Uint8Array(big)

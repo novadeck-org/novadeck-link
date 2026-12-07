@@ -158,3 +158,48 @@ test("a relay that lets a wrong key through: the Noise handshake fails and no pi
   assert.equal(guest.pinned, false)
   assert.equal(w.runner.devices.size, 0, "no code was spent")
 })
+
+test("M2: after `known-key`, a hello that loses its connection keeps the pending key for settle()", async () => {
+  const w = world()
+  const { guest, storage } = await w.guest()
+  w.runner.codes.add("c1")
+  w.runner.loseNextAnswer = true
+  await drive(w.clock, guest.signIn({ code: "c1", name: "phone" }).catch(() => null))
+  const pending = await guest.device()
+  // The first hello says `unknown` (not landed yet), the redeem meets `known-key`, and the second
+  // hello's connection is lost before its answer.
+  const device = w.runner.bootstrap.device
+  let calls = 0
+  w.runner.bootstrap.device = (id) => {
+    calls++
+    if (calls === 1) return { refused: "unknown" }
+    if (calls === 2) {
+      w.relay.pairs.at(-1)?.vanish()
+      return new Promise(() => {}) as never
+    }
+    return device(id)
+  }
+  const lost = await drive(w.clock, guest.signIn({ code: "c1", name: "phone" }).catch((e: unknown) => e), 200_000)
+  assert.ok(lost instanceof LinkError && lost.kind === "ended", String(lost))
+  assert.deepEqual((await storage.devices(origin)).map((d) => d.id), [pending!.id], "the key the computer holds is kept")
+  const settled = await drive(w.clock, guest.settle())
+  assert.equal(settled?.state, "active")
+  assert.equal(settled?.id, pending!.id)
+})
+
+test("M4: bootstrap connections close when their call finishes", async () => {
+  const w = world()
+  const { guest } = await w.guest()
+  await pair(w, guest)
+  await w.clock.advance(200)
+  assert.equal(w.host.count.bootstrap, 0, "after signIn")
+  await drive(w.clock, guest.fetchBuild())
+  await w.clock.advance(200)
+  assert.equal(w.host.count.bootstrap, 0, "after fetchBuild")
+  const session = await drive(w.clock, guest.bootstrap())
+  await w.clock.advance(200)
+  assert.equal(w.host.count.bootstrap, 1, "bootstrap() hands its session to the caller")
+  session.close()
+  await w.clock.advance(200)
+  assert.equal(w.host.count.bootstrap, 0)
+})

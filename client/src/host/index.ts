@@ -16,6 +16,7 @@ import {
 } from "../constants.ts"
 import { encodeKeepalive } from "../frames.ts"
 import { HandshakeError, respond } from "../handshake.ts"
+import { serializeOrigin } from "../negotiate.ts"
 import type { KeyPair } from "../noise.ts"
 import {
   againMessage,
@@ -144,7 +145,11 @@ class HostImpl implements Host {
 
   constructor(options: HostOptions) {
     if (!(options.maxSend > 0)) throw new TypeError("maxSend must be positive")
-    this.o = options
+    // The prologue binds the origin's serialization (contract 2 §2.2): a setting saved with a
+    // trailing slash, upper case or `:443` would otherwise fail every handshake.
+    const origin = serializeOrigin(options.origin)
+    if (origin === null) throw new TypeError(`origin isn't an http(s) origin: ${options.origin}`)
+    this.o = { ...options, origin }
     this.clock = options.clock ?? realClock
   }
 
