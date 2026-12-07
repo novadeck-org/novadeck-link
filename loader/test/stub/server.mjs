@@ -67,6 +67,10 @@ export const startStub = async () => {
     unreadable: false,
     // A close the host side ends every connection with, as the client reports it (an Ending).
     close: undefined,
+    // The channel versions /version lists (default: the loader's own).
+    channels: undefined,
+    // Build files can't be fetched: the connection drops mid-download.
+    filesDown: false,
     codes: new Set(["GOODCODE00000000"]),
     devices: new Set(),
     build: appBuild("build-1"),
@@ -99,7 +103,7 @@ export const startStub = async () => {
         relay: "stub",
         commit: "stub",
         protocols: ["r1"],
-        channels: loader.channelVersions,
+        channels: state.channels ?? loader.channelVersions,
         mode: "open",
         layout: state.layout,
         configured: state.configured,
@@ -126,6 +130,10 @@ export const startStub = async () => {
       if (what === "hello") return json(res, 200, { ok: state.devices.has((await bodyOf(req)).id) })
       if (what === "manifest") return json(res, 200, state.build.manifest)
       if (what === "file") {
+        if (state.filesDown) {
+          req.socket.destroy()
+          return
+        }
         const file = state.build.files[url.searchParams.get("path")]
         if (!file) return json(res, 404, {})
         res.writeHead(200, { "content-type": "application/octet-stream" })
