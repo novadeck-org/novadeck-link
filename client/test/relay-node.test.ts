@@ -5,13 +5,14 @@
 import assert from "node:assert/strict"
 import { spawn, type ChildProcess } from "node:child_process"
 import { existsSync, mkdtempSync } from "node:fs"
+import { createRequire } from "node:module"
 import { createServer } from "node:net"
 import { join } from "node:path"
 import { after, before, test } from "node:test"
 import { fileURLToPath } from "node:url"
 
 import { memoryStorage, openGuest, type Guest } from "../src/guest/index.ts"
-import { admissionHeader, createHost, generateHostKey, generateSlotKey, slotOf, type Host, type HostEvent } from "../src/host/index.ts"
+import { admissionHeader, createHost, generateHostKey, generateSlotKey, slotOf, wsDial, type Host, type HostEvent, type WsClass } from "../src/host/index.ts"
 import { StubRunner } from "./fixture.ts"
 
 const root = fileURLToPath(new URL("../../", import.meta.url))
@@ -71,7 +72,10 @@ after(async () => {
 
 /** A computer on the relay: the runner's control socket (as @vinylz's runner keeps it) around the
  *  library's host role. */
-const computer = async () => {
+/** `ws`, from the relay's own package (the client doesn't depend on it). */
+const wsClass = present ? (createRequire(join(root, "node/package.json"))("ws") as WsClass) : undefined
+
+const computer = async (options: { dial?: "ws" } = {}) => {
   const slotKey = generateSlotKey()
   const hostKey = generateHostKey()
   const slot = slotOf(slotKey.publicKey)
@@ -84,6 +88,7 @@ const computer = async () => {
     origin,
     dataUrl: `ws://${slot}.localhost:${port}/r1/data`,
     maxSend: 40 * 1024 * 1024,
+    ...(options.dial === "ws" && { dial: wsDial(wsClass!) }),
     wire: runner.wire,
     bootstrap: runner.bootstrap,
     onEvent: (e) => events.push(e),
@@ -203,6 +208,24 @@ test("against the Node relay: two tabs at once, and a fifth wire connection is r
     const fifth = await open()
     assert.equal((fifth.first as { code?: number; advice?: string }).advice, "too-many-tabs")
     for (const t of four) t.w.channel.close()
+  } finally {
+    c.close()
+  }
+})
+
+test("against the Node relay: the documented Node dial, wsDial(ws), carries a whole session", opts, async () => {
+  const c = await computer({ dial: "ws" })
+  try {
+    const g = await c.guest()
+    c.runner.codes.add("c1")
+    assert.ok((await g.signIn({ code: "c1", name: "phone" })).ok)
+    const w = await g.connect()
+    const first = new Promise<unknown>((resolve) => w.channel.listen((d) => resolve(JSON.parse(d as string))))
+    w.channel.send(JSON.stringify({ token: w.token }))
+    assert.deepEqual(await first, { ok: true })
+    const build = await g.fetchBuild()
+    assert.equal(build.files.size, 2)
+    w.channel.close()
   } finally {
     c.close()
   }
