@@ -24,7 +24,8 @@ const enabled = TARGET === "cloudflare" || process.env.LOADER_COMPARE === "1";
  * the platform's: the Worker under workerd streams a 200 chunked and sizes a 302/404, Node the
  * other way round, so content-length is compared only on HEAD, where it is the answer's one fact
  * about the body (a GET compares the body's length and hash instead). The relay's clock header
- * differs by the milliseconds between the two requests.
+ * differs by the milliseconds between the two requests. `vary` is ignored too: serveLoader sets
+ * none today; if it ever does, take it off this list so a difference shows.
  */
 const ignored = new Set(["date", "connection", "keep-alive", "server", "alt-svc", "report-to", "nel", "vary", "transfer-encoding", "novadeck-tunnel-time"]);
 
@@ -43,6 +44,10 @@ const request = (port: number, host: string, method: string, path: string): Prom
           headers[name] = Array.isArray(value) ? value.join(", ") : value;
         }
         const body = Buffer.concat(chunks);
+        // Each side on its own: a length it states is the length it sent (no truncated body).
+        const stated = res.headers["content-length"];
+        if (method !== "HEAD" && stated !== undefined && Number(stated) !== body.length)
+          return reject(new Error(`${method} ${path} on :${port}: content-length ${stated}, body ${body.length}`));
         resolve({ status: res.statusCode ?? 0, headers: Object.fromEntries(Object.entries(headers).sort(([a], [b]) => a.localeCompare(b))), sha256: createHash("sha256").update(body).digest("hex"), length: body.length });
       });
     });
