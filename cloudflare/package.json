@@ -11,9 +11,11 @@
   "scripts": {
     "dev": "wrangler dev",
     "typecheck": "tsc -p .",
-    "test": "node --test --test-concurrency=1 'test/*.test.ts'"
+    "test": "RELAY_TARGET=cloudflare node --test --test-concurrency=1 'test/*.test.ts'",
+    "deploy:check": "wrangler deploy --dry-run --env novadeck-link --outdir dist"
   },
   "dependencies": {
+    "@novadeck-link/loader": "workspace:*",
     "@novadeck-link/relay": "workspace:*"
   },
   "devDependencies": {

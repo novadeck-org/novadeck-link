@@ -194,6 +194,9 @@ importers:
 
   cloudflare:
     dependencies:
+      '@novadeck-link/loader':
+        specifier: workspace:*
+        version: link:../loader
       '@novadeck-link/relay':
         specifier: workspace:*
         version: link:../relay
@@ -245,6 +248,9 @@ importers:
 
   node:
     dependencies:
+      '@novadeck-link/loader':
+        specifier: workspace:*
+        version: link:../loader
       '@novadeck-link/relay':
         specifier: workspace:*
         version: link:../relay

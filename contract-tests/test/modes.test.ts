@@ -152,7 +152,7 @@ describe("single layout (owner mode, one origin)", () => {
     const h = as(a);
     await h.opened;
     const p = await pair(relay, h, a, HOST);
-    // the binding last moved in this minute: a move needs a later admission minute
+    // a later minute than the first binding's, so the next tests can move it within one minute
     const { minuteNow } = await import("../src/r1.ts");
     const hb = new Host(relay, b, { host: HOST, origin: ORIGIN, secret: SECRET, rebind: a.slot, minute: minuteNow() + 1 });
     await hb.opened;
@@ -166,14 +166,38 @@ describe("single layout (owner mode, one origin)", () => {
     for (const s of [q.guest, q.data, again, hb]) s.close();
   });
 
-  it("a rebind admission from a minute at or before the binding's last move: 409 replay", async () => {
+  it("a rebind admission from a minute before the binding's last move: 409 replay", async () => {
     const { minuteNow } = await import("../src/r1.ts");
     const r = await new Host(relay, a, { host: HOST, origin: ORIGIN, secret: SECRET, rebind: b.slot, minute: minuteNow() }).refused;
     assert.equal(`${r.status} ${r.reason}`, "409 replay");
   });
 
-  it("the binding survives a restart", async (t) => {
-    if (process.env.RELAY_TARGET === "cloudflare") return t.skip("a build test on Node");
+  it("fresh rebinds in the binding's last-move minute pass; a replay of one doesn't, even after a restart", async () => {
+    const { admitHeader, minuteNow } = await import("../src/r1.ts");
+    const minute = minuteNow() + 1; // the last move's minute (above)
+    const move = (c: Computer, from: string) =>
+      admitHeader({ key: c.key, origin: ORIGIN, minute, knock: c.knock, instance: c.instance, rebind: from, secret: SECRET }).header;
+    const toA = move(a, b.slot);
+    const ha = new Host(relay, a, { host: HOST, header: toA });
+    await ha.opened;
+    assert.equal((await version()).slot, a.slot);
+    const hb = new Host(relay, b, { host: HOST, header: move(b, a.slot) });
+    await hb.opened;
+    assert.deepEqual(await ha.closedWithin(), { code: 4003, reason: "rebound" });
+    assert.equal((await version()).slot, b.slot);
+    // the b→a move replayed: refused, and nothing moves
+    const r = await new Host(relay, a, { host: HOST, header: toA }).refused;
+    assert.equal(`${r.status} ${r.reason}`, "409 replay");
+    hb.close();
+    await hb.closed;
+    // the nonce memory is gone after a restart; the binding's own list still knows the move
+    await relay.restart();
+    const again = await new Host(relay, a, { host: HOST, header: toA }).refused;
+    assert.equal(`${again.status} ${again.reason}`, "409 replay");
+    assert.equal((await version()).slot, b.slot);
+  });
+
+  it("the binding survives a restart", async () => {
     await relay.restart();
     assert.equal((await version()).slot, b.slot);
   });

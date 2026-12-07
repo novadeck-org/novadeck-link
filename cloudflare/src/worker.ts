@@ -5,6 +5,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 import {
+  loaderStub,
   readSettings,
   refusal,
   route,
@@ -18,7 +19,7 @@ import {
   type RelaySocket,
   type Settings,
 } from "@novadeck-link/relay";
-import { loader } from "#loader";
+import { loader as bundled } from "#loader";
 
 interface Env {
   SLOT: DurableObjectNamespace<SlotObject>;
@@ -51,6 +52,7 @@ function acceptClose(code: number, reason: string): Response {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const settings = await settingsOf(env);
+    const loader = env.LOADER_STUB === "1" ? loaderStub : bundled;
     const url = new URL(request.url);
     const now = Date.now();
     const front: FrontRequest = {

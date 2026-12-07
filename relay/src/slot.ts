@@ -92,9 +92,14 @@ const size = (m: string | ArrayBuffer | ArrayBufferView): number =>
 
 interface Binding {
   slot: string;
-  /** The admission minute that last moved it; a move needs a later one (§1.9). */
+  /** The admission minute that last moved it; a move from an earlier one is a replay (§1.9). */
   minute: number;
+  /** The nonces of the admissions that moved it in that minute: one of them again is a replay. */
+  nonces?: string[];
 }
+
+/** Same-minute moves remembered; past it, a move waits for the next minute. */
+const MOVES_PER_MINUTE = 32;
 
 const knockEq = (a: string, b: string): boolean => {
   const x = b64uDecode(a);
@@ -352,9 +357,12 @@ export class Slot {
         } else if ((adm.rebind === "" ? null : adm.rebind) !== (bound?.slot ?? null)) {
           return { kind: "refuse", status: 409, reason: "conflict" };
         }
-        if (bound !== null && adm.minute <= bound.minute) return { kind: "refuse", status: 409, reason: "replay" };
+        const seen = bound !== null && adm.minute === bound.minute ? (bound.nonces ?? []) : [];
+        if (bound !== null && (adm.minute < bound.minute || seen.includes(adm.nonce) || seen.length >= MOVES_PER_MINUTE)) {
+          return { kind: "refuse", status: 409, reason: "replay" };
+        }
         rebound = bound !== null;
-        this.binding = { slot: adm.slot, minute: adm.minute };
+        this.binding = { slot: adm.slot, minute: adm.minute, nonces: [...seen, adm.nonce] };
         await this.p.put("binding", this.binding);
       }
     }

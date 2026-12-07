@@ -8,6 +8,7 @@
   "main": "src/worker.ts",
   "compatibility_date": "2026-11-01",
   "workers_dev": false,
+  "preview_urls": false,
   "durable_objects": { "bindings": [{ "name": "SLOT", "class_name": "SlotObject" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SlotObject"] }],
   "vars": { "MODE": "open", "DOMAIN": "localhost", "ORIGIN": "http://{slot}.localhost:8789", "COMMIT": "dev" },
@@ -16,6 +17,7 @@
     "novadeck-link": {
       "name": "novadeck-link",
       "workers_dev": false,
+      "preview_urls": false,
       "routes": [{ "pattern": "*.novadeck.link/*", "zone_name": "novadeck.link" }],
       "durable_objects": { "bindings": [{ "name": "SLOT", "class_name": "SlotObject" }] },
       "vars": { "MODE": "open", "DOMAIN": "novadeck.link", "COMMIT": "dev" },
