@@ -161,6 +161,24 @@ test("a build whose page says no policy isn't activated", async ({ page }) => {
   await expect(screen(page)).toContainText("no meta policy")
 })
 
+test("a refused new build offers the last version, which still runs", async ({ page }) => {
+  await pairA(page)
+  const broken = appBuild("build-2")
+  broken.files["asset.txt"].bytes = Buffer.from("tampered")
+  stub.state.build = broken
+  await page.goto(`${stub.origin(slotA)}/`)
+  await expect(screen(page)).toHaveAttribute("data-screen", "build-refused")
+  await page.getByRole("button", { name: "Open the last version" }).click()
+  await expectApp(page, "build-1")
+})
+
+test("a refused first build has no last version to offer", async ({ page }) => {
+  stub.state.build = appBuild("bad", { policy: false })
+  await page.goto(linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+  await expect(screen(page)).toHaveAttribute("data-screen", "build-refused")
+  await expect(page.getByRole("button", { name: "Open the last version" })).toHaveCount(0)
+})
+
 test("pairs from a pasted link", async ({ page }) => {
   await page.goto(`${stub.origin(slotA)}/`)
   await expect(screen(page)).toHaveAttribute("data-screen", "scan")
