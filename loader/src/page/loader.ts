@@ -232,6 +232,8 @@ const pair = async (where: Where, client: GuestModule, worker: ServiceWorker, st
           : "This pairing code was already used or has expired."
     return scan(where, client, worker, state, `${words} Make a new QR code on your computer.`)
   }
+  // Asked once paired: browsers that grant it keep the device key through storage pressure.
+  void navigator.storage?.persist?.().catch(() => false)
   return refresh(where, guest, worker, state, true)
 }
 

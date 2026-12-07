@@ -114,6 +114,26 @@ test("a new build lands for new pages while an open one keeps its own", async ({
   await expectApp(page, "build-2")
 })
 
+test("a lost cache sends the app back to the loader, which fetches the build again", async ({ page }) => {
+  await pairA(page)
+  await page.evaluate(async () => {
+    for (const name of await caches.keys()) await caches.delete(name)
+  })
+  await page.reload()
+  await expectApp(page)
+  expect(stub.state.requests).toContain("/")
+})
+
+test("an old build no page runs is dropped once a new one is current", async ({ page }) => {
+  await pairA(page)
+  await page.goto(`${stub.origin(slotA)}/loader/icon.svg`)
+  stub.state.build = appBuild("build-2")
+  await page.goto(`${stub.origin(slotA)}/`)
+  await expectApp(page, "build-2")
+  const builds = (await page.evaluate(() => caches.keys())).filter((name) => name.startsWith("nd-build-"))
+  expect(builds).toHaveLength(1)
+})
+
 test("a build whose page says no policy isn't activated", async ({ page }) => {
   stub.state.build = appBuild("bad", { policy: false })
   await page.goto(linkFor(stub.origin(slotA), hostKeyA, stub.code()))
