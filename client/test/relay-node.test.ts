@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The endpoint relay side against the real Node relay (../node), in real time: the host role's
+// admission, `open`, data dial and `ready` parsing; the guest's knock; receipts and credit through
+// a real splice. The relay runs as a child process on a free port on ::1, stopped after.
+import assert from "node:assert/strict"
+import { spawn, type ChildProcess } from "node:child_process"
+import { existsSync, mkdtempSync } from "node:fs"
+import { createServer } from "node:net"
+import { join } from "node:path"
+import { after, before, test } from "node:test"
+import { fileURLToPath } from "node:url"
+
+import { memoryStorage, openGuest, type Guest } from "../src/guest/index.ts"
+import { admissionHeader, createHost, generateHostKey, generateSlotKey, slotOf, type Host, type HostEvent } from "../src/host/index.ts"
+import { StubRunner } from "./fixture.ts"
+
+const root = fileURLToPath(new URL("../../", import.meta.url))
+const relayMain = join(root, "node/src/main.ts")
+const present = existsSync(relayMain)
+
+const freePort = () =>
+  new Promise<number>((resolve, reject) => {
+    const s = createServer()
+    s.once("error", reject)
+    s.listen(0, "::1", () => {
+      const { port } = s.address() as { port: number }
+      s.close(() => resolve(port))
+    })
+  })
+
+let relay: ChildProcess | undefined
+let port = 0
+
+before(async () => {
+  if (!present) return
+  port = await freePort()
+  const stateDir = mkdtempSync(join(process.env["TMPDIR"] ?? "/tmp", "link-relay-"))
+  relay = spawn(process.execPath, [relayMain], {
+    cwd: root,
+    env: {
+      PATH: process.env["PATH"] ?? "",
+      HOST: "::1",
+      PORT: String(port),
+      STATE_DIR: stateDir,
+      MODE: "open",
+      DOMAIN: "localhost",
+      ORIGIN: `http://{slot}.localhost:${port}`,
+      IP_RATE: "1000000",
+      CAP: "2621440", // the floor: any missing receipt passes it at once
+    },
+    stdio: ["ignore", "pipe", "inherit"],
+  })
+  await new Promise<void>((resolve, reject) => {
+    let out = ""
+    relay!.stdout!.on("data", (d: Buffer) => {
+      out += d.toString()
+      if (/listening on \d+/.test(out)) resolve()
+    })
+    relay!.once("exit", (code) => reject(new Error(`relay exited ${code}`)))
+  })
+})
+
+after(async () => {
+  const r = relay
+  if (!r || r.exitCode !== null) return
+  await new Promise<void>((resolve) => {
+    r.once("exit", () => resolve())
+    r.kill("SIGTERM")
+  })
+})
+
+/** A computer on the relay: the runner's control socket (as @vinylz's runner keeps it) around the
+ *  library's host role. */
+const computer = async () => {
+  const slotKey = generateSlotKey()
+  const hostKey = generateHostKey()
+  const slot = slotOf(slotKey.publicKey)
+  const origin = `http://${slot}.localhost:${port}`
+  const runner = new StubRunner()
+  const events: HostEvent[] = []
+  const host: Host = createHost({
+    hostKey,
+    slot,
+    origin,
+    dataUrl: `ws://${slot}.localhost:${port}/r1/data`,
+    maxSend: 40 * 1024 * 1024,
+    wire: runner.wire,
+    bootstrap: runner.bootstrap,
+    onEvent: (e) => events.push(e),
+  })
+  runner.host = host
+  const header = admissionHeader({
+    slotKey,
+    hostPublicKey: hostKey.publicKey,
+    origin,
+    instance: crypto.getRandomValues(new Uint8Array(16)),
+    minute: Math.floor(Date.now() / 60_000),
+  })
+  const control = new WebSocket(`ws://${slot}.localhost:${port}/r1/host`, { headers: { "Novadeck-Tunnel-Admit": header } } as never)
+  const controlTexts: string[] = []
+  control.addEventListener("message", (e) => {
+    const text = String(e.data)
+    controlTexts.push(text)
+    if (text.startsWith("open ")) {
+      const token = text.slice(5)
+      if (host.open(token) === "busy") control.send(`busy ${token}`)
+    }
+  })
+  await new Promise<void>((resolve, reject) => {
+    control.addEventListener("open", () => resolve(), { once: true })
+    control.addEventListener("close", (e) => reject(new Error(`control closed ${e.code} ${e.reason}`)), { once: true })
+  })
+  const guest = (): Promise<Guest> => openGuest({ slot, origin, hostKey: hostKey.publicKey, storage: memoryStorage() })
+  return {
+    slot,
+    runner,
+    host,
+    events,
+    controlTexts,
+    guest,
+    close: () => {
+      host.closeAll()
+      control.close(1000)
+    },
+  }
+}
+
+const opts = { skip: present ? false : "the Node relay isn't in this checkout" }
+
+test("against the Node relay: sign in, wire, an 8 MiB download at the 2.5 MiB cap, through receipts and credit, fetchBuild, sign out", opts, async () => {
+  const c = await computer()
+  try {
+    const g = await c.guest()
+    c.runner.codes.add("c1")
+    const states: string[] = []
+    const signed = await g.signIn({ code: "c1", name: "phone", onState: (s) => states.push(s) })
+    assert.ok(signed.ok, JSON.stringify(signed))
+    assert.ok(states.includes("ready"))
+    assert.equal(g.pinned, true)
+
+    const w = await g.connect()
+    const got: unknown[] = []
+    let bytes = 0
+    let done!: () => void
+    const all = new Promise<void>((resolve) => (done = resolve))
+    w.channel.listen((d) => {
+      if (typeof d === "string") got.push(JSON.parse(d))
+      else {
+        bytes += (d as ArrayBuffer).byteLength
+        if (bytes >= 8 * 1024 * 1024) done()
+      }
+    })
+    w.channel.send(JSON.stringify({ token: w.token }))
+    w.channel.send("download 8388608")
+    await Promise.race([all, new Promise((_, reject) => setTimeout(() => reject(new Error(`stuck at ${bytes}`)), 20_000))])
+    assert.deepEqual(got[0], { ok: true })
+    assert.equal(bytes, 8 * 1024 * 1024)
+    // Upload past several receipt boundaries: the guest's acks and the host's credit through the splice.
+    for (let i = 0; i < 8; i++) w.channel.send(new Uint8Array(200 * 1024))
+    const echoed = await new Promise<number>((resolve) => {
+      let n = 0
+      w.channel.listen((d) => typeof d === "string" && JSON.parse(d).got && ++n === 8 && resolve(n))
+    })
+    assert.equal(echoed, 8)
+    w.channel.close()
+
+    const build = await g.fetchBuild()
+    assert.equal(build.files.get("assets/app.js")?.length, 300_000)
+    assert.deepEqual(await g.signOut(), { told: true })
+    assert.deepEqual(c.runner.signOuts.length, 1)
+    assert.deepEqual(c.events.filter((e) => e.type === "relay-limits"), [])
+  } finally {
+    c.close()
+  }
+})
+
+test("against the Node relay: a wrong host key in the link is refused at the knock (4002)", opts, async () => {
+  const c = await computer()
+  try {
+    const wrong = await openGuest({ slot: c.slot, origin: `http://${c.slot}.localhost:${port}`, hostKey: generateHostKey().publicKey, storage: memoryStorage() })
+    const r = await wrong.signIn({ code: "x", name: "n" }).catch((e: unknown) => e)
+    assert.equal((r as { ending?: { code: number } }).ending?.code, 4002)
+    assert.equal(wrong.pinned, false)
+  } finally {
+    c.close()
+  }
+})
+
+test("against the Node relay: two tabs at once, and a fifth wire connection is refused device-limit", opts, async () => {
+  const c = await computer()
+  try {
+    const g = await c.guest()
+    c.runner.codes.add("c1")
+    assert.ok((await g.signIn({ code: "c1", name: "phone" })).ok)
+    const open = async () => {
+      const w = await g.connect()
+      const first = new Promise<unknown>((resolve) => w.channel.listen((d) => resolve(JSON.parse(d as string))))
+      w.channel.send(JSON.stringify({ token: w.token }))
+      return { w, first: await Promise.race([first, w.ended.then((e) => e)]) }
+    }
+    const four = await Promise.all([open(), open(), open(), open()])
+    for (const t of four) assert.deepEqual(t.first, { ok: true })
+    const fifth = await open()
+    assert.equal((fifth.first as { code?: number; advice?: string }).advice, "too-many-tabs")
+    for (const t of four) t.w.channel.close()
+  } finally {
+    c.close()
+  }
+})

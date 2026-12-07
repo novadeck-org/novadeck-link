@@ -64,6 +64,22 @@ console.log(
         guestPrologue: hex(prologue(encodeOffer([1, 2]), encodeSelection(1), slot, origin)),
         hostPrologue: hex(prologue(encodeOffer([1]), encodeSelection(1), slot, origin)),
       },
+      origins: {
+        note: "The origin's bytes in the prologue are its RFC 6454 serialization (location.origin). serialized null: not an origin, refused.",
+        cases: [
+          [origin, origin],
+          [`HTTPS://${slot.toUpperCase()}.NovaDeck.Link`, origin],
+          [`https://${slot}.novadeck.link:443`, origin],
+          [`https://${slot}.novadeck.link/`, origin],
+          [`http://${slot}.localhost:8787/`, `http://${slot}.localhost:8787`],
+          [`https://${slot}.novadeck.link:8443`, `https://${slot}.novadeck.link:8443`],
+          [`https://${slot}.novadeck.link/app`, null],
+          [`https://${slot}.novadeck.link/?x=1`, null],
+          [`https://user@${slot}.novadeck.link`, null],
+          [`wss://${slot}.novadeck.link`, null],
+          ["not an origin", null],
+        ].map(([input, serialized]) => ({ input, serialized })),
+      },
       signed: {
         note: "What the device key signs, over case 0's handshake hash; replaces = 32 × 0x55, nonce = 32 × 0x44, new key = 0x04 || 64 × 0x66.",
         wire: hex(wireMessage(h)),

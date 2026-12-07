@@ -4,13 +4,14 @@
 
 import { sha256 } from "@noble/hashes/sha2.js"
 
-import { b64u, equal, fromB64u, hex, own, utf8, type Bytes } from "../bytes.ts"
+import { b64u, equal, fromB64u, fromUtf8, hex, own, utf8, type Bytes } from "../bytes.ts"
 import { decodeEnvelope, encodeEnvelope } from "../bootstrap.ts"
 import { SecureChannel, type ChannelEnd } from "../channel.ts"
 import { adviseClose, type Ending } from "../close.ts"
-import { channelVersions, Close, guest as policy, oldestSafeVersion } from "../constants.ts"
+import { channelVersions, Close, guest as policy, manifestMax, oldestSafeVersion } from "../constants.ts"
 import { encodeAnswer, encodeMode, type ModeName } from "../frames.ts"
 import { HandshakeError, initiate } from "../handshake.ts"
+import { serializeOrigin } from "../negotiate.ts"
 import { knockOf } from "../host/keys.ts"
 import {
   againMessage,
@@ -21,6 +22,7 @@ import {
   signInMessage,
   wireMessage,
 } from "../proofs.ts"
+import { Pacer, type RelayRate } from "../pace.ts"
 import { parseReady, realClock, RelaySocket, type Clock, type Timer, type WebSocketLike } from "../relay.ts"
 import { indexedDbStorage, type DeviceRecord, type GuestStorage } from "./store.ts"
 
@@ -29,6 +31,9 @@ export { Close } from "../constants.ts"
 export { deleteStorage, memoryStorage, type GuestStorage } from "./store.ts"
 
 export const apiVersion = 1
+
+/** Contract 1's published defaults, for a relay whose `/version` can't be read. */
+const defaultRelayRate: RelayRate = { rate: 8 * 1024 * 1024, burst: 4 * 1024 * 1024 }
 export { channelVersions }
 
 export type LinkErrorKind = "pin-mismatch" | "unpaired" | "storage" | "aborted" | "ended" | "handshake" | "bad-link" | "protocol"
@@ -49,7 +54,9 @@ export type GuestOptions = {
   readonly origin?: string
   readonly relayUrl?: string
   readonly hostKey?: Uint8Array | string
-  readonly pace?: { readonly rate: number; readonly burst: number }
+  /** The relay's pair rate and burst (bytes/s, bytes), which this end paces its uploads against.
+   *  Default: read once from `<origin>/version`; contract 1's defaults if that fails. */
+  readonly pace?: RelayRate
   /** Tests only. */
   readonly storage?: GuestStorage
   readonly clock?: Clock
@@ -162,7 +169,8 @@ const makeKey = async (): Promise<{ publicKey: Bytes; privateKey: CryptoKey }> =
 }
 
 export const openGuest = async (options: GuestOptions): Promise<Guest> => {
-  const origin = options.origin ?? globalThis.location.origin
+  const origin = serializeOrigin(options.origin ?? globalThis.location.origin)
+  if (origin === null) throw new LinkError("bad-link")
   const storage = options.storage ?? indexedDbStorage()
   const candidate = options.hostKey === undefined ? null : decodeHostKey(options.hostKey)
   let pin: Awaited<ReturnType<GuestStorage["getPin"]>>
@@ -196,9 +204,9 @@ class GuestImpl implements Guest {
   readonly #storage: GuestStorage
   readonly #clock: Clock
   readonly #relayUrl: string
+  #rate: Promise<RelayRate> | null = null
   /** This page's last wire connection, named by `replaces` once it has ended. */
   #lastWire: { handshakeHash: Bytes; ended: boolean } | null = null
-  #session: BootstrapSessionImpl | null = null
 
   constructor(options: GuestOptions, origin: string, storage: GuestStorage, hostKey: Bytes, pinned: boolean) {
     this.#o = options
@@ -235,6 +243,7 @@ class GuestImpl implements Guest {
 
   prepare(options: Waits = {}): Promise<Prepared> {
     const { signal, onState } = options
+    void this.#relayRate()
     return new Promise<Prepared>((resolve, reject) => {
       if (signal?.aborted) return reject(new LinkError("aborted"))
       let ws: WebSocketLike
@@ -275,13 +284,39 @@ class GuestImpl implements Guest {
     })
   }
 
+  /** The relay's rate and burst, fetched once alongside the first knock (a failure isn't kept). */
+  #relayRate(): Promise<RelayRate> {
+    if (this.#o.pace) return Promise.resolve(this.#o.pace)
+    if (this.#rate) return this.#rate
+    const url = `${this.origin}/version`
+    const attempt = (async (): Promise<RelayRate | null> => {
+      try {
+        const response = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(5000) })
+        const facts = (await response.json()) as { rate?: unknown; burst?: unknown }
+        const ok = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n > 0
+        return ok(facts.rate) && ok(facts.burst) ? { rate: facts.rate, burst: facts.burst } : null
+      } catch {
+        return null
+      }
+    })()
+    const rate = attempt.then((r) => {
+      if (r === null) this.#rate = null
+      return r ?? defaultRelayRate
+    })
+    this.#rate = rate
+    return rate
+  }
+
   async #establish(prepared: Prepared | undefined, mode: ModeName, waits: Waits, maxReceive: number): Promise<Connection> {
     const signal = waits.signal
+    const relayRate = this.#relayRate()
     const ready = (prepared ?? (await this.prepare(waits))) as PreparedImpl
     const socket = ready.socket
     if (!socket.ready || socket.closed) throw new LinkError("ended", adviseClose(socket.closed?.code ?? 1006, socket.closed?.reason ?? "", true))
     const onAbort = () => socket.close(Close.normal, "aborted")
     signal?.addEventListener("abort", onAbort, { once: true })
+    // Started by prepare(), alongside the knock: normally in hand long before `ready`.
+    const rate = await relayRate
     let established
     try {
       established = await initiate(socket, {
@@ -301,20 +336,13 @@ class GuestImpl implements Guest {
           throw new LinkError("ended", { code: Close.update, reason: error.kind, advice: error.kind })
         }
         const closed = error.closed
+        // The host couldn't read our first message: the link's key isn't this computer's.
+        if (closed?.code === Close.limit && closed.reason.startsWith("handshake")) throw new LinkError("handshake")
         throw new LinkError("ended", closed ? adviseClose(closed.code, closed.reason, true) : adviseClose(Close.lost, "timeout", true))
       }
       throw error
     } finally {
       signal?.removeEventListener("abort", onAbort)
-    }
-    // The pin is written only once a handshake with the candidate key has succeeded here.
-    if (!this.#pinned) {
-      try {
-        await this.#storage.setPin({ slot: this.slot, hostKey: this.hostKey, pinnedAt: Date.now() })
-        this.#pinned = true
-      } catch {
-        // Unpinned stays unpinned; the next handshake tries again.
-      }
     }
     let settleEnded: (ending: Ending) => void = () => {}
     const ended = new Promise<Ending>((resolve) => {
@@ -353,7 +381,8 @@ class GuestImpl implements Guest {
       transport: established.transport,
       clock,
       maxReceive,
-      pace: this.#o.pace,
+      pacer: new Pacer(rate, clock),
+      controls: ["keepalive"],
       onMessage: (data) => connection.onMessage(data),
       onHeard: () => {
         lastHeard = clock.now()
@@ -381,6 +410,16 @@ class GuestImpl implements Guest {
     ;(connection as { secure: SecureChannel }).secure = secure
     watch(policy.silenceMs)
     secure.sendControl(encodeMode(mode))
+    // The pin is written only once a handshake with the candidate key has succeeded here, and only
+    // after the channel owns the socket, so no frame can arrive while nothing reads it.
+    if (!this.#pinned) {
+      try {
+        await this.#storage.setPin({ slot: this.slot, hostKey: this.hostKey, pinnedAt: Date.now() })
+        this.#pinned = true
+      } catch {
+        // Unpinned stays unpinned; the next handshake tries again.
+      }
+    }
     return connection
   }
 
@@ -464,7 +503,7 @@ class GuestImpl implements Guest {
   }
 
   async #hello(record: DeviceRecord, waits: Waits): Promise<
-    { ok: true; session: BootstrapSessionImpl } | { ok: false; refused: "unknown" | "refused" | "bad-proof" | "ended"; words?: string }
+    { ok: true } | { ok: false; refused: "unknown" | "refused" | "bad-proof" | "ended"; words?: string }
   > {
     let session: BootstrapSessionImpl
     try {
@@ -475,20 +514,14 @@ class GuestImpl implements Guest {
     }
     const answer = await session.request({ op: "hello", device: record.id, signature: b64u(await sign(record.privateKey, bootstrapMessage(session.handshakeHash))) })
     if (answer.header["ok"] === true) {
-      session.bind(record)
-      this.#keep(session)
-      return { ok: true, session }
+      session.close()
+      return { ok: true }
     }
     session.close()
     const refused = answer.header["refused"]
     if (refused === "unknown") return { ok: false, refused: "unknown" }
     if (refused === "bad-proof") return { ok: false, refused: "bad-proof" }
     return { ok: false, refused: "refused", words: typeof answer.header["words"] === "string" ? answer.header["words"] : "" }
-  }
-
-  #keep(session: BootstrapSessionImpl): void {
-    if (this.#session && this.#session !== session) this.#session.close()
-    this.#session = session
   }
 
   async signIn(options: {
@@ -528,13 +561,22 @@ class GuestImpl implements Guest {
       }
       await this.#storage.putDevice(pending)
     }
-    const redeemed = await this.#redeem(pending, active, code, name, signal, options.onState)
+    let redeemed = await this.#redeem(pending, active, code, name, signal, options.onState)
+    if (!redeemed.ok && redeemed.reason === "bad-proof" && active) {
+      // The computer wouldn't let our old device be replaced (revoked, or not this origin's): the
+      // code wasn't spent. That key is no good here any more; sign in without it.
+      await this.#storage.deleteDevice(active.id)
+      redeemed = await this.#redeem(pending, undefined, code, name, signal, options.onState)
+    }
     if (redeemed.ok) return { ok: true, device: publicDevice(await this.#promote(pending)) }
     if (redeemed.reason === "known-key") {
       // 3. The first sign-in finished meanwhile: back to step 1, once.
       const hello = await this.#hello(pending, { signal, onState: options.onState })
       if (hello.ok) return { ok: true, device: publicDevice(await this.#promote(pending)) }
+      // `known-key` proved the computer holds this key: a lost connection keeps it for settle().
+      if (hello.refused === "ended") throw new LinkError("ended", adviseClose(Close.lost, "", true))
       await this.#storage.deleteDevice(pending.id)
+      if (hello.refused === "refused") return { ok: false, reason: "refused", words: hello.words ?? "" }
       return { ok: false, reason: "known-key" }
     }
     // 4. `code` (or a refusal): the next sign-in comes with a fresh code and a fresh key.
@@ -564,21 +606,15 @@ class GuestImpl implements Guest {
       request["replaces"] = { device: active.id, signature: b64u(await sign(active.privateKey, replacesMessage(pending.publicKey, h))) }
     }
     const answer = await session.request(request)
-    if (answer.header["ok"] === true) {
-      session.bind(pending)
-      this.#keep(session)
-      return { ok: true, device: publicDevice(pending) }
-    }
     session.close()
+    if (answer.header["ok"] === true) return { ok: true, device: publicDevice(pending) }
     const refused = answer.header["refused"]
     if (refused === "code" || refused === "known-key" || refused === "bad-proof") return { ok: false, reason: refused }
     return { ok: false, reason: "refused", words: typeof answer.header["words"] === "string" ? answer.header["words"] : "" }
   }
 
   async bootstrap(options: { readonly prepared?: Prepared } & Waits = {}): Promise<BootstrapSession> {
-    if (this.#session && this.#session.live && options.prepared === undefined) return this.#session
     const device = await this.#pendingSettled(options)
-    if (this.#session && this.#session.live && options.prepared === undefined) return this.#session
     if (!device) throw new LinkError("unpaired")
     const session = await this.#openSession(options.prepared, options)
     const answer = await session.request({ op: "hello", device: device.id, signature: b64u(await sign(device.privateKey, bootstrapMessage(session.handshakeHash))) })
@@ -591,7 +627,6 @@ class GuestImpl implements Guest {
       throw new LinkError("protocol")
     }
     session.bind(device)
-    this.#keep(session)
     return session
   }
 
@@ -599,17 +634,18 @@ class GuestImpl implements Guest {
     const { active, pending } = await this.#records()
     let told = false
     if (active) {
+      let session: BootstrapSessionImpl | undefined
       try {
-        const session = (await this.bootstrap(options)) as BootstrapSessionImpl
+        session = (await this.bootstrap(options)) as BootstrapSessionImpl
         const answer = await session.request({ op: "sign-out" })
         told = answer.header["ok"] === true
       } catch (error) {
         // An end with "signed-out"/"revoked" means the computer heard it.
         if (error instanceof LinkError && error.ending?.code === Close.unknownPhone) told = true
+      } finally {
+        session?.close()
       }
     }
-    this.#session?.close()
-    this.#session = null
     for (const record of [active, pending]) if (record) await this.#storage.deleteDevice(record.id)
     return { told }
   }
@@ -620,7 +656,19 @@ class GuestImpl implements Guest {
       readonly onProgress?: (done: number, total: number) => void
     } = {},
   ): Promise<Build> {
+    // A bootstrap connection is short (design §2): this one closes when the build is in.
     const session = await this.bootstrap({ signal: options.signal, onState: options.onState })
+    try {
+      return await this.#fetchFiles(session, options)
+    } finally {
+      session.close()
+    }
+  }
+
+  async #fetchFiles(
+    session: BootstrapSession,
+    options: { readonly signal?: AbortSignal | undefined; readonly have?: (file: ManifestFile) => boolean | Promise<boolean>; readonly onProgress?: (done: number, total: number) => void },
+  ): Promise<Build> {
     const manifest = await session.manifest()
     const wanted: ManifestFile[] = []
     for (const file of manifest.files) if (!(await options.have?.(file))) wanted.push(file)
@@ -642,8 +690,6 @@ class GuestImpl implements Guest {
   }
 
   async forget(): Promise<void> {
-    this.#session?.close()
-    this.#session = null
     for (const record of await this.#storage.devices(this.origin)) await this.#storage.deleteDevice(record.id)
     await this.#storage.deletePin(this.slot)
     this.#pinned = false
@@ -706,8 +752,15 @@ class BootstrapSessionImpl implements BootstrapSession {
 
   async manifest(): Promise<Manifest> {
     const answer = await this.request({ op: "page.manifest" })
-    const manifest = answer.header["manifest"] as Manifest | undefined
-    if (answer.header["ok"] !== true || !manifest || !Array.isArray(manifest.files)) throw new LinkError("protocol")
+    const body = answer.body
+    if (answer.header["ok"] !== true || answer.header["size"] !== body.length || body.length > manifestMax) throw new LinkError("protocol")
+    let manifest: Manifest | undefined
+    try {
+      manifest = JSON.parse(fromUtf8(body)) as Manifest
+    } catch {
+      throw new LinkError("protocol")
+    }
+    if (typeof manifest !== "object" || manifest === null || !Array.isArray(manifest.files)) throw new LinkError("protocol")
     return manifest
   }
 

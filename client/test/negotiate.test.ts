@@ -8,9 +8,12 @@ import { fileURLToPath } from "node:url"
 import { test } from "node:test"
 
 import { fromHex, hex } from "../src/bytes.ts"
-import { decodeOffer, decodeSelection, encodeOffer, prologue, select, acceptSelection } from "../src/negotiate.ts"
+import { decodeOffer, decodeSelection, encodeOffer, prologue, select, acceptSelection, serializeOrigin } from "../src/negotiate.ts"
+import { createHost, generateHostKey } from "../src/host/index.ts"
 import { Initiator, keyPairFrom, NoiseError, Responder } from "../src/noise.ts"
-import { drive, pair, world } from "./fixture.ts"
+import { drive, pair, slot, world, type World } from "./fixture.ts"
+
+const hostOptionsFor = (w: World) => ({ hostKey: generateHostKey(), slot, origin: "", dataUrl: "wss://x/r1/data", maxSend: 1, wire: w.runner.wire, bootstrap: w.runner.bootstrap })
 
 const vectorsPath = fileURLToPath(new URL("./vectors/channel-v1.json", import.meta.url))
 const v = JSON.parse(readFileSync(vectorsPath, "utf8"))
@@ -90,4 +93,15 @@ test("the host refuses a relay whose ready names a cap under 2.5 MiB: 4005 relay
   assert.equal(ending?.advice, "not-this-relay")
   assert.ok(w.events.some((e) => e.type === "relay-limits" && e.cap === 2 * 1024 * 1024))
   assert.equal(guest.pinned, false)
+})
+
+test("the origin in the prologue is its RFC 6454 serialization (vectors), on both ends", async () => {
+  for (const { input, serialized } of v.origins.cases as { input: string; serialized: string | null }[]) {
+    assert.equal(serializeOrigin(input), serialized, input)
+  }
+  // A host whose setting was saved untidily still meets a page at the clean origin.
+  const w = world({ hostOrigin: `HTTPS://${slot.toUpperCase()}.novadeck.link:443/` })
+  const { guest } = await w.guest()
+  await pair(w, guest)
+  assert.throws(() => createHost({ ...hostOptionsFor(w), origin: `https://${slot}.novadeck.link/app` }), TypeError)
 })
