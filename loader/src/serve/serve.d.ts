@@ -17,6 +17,8 @@ export declare const loader: {
   readonly viewerFrames: readonly string[]
   /** True when built with the test stub in place of the real client. */
   readonly stub: boolean
+  /** True when built with `--bench`: `/loader/bench.html` (P3) is served. */
+  readonly bench: boolean
 }
 
 /**

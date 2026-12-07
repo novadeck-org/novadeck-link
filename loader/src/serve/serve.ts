@@ -19,6 +19,7 @@ export const loader: {
   readonly channelVersions: readonly number[]
   readonly viewerFrames: readonly string[]
   readonly stub: boolean
+  readonly bench: boolean
 } = meta
 
 const decoded = new Map<string, Uint8Array>()

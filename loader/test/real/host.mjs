@@ -10,7 +10,7 @@ import { pathToFileURL } from "node:url"
  * Starts a host on the relay at `relay` (its http base, e.g. http://localhost:8787), for the
  * origin `originOf(slot)` gives. `build` is `{ manifest, files }` as test/stub/server.mjs makes.
  */
-export const startHost = async ({ relay, originOf, build, secret, hostKey: givenHostKey, slotKey: givenSlotKey }) => {
+export const startHost = async ({ relay, originOf, build, secret, rebind, hostKey: givenHostKey, slotKey: givenSlotKey }) => {
   // LINK_CLIENT_HOST names the host role's entry when the package isn't in this workspace yet.
   const lib = await import(process.env.LINK_CLIENT_HOST ? pathToFileURL(process.env.LINK_CLIENT_HOST).href : "@novadeck/link-client/host")
   const slotKey = givenSlotKey ?? lib.generateSlotKey()
@@ -69,6 +69,7 @@ export const startHost = async ({ relay, originOf, build, secret, hostKey: given
         instance,
         minute: Math.floor((Date.now() + offset) / 60_000),
         ...(secret ? { secret } : {}),
+        ...(rebind ? { rebind } : {}),
       })
       const socket = new WebSocket(`${ws}/r1/host`, { headers: { "Novadeck-Tunnel-Admit": header } })
       socket.addEventListener("open", () => {
