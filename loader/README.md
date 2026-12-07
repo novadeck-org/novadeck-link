@@ -26,6 +26,13 @@ Every header is already set (CSP, `frame-ancestors`, COOP, `X-Frame-Options`, `n
 `Cache-Control`). `pnpm build --stub` builds with `test/stub/client.ts` in place of the real client,
 into `dist-stub/`, which only the stub tests use.
 
+## The P3 bench
+
+`pnpm build --bench` (or `LOADER_BENCH=1`) also serves `/loader/bench.html`, the channel library's
+self-contained throughput page (`client/bench/dist/bench.html`, from `pnpm -C client bench:build`;
+`LOADER_BENCH_FILE` names another). Its inline script and style are allowed by their hashes, never
+`'unsafe-inline'`. Production builds leave it out.
+
 ## The service worker's rules
 
 - A build activates only once every file is in its cache and its size and SHA-256 check, and every
