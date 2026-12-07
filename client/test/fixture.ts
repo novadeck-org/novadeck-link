@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// A host with a stub runner, and guests, on the simulated relay.
+
+import { sha256 } from "@noble/hashes/sha2.js"
+
+import { b64u, hex, utf8 } from "../src/bytes.ts"
+import { openGuest, memoryStorage, type Guest, type GuestOptions, type GuestStorage } from "../src/guest/index.ts"
+import {
+  createHost,
+  generateHostKey,
+  knockOf,
+  type Host,
+  type HostEvent,
+  type HostOptions,
+  type HostWireConnection,
+  type Manifest,
+} from "../src/host/index.ts"
+import { ClockView, SimRelay, VirtualClock, type LinkSpec, type RelayLimits } from "./sim.ts"
+
+export const slot = "cc5gqlek2e2rhfy6rnliqgvlrp"
+export const origin = `https://${slot}.novadeck.link`
+
+/** Advance virtual time until `promise` settles (or `maxMs` passes). */
+export const drive = async <T>(clock: VirtualClock, promise: Promise<T>, maxMs = 120_000, stepMs = 50): Promise<T> => {
+  let done = false
+  let value: T | undefined
+  let error: unknown
+  let failed = false
+  promise.then(
+    (v) => {
+      done = true
+      value = v
+    },
+    (e: unknown) => {
+      done = true
+      failed = true
+      error = e
+    },
+  )
+  for (let t = 0; t < maxMs && !done; t += stepMs) await clock.advance(stepMs)
+  if (!done) throw new Error(`still pending after ${maxMs} ms of virtual time`)
+  if (failed) throw error
+  return value as T
+}
+
+/** The runner's side, reduced to what the library calls. */
+export class StubRunner {
+  readonly devices = new Map<string, { publicKey: Uint8Array; name: string }>()
+  readonly revoked = new Set<string>()
+  readonly codes = new Set<string>()
+  readonly signOuts: string[] = []
+  /** When set, sign-in finishes on the runner but its answer never reaches the guest. */
+  loseNextAnswer = false
+  readonly files = new Map<string, Uint8Array>([
+    ["index.html", utf8("<!doctype html><meta http-equiv=Content-Security-Policy content=\"default-src 'self'\">")],
+    ["assets/app.js", new Uint8Array(300_000).map((_, i) => i % 251)],
+  ])
+  readonly wireConnections: { connection: HostWireConnection; verdict: unknown }[] = []
+  host!: Host
+
+  manifest(): Manifest {
+    return {
+      build: "b1",
+      files: [...this.files].map(([path, bytes]) => ({ path, size: bytes.length, sha256: hex(sha256(bytes)), headers: { "content-type": "text/plain" } })),
+      viewerFrame: "00",
+    }
+  }
+
+  /** A wire server: the first message is `{"token": …}`; then `echo`, `download <bytes>`, `size?`. */
+  wire = (connection: HostWireConnection): void => {
+    let verified = false
+    const record = { connection, verdict: null as unknown }
+    this.wireConnections.push(record)
+    connection.channel.listen((data) => {
+      if (!verified) {
+        const { token } = JSON.parse(data as string) as { token: string }
+        const proof = connection.checkToken(token, (id) => (this.revoked.has(id) ? undefined : this.devices.get(id)?.publicKey))
+        if (proof === null) {
+          record.verdict = false
+          connection.channel.send(JSON.stringify({ refused: "unknown" }))
+          return
+        }
+        if (!connection.bind(proof)) {
+          record.verdict = "device-limit"
+          return
+        }
+        verified = true
+        record.verdict = proof.deviceId
+        connection.channel.send(JSON.stringify({ ok: true }))
+        return
+      }
+      if (typeof data === "string" && data.startsWith("download ")) {
+        let left = Number(data.slice(9))
+        while (left > 0) {
+          const n = Math.min(left, 256 * 1024)
+          connection.channel.send(new Uint8Array(n))
+          left -= n
+        }
+        return
+      }
+      if (data instanceof ArrayBuffer) {
+        connection.channel.send(JSON.stringify({ got: data.byteLength }))
+        return
+      }
+      connection.channel.send(data as string)
+    })
+  }
+
+  bootstrap: HostOptions["bootstrap"] = {
+    device: (id) => {
+      if (this.revoked.has(id)) return { refused: "refused", words: "this phone was signed out" }
+      const d = this.devices.get(id)
+      return d ? { publicKey: d.publicKey } : { refused: "unknown" }
+    },
+    signIn: (request) => {
+      const known = this.devices.get(request.deviceId)
+      if (known) return { refused: "known-key" }
+      if (!this.codes.has(request.code)) return { refused: "code" }
+      this.codes.delete(request.code)
+      if (request.replaces) {
+        const old = this.devices.get(request.replaces.deviceId)
+        if (old && request.replaces.checkReplaces(old.publicKey)) {
+          this.devices.delete(request.replaces.deviceId)
+          this.host.closeDevice(request.replaces.deviceId)
+        }
+      }
+      this.devices.set(request.deviceId, { publicKey: request.publicKey, name: request.name })
+      if (this.loseNextAnswer) {
+        this.loseNextAnswer = false
+        // The answer is lost: the connection drops before it's sent.
+        queueMicrotask(() => this.host.closeDevice(request.deviceId, 4008, "lost"))
+        return new Promise(() => {})
+      }
+      return { ok: true }
+    },
+    manifest: () => this.manifest(),
+    file: (_id, path) => this.files.get(path),
+    signOut: (id) => {
+      this.signOuts.push(id)
+      this.revoked.add(id)
+      this.host.closeDevice(id)
+    },
+  }
+}
+
+export type World = {
+  readonly clock: VirtualClock
+  readonly relay: SimRelay
+  readonly host: Host
+  readonly hostClock: ClockView
+  readonly runner: StubRunner
+  readonly hostPublicKey: Uint8Array
+  readonly events: HostEvent[]
+  guest(options?: Partial<GuestOptions> & { storage?: GuestStorage; view?: ClockView }): Promise<{ guest: Guest; view: ClockView; storage: GuestStorage }>
+}
+
+export const world = (options: { uplink?: LinkSpec; downlink?: LinkSpec; limits?: Partial<RelayLimits>; maxSend?: number; aggregateBudget?: number } = {}): World => {
+  const clock = new VirtualClock()
+  const relay = new SimRelay(clock, options.limits)
+  if (options.uplink) relay.uplink = options.uplink
+  if (options.downlink) relay.downlink = options.downlink
+  const hostKey = generateHostKey()
+  relay.knock = b64u(knockOf(hostKey.publicKey))
+  const runner = new StubRunner()
+  const hostClock = new ClockView(clock)
+  const events: HostEvent[] = []
+  const host = createHost({
+    hostKey,
+    slot,
+    origin,
+    dataUrl: `wss://${slot}.novadeck.link/r1/data`,
+    maxSend: options.maxSend ?? 40 * 1024 * 1024,
+    ...(options.aggregateBudget !== undefined && { aggregateBudget: options.aggregateBudget }),
+    dial: relay.dataSocket,
+    wire: runner.wire,
+    bootstrap: runner.bootstrap,
+    onEvent: (e) => events.push(e),
+    clock: hostClock,
+  })
+  runner.host = host
+  relay.onOpen = (token) => {
+    if (host.open(token) === "busy") {
+      // The relay closes the guest 4001 busy; not needed by these tests.
+    }
+  }
+  return {
+    clock,
+    relay,
+    host,
+    hostClock,
+    runner,
+    hostPublicKey: hostKey.publicKey,
+    events,
+    guest: async (o = {}) => {
+      const storage = o.storage ?? memoryStorage()
+      const view = o.view ?? new ClockView(clock)
+      const guest = await openGuest({
+        slot,
+        origin,
+        hostKey: hostKey.publicKey,
+        storage,
+        clock: view,
+        webSocket: relay.guestSocket,
+        ...o,
+      })
+      return { guest, view, storage }
+    },
+  }
+}
+
+/** Sign a guest in with a fresh code. */
+export const pair = async (w: World, guest: Guest, code = `code-${Math.random()}`) => {
+  w.runner.codes.add(code)
+  const result = await drive(w.clock, guest.signIn({ code, name: "phone" }))
+  if (!result.ok) throw new Error(`sign-in failed: ${JSON.stringify(result)}`)
+  return result.device
+}
+
+/** Connect in wire mode and pass the stub runner's handshake. */
+export const wire = async (w: World, guest: Guest) => {
+  const c = await drive(w.clock, guest.connect())
+  const received: unknown[] = []
+  c.channel.listen((d) => received.push(d))
+  c.channel.send(JSON.stringify({ token: c.token }))
+  await w.clock.advance(200)
+  return { c, received }
+}

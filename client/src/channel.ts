@@ -62,6 +62,7 @@ export class SecureChannel {
   #refilledAt = 0
   #ended: ChannelEnd | null = null
   #remoteClose: { code: number; reason: string } | null = null
+  #localClose: { code: number; reason: string } | null = null
 
   constructor(options: SecureChannelOptions) {
     this.#o = options
@@ -71,8 +72,11 @@ export class SecureChannel {
     }
     options.socket.onBinary((bytes) => this.#receive(bytes))
     options.socket.onClose((closed) => {
+      const local = this.#localClose
       const remote = this.#remoteClose
-      this.#end(remote ? { ...remote, by: "remote" } : { code: closed.code, reason: closed.reason, by: "socket" })
+      this.#end(
+        local ? { ...local, by: "local" } : remote ? { ...remote, by: "remote" } : { code: closed.code, reason: closed.reason, by: "socket" },
+      )
     })
   }
 
@@ -110,6 +114,7 @@ export class SecureChannel {
   close(code: number = Close.normal, reason = ""): void {
     if (this.#ended) return
     const cut = cutReason(reason)
+    this.#localClose = { code, reason: cut }
     this.#write(encodeClose(code, cut))
     this.#o.socket.close(code, cut)
     this.#end({ code, reason: cut, by: "local" })

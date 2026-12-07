@@ -17,11 +17,12 @@ import type { Clock, Closed, RelaySocket } from "./relay.ts"
 
 export class HandshakeError extends Error {
   override name = "HandshakeError"
-  constructor(
-    readonly kind: "closed" | "timeout" | "update-page" | "update-host" | "handshake" | "protocol",
-    readonly closed?: Closed,
-  ) {
+  readonly kind: "closed" | "timeout" | "update-page" | "update-host" | "handshake" | "protocol"
+  readonly closed: Closed | undefined
+  constructor(kind: HandshakeError["kind"], closed?: Closed) {
     super(kind)
+    this.kind = kind
+    this.closed = closed
   }
 }
 

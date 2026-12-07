@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import assert from "node:assert/strict"
+import { test } from "node:test"
+
+import { drive, pair, wire, world } from "./fixture.ts"
+
+test("pair, connect in wire mode, talk, fetch the build, sign out", async () => {
+  const w = world()
+  const { guest, storage } = await w.guest()
+  assert.equal(guest.pinned, false)
+  const device = await pair(w, guest)
+  assert.equal(device.state, "active")
+  assert.equal(guest.pinned, true, "pinned after the first successful handshake")
+  assert.ok(w.runner.devices.has(device.id))
+
+  const { c, received } = await wire(w, guest)
+  assert.deepEqual(JSON.parse(received[0] as string), { ok: true })
+  c.channel.send("hello")
+  await w.clock.advance(100)
+  assert.equal(received[1], "hello")
+  c.channel.send(new Uint8Array([1, 2, 3]))
+  await w.clock.advance(100)
+  assert.deepEqual(JSON.parse(received[2] as string), { got: 3 })
+
+  const build = await drive(w.clock, guest.fetchBuild())
+  assert.equal(build.files.size, 2)
+  assert.equal(build.files.get("assets/app.js")?.length, 300_000)
+
+  const out = await drive(w.clock, guest.signOut())
+  assert.equal(out.told, true)
+  assert.deepEqual(w.runner.signOuts, [device.id])
+  assert.equal((await storage.devices(guest.origin)).length, 0)
+  const ending = await drive(w.clock, c.ended)
+  assert.equal(ending.code, 4002)
+  assert.equal(ending.advice, "unpaired")
+})
