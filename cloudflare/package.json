@@ -1,0 +1,26 @@
+{
+  "name": "@novadeck-link/relay-cloudflare",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-or-later",
+  "description": "The novadeck-link relay on Cloudflare: a Worker front and one Durable Object per slot, with hibernating sockets.",
+  "type": "module",
+  "imports": {
+    "#loader": "./src/loader.ts"
+  },
+  "scripts": {
+    "dev": "wrangler dev",
+    "typecheck": "tsc -p .",
+    "test": "RELAY_TARGET=cloudflare node --test --test-concurrency=1 'test/*.test.ts'",
+    "deploy:check": "wrangler deploy --dry-run --env novadeck-link --outdir dist"
+  },
+  "dependencies": {
+    "@novadeck-link/loader": "workspace:*",
+    "@novadeck-link/relay": "workspace:*"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261121.1",
+    "@types/node": "24.19.4",
+    "wrangler": "4.166.0"
+  }
+}

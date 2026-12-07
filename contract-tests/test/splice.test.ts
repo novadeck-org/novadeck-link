@@ -7,17 +7,35 @@ import { computer, Host, OPEN_WILDCARD, pair, sleep, startRelay, type Relay, typ
 const KiB = 1024;
 const MiB = 1024 * KiB;
 
-/** Send `total` bytes in 64 KiB messages, as fast as the socket takes them. */
-async function flood(from: Sock, total: number, chunk = 64 * KiB - 1): Promise<void> {
+/** The bytes of credit a socket has been granted by its peer's `honest` receiver, through the relay. */
+const credit = new WeakMap<Sock, number>();
+
+/**
+ * Send `total` bytes in maximum-size messages. `windowed`: keep at most the channel's 1 MiB in flight
+ * against credit that comes back through the relay (as an honest sender does, contract 2). Else as
+ * fast as the socket takes them.
+ */
+async function flood(from: Sock, total: number, windowed = false): Promise<void> {
+  const chunk = 65535;
   const buf = Buffer.alloc(chunk, 1);
+  if (windowed) {
+    credit.set(from, 0);
+    from.ws.on("message", (d: Buffer, isBinary: boolean) => {
+      if (isBinary && d.length === 9 && d[0] === 0xcc) credit.set(from, Number(d.readBigUInt64BE(1)));
+    });
+  }
   for (let sent = 0; sent < total; sent += chunk) {
     if (from.ws.readyState !== 1) return;
     from.send(buf);
     while (from.ws.bufferedAmount > 1 * MiB) await sleep(1);
+    while (windowed && sent + chunk - (credit.get(from) ?? 0) > 1 * MiB && from.ws.readyState === 1) await sleep(1);
   }
 }
 
-/** Act as an honest receiver: ack every 256 KiB boundary crossed. */
+/**
+ * Act as an honest receiver: at every 256 KiB boundary crossed, the receipt first, then credit for
+ * the same bytes (a 9-byte binary message the far end's `flood` reads), as contract 2 orders them.
+ */
 function honest(s: Sock): void {
   let step = 0;
   s.ws.on("message", (_d: Buffer, isBinary: boolean) => {
@@ -26,6 +44,10 @@ function honest(s: Sock): void {
     if (k > step) {
       step = k;
       s.send("ack " + s.received);
+      const c = Buffer.alloc(9);
+      c[0] = 0xcc;
+      c.writeBigUInt64BE(BigInt(s.received), 1);
+      s.send(c);
     }
   });
 }
@@ -111,7 +133,7 @@ describe("splice", () => {
     const other = await pair(relay, host, c);
     honest(a.guest);
     // b's guest never acks: as a receiver that stopped reading looks to the relay.
-    await flood(a.data, 20 * MiB);
+    await flood(a.data, 20 * MiB, true);
     await flood(b.data, 6 * MiB);
     const closed = await b.guest.closedWithin();
     assert.equal(closed.code, 4006);
@@ -119,8 +141,8 @@ describe("splice", () => {
     assert.equal((await b.data.closedWithin()).code, 4006);
     assert.ok(b.guest.received <= 4 * MiB, `forwarded ${b.guest.received} past the cap`);
     assert.ok(b.guest.received > 4 * MiB - 64 * KiB);
-    await sleep(200);
-    assert.ok(a.guest.received >= 20 * MiB - 64 * KiB, "honest pair got everything");
+    for (let i = 0; i < 100 && a.guest.received < 20 * MiB - 64 * KiB; i++) await sleep(100);
+    assert.ok(a.guest.received >= 20 * MiB - 64 * KiB, `honest pair got ${a.guest.received}`);
     assert.equal(a.guest.ws.readyState, 1, "honest pair still open");
     other.guest.send(Buffer.from([1]));
     assert.deepEqual([...((await other.data.next()) as Buffer)], [1]);
