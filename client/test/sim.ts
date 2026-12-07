@@ -319,8 +319,8 @@ export class Pair {
   readonly down: Link
   readonly stats: PairStats = { guestAcks: [], hostAcks: [], guestWrites: [], hostWrites: [], closed: null }
   /** Per receiving socket: forwarded binary bytes and last good ack. */
-  readonly toGuest = { forwarded: 0, acked: 0 }
-  readonly toHost = { forwarded: 0, acked: 0 }
+  readonly toGuest = { forwarded: 0, acked: 0, second: 0, ring: new Array<number>(10).fill(0) }
+  readonly toHost = { forwarded: 0, acked: 0, second: 0, ring: new Array<number>(10).fill(0) }
   /** Binary bytes written by each endpoint, delivered to the other, and the most ever between. */
   readonly flow = {
     up: { written: 0, delivered: 0, maxInTransit: 0 },
@@ -394,11 +394,24 @@ export class Pair {
     flow.maxInTransit = Math.max(flow.maxInTransit, flow.written - flow.delivered)
   }
 
-  #forward(to: { forwarded: number; acked: number }, size: number): boolean {
+  #forward(to: { forwarded: number; acked: number; second: number; ring: number[] }, size: number): boolean {
     if (size > 65535) {
       this.close(4006, "size", "relay")
       return false
     }
+    // The pair rate, as contract 1 §1.5 and relay/src/slot.ts count it: whole seconds of the
+    // relay's clock, the current one and the 9 before, plus this message.
+    const second = Math.floor(this.relay.clock.now() / 1000)
+    const gap = Math.min(10, second - to.second)
+    for (let i = 1; i <= gap; i++) to.ring[(to.second + i) % 10] = 0
+    to.second = second
+    const carried = to.ring.reduce((x, y) => x + y, 0)
+    const { rate, burst } = this.relay.limits
+    if (carried + size > rate * 10 + burst) {
+      this.close(4006, "rate retry=10", "relay")
+      return false
+    }
+    to.ring[second % 10]! += size
     if (to.forwarded + size - to.acked > this.relay.limits.cap) {
       this.close(4006, "backlog retry=5", "relay")
       return false

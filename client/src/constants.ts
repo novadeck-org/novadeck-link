@@ -30,8 +30,6 @@ export const host = {
   aggregateBudget: 256 * MiB,
   /** The host's receive limit for one data message: what the runner receives today. */
   maxReceive: 256 * KiB,
-  /** Pace below the relay's published rate and burst by this factor. */
-  paceFactor: 0.9,
 } as const
 
 export const guest = {

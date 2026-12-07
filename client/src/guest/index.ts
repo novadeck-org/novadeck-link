@@ -21,6 +21,7 @@ import {
   signInMessage,
   wireMessage,
 } from "../proofs.ts"
+import { Pacer, type RelayRate } from "../pace.ts"
 import { parseReady, realClock, RelaySocket, type Clock, type Timer, type WebSocketLike } from "../relay.ts"
 import { indexedDbStorage, type DeviceRecord, type GuestStorage } from "./store.ts"
 
@@ -29,6 +30,9 @@ export { Close } from "../constants.ts"
 export { deleteStorage, memoryStorage, type GuestStorage } from "./store.ts"
 
 export const apiVersion = 1
+
+/** Contract 1's published defaults, for a relay whose `/version` can't be read. */
+const defaultRelayRate: RelayRate = { rate: 8 * 1024 * 1024, burst: 4 * 1024 * 1024 }
 export { channelVersions }
 
 export type LinkErrorKind = "pin-mismatch" | "unpaired" | "storage" | "aborted" | "ended" | "handshake" | "bad-link" | "protocol"
@@ -49,7 +53,9 @@ export type GuestOptions = {
   readonly origin?: string
   readonly relayUrl?: string
   readonly hostKey?: Uint8Array | string
-  readonly pace?: { readonly rate: number; readonly burst: number }
+  /** The relay's pair rate and burst (bytes/s, bytes), which this end paces its uploads against.
+   *  Default: read once from `<origin>/version`; contract 1's defaults if that fails. */
+  readonly pace?: RelayRate
   /** Tests only. */
   readonly storage?: GuestStorage
   readonly clock?: Clock
@@ -196,6 +202,7 @@ class GuestImpl implements Guest {
   readonly #storage: GuestStorage
   readonly #clock: Clock
   readonly #relayUrl: string
+  #rate: Promise<RelayRate> | null = null
   /** This page's last wire connection, named by `replaces` once it has ended. */
   #lastWire: { handshakeHash: Bytes; ended: boolean } | null = null
   #session: BootstrapSessionImpl | null = null
@@ -235,6 +242,7 @@ class GuestImpl implements Guest {
 
   prepare(options: Waits = {}): Promise<Prepared> {
     const { signal, onState } = options
+    void this.#relayRate()
     return new Promise<Prepared>((resolve, reject) => {
       if (signal?.aborted) return reject(new LinkError("aborted"))
       let ws: WebSocketLike
@@ -275,8 +283,32 @@ class GuestImpl implements Guest {
     })
   }
 
+  /** The relay's rate and burst, fetched once alongside the first knock (a failure isn't kept). */
+  #relayRate(): Promise<RelayRate> {
+    if (this.#o.pace) return Promise.resolve(this.#o.pace)
+    if (this.#rate) return this.#rate
+    const url = `${this.origin}/version`
+    const attempt = (async (): Promise<RelayRate | null> => {
+      try {
+        const response = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(5000) })
+        const facts = (await response.json()) as { rate?: unknown; burst?: unknown }
+        const ok = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n > 0
+        return ok(facts.rate) && ok(facts.burst) ? { rate: facts.rate, burst: facts.burst } : null
+      } catch {
+        return null
+      }
+    })()
+    const rate = attempt.then((r) => {
+      if (r === null) this.#rate = null
+      return r ?? defaultRelayRate
+    })
+    this.#rate = rate
+    return rate
+  }
+
   async #establish(prepared: Prepared | undefined, mode: ModeName, waits: Waits, maxReceive: number): Promise<Connection> {
     const signal = waits.signal
+    const relayRate = this.#relayRate()
     const ready = (prepared ?? (await this.prepare(waits))) as PreparedImpl
     const socket = ready.socket
     if (!socket.ready || socket.closed) throw new LinkError("ended", adviseClose(socket.closed?.code ?? 1006, socket.closed?.reason ?? "", true))
@@ -355,7 +387,7 @@ class GuestImpl implements Guest {
       transport: established.transport,
       clock,
       maxReceive,
-      pace: this.#o.pace,
+      pacer: new Pacer(await relayRate, clock),
       onMessage: (data) => connection.onMessage(data),
       onHeard: () => {
         lastHeard = clock.now()

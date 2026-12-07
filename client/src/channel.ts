@@ -15,6 +15,7 @@ import {
   type Frame,
 } from "./frames.ts"
 import { maxNoiseMessage, type Transport } from "./noise.ts"
+import type { Pacer } from "./pace.ts"
 import type { Clock, RelaySocket, Timer } from "./relay.ts"
 
 export type EndedBy = "local" | "remote" | "socket"
@@ -28,8 +29,8 @@ export type SecureChannelOptions = {
   readonly clock: Clock
   /** The largest data message accepted from the other end. */
   readonly maxReceive: number
-  /** Optional token bucket for every binary byte this end writes (bytes/s, bytes). */
-  readonly pace?: { readonly rate: number; readonly burst: number } | undefined
+  /** Paces every binary byte this end writes against the relay's pair rate. */
+  readonly pacer?: Pacer | undefined
   readonly onMessage: (data: string | ArrayBuffer) => void
   readonly onControl: (frame: ControlFrame) => void
   /** Any authenticated frame from the other end. */
@@ -40,6 +41,8 @@ export type SecureChannelOptions = {
 type Outgoing = { readonly bytes: Bytes; readonly binary: boolean; offset: number; started: boolean }
 
 const pumpRetryMs = 20
+/** Under the pace, the smallest chunk worth a fragment of its own. */
+const paceSliver = 16 * 1024
 
 /**
  * One end of an established channel. Data waits in this end's own queue and is sealed only when
@@ -58,18 +61,12 @@ export class SecureChannel {
   #assemblyTimer: Timer | null = null
   #noProgressTimer: Timer | null = null
   #pumpTimer: Timer | null = null
-  #tokens = 0
-  #refilledAt = 0
   #ended: ChannelEnd | null = null
   #remoteClose: { code: number; reason: string } | null = null
   #localClose: { code: number; reason: string } | null = null
 
   constructor(options: SecureChannelOptions) {
     this.#o = options
-    if (options.pace) {
-      this.#tokens = options.pace.burst
-      this.#refilledAt = options.clock.now()
-    }
     options.socket.onBinary((bytes) => this.#receive(bytes))
     options.socket.onClose((closed) => {
       const local = this.#localClose
@@ -140,14 +137,13 @@ export class SecureChannel {
         return
       }
       let chunk = Math.min(remaining, maxNoiseMessage - overhead, usable)
-      if (this.#o.pace) {
-        this.#refill()
-        const room = Math.floor(this.#tokens) - overhead
-        if (room < Math.min(chunk, 1) || room < 0) {
-          const deficit = Math.min(chunk, 1) + overhead - this.#tokens
-          return this.#retryPump(Math.max(1, Math.ceil((deficit / this.#o.pace.rate) * 1000)))
-        }
-        chunk = Math.min(chunk, room)
+      const pacer = this.#o.pacer
+      if (pacer) {
+        // Wait for room for a useful fragment rather than writing slivers.
+        const want = overhead + Math.min(chunk, paceSliver)
+        const room = pacer.room()
+        if (room < want) return this.#retryPump(pacer.waitFor(want))
+        chunk = Math.min(chunk, room - overhead)
       }
       const more = head.offset + chunk < head.bytes.length
       const plain = encodeData(first, more, head.binary, head.bytes.length, head.bytes.subarray(head.offset, head.offset + chunk))
@@ -168,20 +164,9 @@ export class SecureChannel {
     }, ms)
   }
 
-  #refill(): void {
-    const pace = this.#o.pace
-    if (!pace) return
-    const now = this.#o.clock.now()
-    this.#tokens = Math.min(pace.burst, this.#tokens + ((now - this.#refilledAt) / 1000) * pace.rate)
-    this.#refilledAt = now
-  }
-
   #write(plain: Bytes): number {
     const sealed = this.#o.transport.send.seal(plain)
-    if (this.#o.pace) {
-      this.#refill()
-      this.#tokens -= sealed.length
-    }
+    this.#o.pacer?.spend(sealed.length)
     this.#o.socket.sendBinary(sealed)
     return sealed.length
   }

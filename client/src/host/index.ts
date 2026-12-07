@@ -28,6 +28,7 @@ import {
   verifyP256,
   wireMessage,
 } from "../proofs.ts"
+import { Pacer } from "../pace.ts"
 import { parseReady, realClock, RelaySocket, type Clock, type Timer, type WebSocketLike } from "../relay.ts"
 
 export { admissionHeader, generateHostKey, generateSlotKey, knockOf, slotOf } from "./keys.ts"
@@ -290,7 +291,7 @@ class Connection {
     this.stage = "handshake"
     const deadlineAt = this.clock.now() + policy.modeDeadlineMs
     this.#deadline = this.clock.setTimeout(() => this.close(Close.lost, "timeout"), policy.modeDeadlineMs)
-    const pace = { rate: rate * policy.paceFactor, burst: burst * policy.paceFactor }
+    const pacer = new Pacer({ rate, burst }, this.clock)
     const o = this.host.o
     respond(this.socket, {
       hostKey: o.hostKey,
@@ -312,7 +313,7 @@ class Connection {
           transport: established.transport,
           clock: this.clock,
           maxReceive: policy.maxReceive,
-          pace,
+          pacer,
           onMessage: (data) => this.#message(data),
           onControl: (frame) => this.#control(frame),
           onHeard: () => {

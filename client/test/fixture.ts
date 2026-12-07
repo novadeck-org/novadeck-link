@@ -206,6 +206,7 @@ export const world = (options: { uplink?: LinkSpec; downlink?: LinkSpec; limits?
         hostKey: hostKey.publicKey,
         storage,
         clock: view,
+        pace: { rate: relay.limits.rate, burst: relay.limits.burst },
         webSocket: (url) => {
           const socket = relay.guestSocket(url)
           socket.view = view
