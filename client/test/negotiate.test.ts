@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Contract 2 §2.1–2.2: negotiation, the prologue, and the known-answer vectors, checked here and
+// by an independent Noise implementation (test/interop/noise_vectors.py).
+import assert from "node:assert/strict"
+import { execFileSync, spawnSync } from "node:child_process"
+import { readFileSync } from "node:fs"
+import { fileURLToPath } from "node:url"
+import { test } from "node:test"
+
+import { fromHex, hex } from "../src/bytes.ts"
+import { decodeOffer, decodeSelection, encodeOffer, prologue, select, acceptSelection } from "../src/negotiate.ts"
+import { Initiator, keyPairFrom, NoiseError, Responder } from "../src/noise.ts"
+import { drive, pair, world } from "./fixture.ts"
+
+const vectorsPath = fileURLToPath(new URL("./vectors/channel-v1.json", import.meta.url))
+const v = JSON.parse(readFileSync(vectorsPath, "utf8"))
+
+test("our composition reproduces the vectors", () => {
+  const host = keyPairFrom(fromHex(v.hostStaticSecret))
+  assert.equal(hex(host.publicKey), v.hostStaticPublic)
+  for (const c of v.cases) {
+    const p = prologue(fromHex(c.offer), fromHex(c.selection), v.slot, v.origin)
+    assert.equal(hex(p), c.prologue)
+    const i = new Initiator(p, host.publicKey, keyPairFrom(fromHex(v.guestEphemeralSecret)))
+    const r = new Responder(p, host, keyPairFrom(fromHex(v.hostEphemeralSecret)))
+    const m1 = i.writeMessage1()
+    assert.equal(hex(m1), c.message1)
+    r.readMessage1(m1)
+    const w2 = r.writeMessage2()
+    assert.equal(hex(w2.message), c.message2)
+    const { transport } = i.readMessage2(w2.message)
+    assert.equal(hex(transport.handshakeHash), c.handshakeHash)
+    for (const f of c.guestToHost) assert.equal(hex(transport.send.seal(fromHex(f.plaintext))), f.ciphertext)
+    for (const f of c.hostToGuest) assert.equal(hex(w2.transport.send.seal(fromHex(f.plaintext))), f.ciphertext)
+  }
+})
+
+test("offers that differ while the selection agrees fail the handshake", () => {
+  const t = v.tampered
+  const host = keyPairFrom(fromHex(v.hostStaticSecret))
+  const i = new Initiator(fromHex(t.guestPrologue), host.publicKey)
+  const r = new Responder(fromHex(t.hostPrologue), host)
+  assert.throws(() => r.readMessage1(i.writeMessage1()), NoiseError)
+})
+
+test("an independent Noise implementation agrees (python noiseprotocol)", (t) => {
+  const python = process.env["NOISE_PYTHON"] ?? "python3"
+  const probe = spawnSync(python, ["-I", "-c", "import noise"], { encoding: "utf8" })
+  if (probe.status !== 0) {
+    t.skip(`no python with noiseprotocol (set NOISE_PYTHON); ${probe.stderr?.trim().split("\n").at(-1) ?? ""}`)
+    return
+  }
+  const script = fileURLToPath(new URL("./interop/noise_vectors.py", import.meta.url))
+  assert.equal(execFileSync(python, ["-I", script, vectorsPath], { encoding: "utf8" }).trim(), "ok")
+})
+
+test("selection: the highest common version at or above the host's oldest safe one", () => {
+  assert.deepEqual(select([1, 2, 3], [1, 2], 1), { version: 2 })
+  assert.deepEqual(select([1], [1, 2], 2), { refuse: "update-page" })
+  assert.deepEqual(select([5, 6], [1, 2], 1), { refuse: "update-host" })
+  assert.equal(acceptSelection(3, [1, 2], 1), false, "not in the offer")
+  assert.equal(acceptSelection(1, [1, 2], 2), false, "below the guest's oldest safe")
+  assert.equal(decodeOffer(encodeOffer(Array.from({ length: 31 }, (_, i) => i + 1)))?.length, 31)
+  assert.equal(decodeOffer(new Uint8Array([1, 0])), null)
+  assert.equal(decodeSelection(new Uint8Array([2, 0])), null)
+  assert.throws(() => encodeOffer(Array.from({ length: 32 }, (_, i) => i)))
+})
+
+test("no overlap: the host closes 4005 before Noise and says which side needs the update", async () => {
+  const w = world()
+  const old = await w.guest({ versions: [0], oldestSafe: 0 })
+  const tooOld = await drive(w.clock, old.guest.connect().catch((e: unknown) => e))
+  assert.equal((tooOld as { kind: string }).kind, "unpaired") // nothing to connect with yet
+  const signIn = await drive(w.clock, old.guest.signIn({ code: "x", name: "n" }).catch((e: unknown) => e))
+  assert.equal((signIn as { ending?: { advice: string } }).ending?.advice, "update-page")
+  const ahead = await w.guest({ versions: [9], oldestSafe: 9 })
+  const r = await drive(w.clock, ahead.guest.signIn({ code: "x", name: "n" }).catch((e: unknown) => e))
+  assert.equal((r as { ending?: { advice: string } }).ending?.advice, "update-host")
+  assert.equal(old.guest.pinned, false, "no pin from a failed negotiation")
+  void pair
+})
+
+test("the host refuses a relay whose ready names a cap under 2.5 MiB: 4005 relay-limits", async () => {
+  const w = world({ limits: { cap: 2 * 1024 * 1024 } })
+  const { guest } = await w.guest()
+  w.runner.codes.add("c")
+  const r = await drive(w.clock, guest.signIn({ code: "c", name: "n" }).catch((e: unknown) => e))
+  const ending = (r as { ending?: { code: number; reason: string; advice: string } }).ending
+  assert.equal(ending?.code, 4005)
+  assert.equal(ending?.advice, "not-this-relay")
+  assert.ok(w.events.some((e) => e.type === "relay-limits" && e.cap === 2 * 1024 * 1024))
+  assert.equal(guest.pinned, false)
+})

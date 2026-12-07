@@ -4,3 +4,5 @@ dist/
 *.log
 .dev.vars
 state/
+test-results/
+playwright-report/

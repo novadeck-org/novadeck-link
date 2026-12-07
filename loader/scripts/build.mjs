@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Builds the loader: the page's scripts, the service worker, `/client.js` from the channel
+// library's guest role, and the viewer frames, into `dist/www/` (to look at) and `dist/serve.js`
+// (what the relays import): every file inlined with the headers it's served with.
+//
+//   node scripts/build.mjs            the real client (@novadeck/link-client/guest)
+//   node scripts/build.mjs --stub     the test stub in place of the client
+//   node scripts/build.mjs --client <entry>
+import { createHash } from "node:crypto"
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises"
+import { dirname, join } from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
+import * as esbuild from "esbuild"
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..")
+const dist = join(root, "dist")
+const www = join(dist, "www")
+const args = process.argv.slice(2)
+const stub = args.includes("--stub")
+const clientFlag = args.indexOf("--client")
+
+const sha256 = (bytes, encoding = "hex") => createHash("sha256").update(bytes).digest(encoding)
+
+const clientEntry = () => {
+  if (stub) return join(root, "test/stub/client.ts")
+  if (clientFlag >= 0) return args[clientFlag + 1]
+  try {
+    return fileURLToPath(import.meta.resolve("@novadeck/link-client/guest"))
+  } catch {
+    console.error("The channel library (@novadeck/link-client/guest) isn't installed: build it, or use --stub.")
+    process.exit(1)
+  }
+}
+
+// The page's policy: its own scripts and styles only, its own relay to talk to.
+const loaderPolicy = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "img-src 'self' data: blob:",
+  "media-src 'self' blob:",
+  "connect-src 'self'",
+  "worker-src 'self'",
+  "manifest-src 'self'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-ancestors 'none'",
+].join("; ")
+
+const common = {
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "no-referrer",
+  "cross-origin-resource-policy": "same-origin",
+}
+const fresh = { "cache-control": "no-cache" }
+const types = {
+  html: "text/html; charset=utf-8",
+  js: "text/javascript; charset=utf-8",
+  css: "text/css; charset=utf-8",
+  svg: "image/svg+xml",
+  webmanifest: "application/manifest+json",
+}
+
+const bundle = async (entry, options = {}) => {
+  const result = await esbuild.build({
+    entryPoints: [entry],
+    bundle: true,
+    write: false,
+    format: "esm",
+    target: ["es2022", "chrome111", "safari16.4", "firefox115"],
+    minify: true,
+    legalComments: "eof",
+    platform: "browser",
+    ...options,
+  })
+  return Buffer.from(result.outputFiles[0].contents)
+}
+
+// The offline screen's policy allows its own inline script and style by their hashes.
+const offlineOf = async () => {
+  const html = await readFile(join(root, "static/offline.html"), "utf8")
+  const script = /<script>([\s\S]*?)<\/script>/.exec(html)[1]
+  const style = /<style>([\s\S]*?)<\/style>/.exec(html)[1]
+  const policy = [
+    "default-src 'none'",
+    `script-src 'sha256-${sha256(script, "base64")}'`,
+    `style-src 'sha256-${sha256(style, "base64")}'`,
+    "connect-src 'self'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+  ].join("; ")
+  return { html, policy }
+}
+
+// A viewer frame's own meta policy, as Novadeck's runner reads it, becomes its header too.
+const policyOf = async (html) => {
+  const { pagePolicy } = await import(pathToFileURL(join(dist, "policy.mjs")).href)
+  return pagePolicy(html)
+}
+
+const main = async () => {
+  await rm(dist, { recursive: true, force: true })
+  await mkdir(www, { recursive: true })
+  await esbuild.build({ entryPoints: [join(root, "src/shared/policy.ts")], bundle: true, format: "esm", platform: "neutral", outfile: join(dist, "policy.mjs") })
+
+  const offline = await offlineOf()
+  const files = new Map()
+  const put = (path, bytes, headers) => files.set(path, { bytes, headers: { ...common, ...headers } })
+
+  put("/", await readFile(join(root, "static/index.html")), {
+    "content-type": types.html,
+    "content-security-policy": loaderPolicy,
+    "cross-origin-opener-policy": "same-origin",
+    "x-frame-options": "DENY",
+    "permissions-policy": "camera=(self), microphone=(), geolocation=()",
+    ...fresh,
+  })
+  put("/loader/loader.css", await readFile(join(root, "static/loader.css")), { "content-type": types.css, ...fresh })
+  put("/loader/icon.svg", await readFile(join(root, "static/icon.svg")), { "content-type": types.svg, ...fresh })
+  put("/loader/app.webmanifest", await readFile(join(root, "static/app.webmanifest")), { "content-type": types.webmanifest, ...fresh })
+  put("/loader/loader.js", await bundle(join(root, "src/page/loader.ts")), { "content-type": types.js, ...fresh })
+  put("/loader/qr.js", await bundle(join(root, "src/page/qr.ts")), { "content-type": types.js, ...fresh })
+  put("/client.js", await bundle(clientEntry()), { "content-type": types.js, ...fresh })
+  put(
+    "/sw.js",
+    await bundle(join(root, "src/sw/sw.ts"), {
+      format: "iife",
+      define: { __OFFLINE_HTML__: JSON.stringify(offline.html), __OFFLINE_POLICY__: JSON.stringify(offline.policy) },
+    }),
+    { "content-type": types.js, ...fresh },
+  )
+
+  const viewerFrames = []
+  for (const name of (await readdir(join(root, "viewer-frames"))).sort()) {
+    if (!name.endsWith(".html")) continue
+    const bytes = await readFile(join(root, "viewer-frames", name))
+    const hash = sha256(bytes)
+    if (`${hash}.html` !== name) throw new Error(`viewer-frames/${name} hashes to ${hash}: its name must be its hash`)
+    const policy = await policyOf(bytes.toString("utf8"))
+    if (!policy) throw new Error(`viewer-frames/${name} says no meta policy`)
+    viewerFrames.push(hash)
+    put(`/loader/viewer-frame/${name}`, bytes, {
+      "content-type": types.html,
+      "content-security-policy": policy,
+      "x-frame-options": "SAMEORIGIN",
+      // Named by its contents: it never changes.
+      "cache-control": "public, max-age=31536000, immutable",
+    })
+  }
+
+  // The channel versions the bundled client speaks, from the bundle itself.
+  const clientFile = join(dist, "client-probe.mjs")
+  await writeFile(clientFile, files.get("/client.js").bytes)
+  const client = await import(pathToFileURL(clientFile).href)
+  const channelVersions = [...(client.channelVersions ?? [])]
+  if (channelVersions.length === 0) throw new Error("the client says no channel versions")
+  await rm(clientFile)
+
+  const digest = createHash("sha256")
+  for (const [path, { bytes, headers }] of [...files].sort(([a], [b]) => (a < b ? -1 : 1)))
+    digest.update(`${path}\n${JSON.stringify(headers)}\n`).update(bytes)
+  const meta = { commit: digest.digest("hex").slice(0, 12), channelVersions, viewerFrames, stub }
+
+  const assets = {}
+  for (const [path, { bytes, headers }] of files) {
+    assets[path] = { headers, base64: bytes.toString("base64") }
+    await mkdir(dirname(join(www, path === "/" ? "index.html" : path)), { recursive: true })
+    await writeFile(join(www, path === "/" ? "index.html" : path), bytes)
+  }
+  await writeFile(join(dist, "headers.json"), JSON.stringify(Object.fromEntries([...files].map(([p, f]) => [p, f.headers])), null, 2))
+
+  await esbuild.build({
+    entryPoints: [join(root, "src/serve/serve.ts")],
+    bundle: true,
+    format: "esm",
+    platform: "neutral",
+    target: "es2022",
+    outfile: join(dist, "serve.js"),
+    banner: { js: "// SPDX-License-Identifier: GPL-3.0-or-later\n// Generated by loader/scripts/build.mjs: don't edit." },
+    plugins: [
+      {
+        name: "assets",
+        setup(build) {
+          build.onResolve({ filter: /^virtual:loader-assets$/ }, () => ({ path: "assets", namespace: "assets" }))
+          build.onLoad({ filter: /.*/, namespace: "assets" }, () => ({
+            contents: `export const assets = ${JSON.stringify(assets)};\nexport const meta = ${JSON.stringify(meta)};`,
+            loader: "js",
+          }))
+        },
+      },
+    ],
+  })
+  await rm(join(dist, "policy.mjs"))
+  const size = (await readFile(join(dist, "serve.js"))).byteLength
+  console.log(`loader ${meta.commit}${stub ? " (stub client)" : ""}: ${files.size} files, serve.js ${(size / 1024).toFixed(0)} KiB, channels ${channelVersions.join(",")}, frames ${viewerFrames.length}`)
+}
+
+await main()
