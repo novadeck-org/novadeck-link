@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Numbers both ends rely on belong to the channel version (design §2): changing one makes a new
+// version. The rest are one end's own policy.
+
+const KiB = 1024
+const MiB = 1024 * KiB
+
+/** Channel versions this build speaks, and the oldest it still accepts. */
+export const channelVersions: readonly number[] = [1]
+export const oldestSafeVersion = 1
+
+// Part of channel version 1.
+export const beatMs = 20_000
+export const windowBytes = 1 * MiB
+export const creditStep = 256 * KiB
+
+// Contract 1 (relay): receipts every 256 KiB, the cap's floor.
+export const receiptStep = 256 * KiB
+export const minimumCap = 2 * (windowBytes + receiptStep) // 2.5 MiB
+
+// Each end's own policy.
+export const host = {
+  nonceEveryTicks: 5,
+  answerDeadlineMs: 120_000,
+  silenceMs: 60_000,
+  modeDeadlineMs: 10_000,
+  proofDeadlineMs: 10_000,
+  maxConnections: 32,
+  wirePerDevice: 4,
+  aggregateBudget: 256 * MiB,
+  /** The host's receive limit for one data message: what the runner receives today. */
+  maxReceive: 256 * KiB,
+  /** Pace below the relay's published rate and burst by this factor. */
+  paceFactor: 0.9,
+} as const
+
+export const guest = {
+  silenceMs: 50_000,
+  lateGraceMs: 10_000,
+  /** Default receive limit for one message from the host, when the page doesn't say. */
+  maxReceive: 40 * MiB,
+  bootstrapMaxReceive: 40 * MiB,
+} as const
+
+export const localBuffer = 256 * KiB
+export const noProgressMs = 60_000
+export const reassemblyMs = 60_000
+
+export const Close = {
+  normal: 1000,
+  away: 1001,
+  offline: 4000,
+  busy: 4001,
+  unknownPhone: 4002,
+  notThisRelay: 4003,
+  replaced: 4004,
+  update: 4005,
+  limit: 4006,
+  drained: 4007,
+  lost: 4008,
+} as const
