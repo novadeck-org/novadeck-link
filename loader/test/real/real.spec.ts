@@ -10,7 +10,6 @@ import { startHost } from "./host.mjs"
 // @ts-expect-error: plain JS modules.
 import { startRelay } from "./relay.mjs"
 
-const port = Number(process.env["RELAY_PORT"] ?? 8788)
 type Host = {
   slot: string
   origin: string
@@ -23,10 +22,11 @@ type Host = {
   stop: () => Promise<void>
 }
 
-let relay: { stop: () => Promise<void>; output: () => string }
+let relay: { port: number; stop: () => Promise<void>; output: () => string }
 let host: Host
 test.beforeAll(async () => {
-  relay = await startRelay({ port })
+  relay = await startRelay()
+  const { port } = relay
   host = await startHost({ relay: `http://localhost:${port}`, originOf: (slot: string) => `http://${slot}.localhost:${port}`, build: appBuild("build-1") })
 })
 test.afterAll(async () => {
