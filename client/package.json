@@ -36,6 +36,8 @@
   },
   "devDependencies": {
     "@types/node": "26.6.11",
+    "esbuild": "0.28.2",
+    "playwright": "1.65.0",
     "typescript": "7.0.2"
   }
 }

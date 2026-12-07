@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The browser check (Playwright Chromium, headless): bundles entry.ts and serves it through
+// request routing, so no port is opened. `pnpm test:browser`.
+import assert from "node:assert/strict"
+import { fileURLToPath } from "node:url"
+
+import { build } from "esbuild"
+import { chromium } from "playwright"
+
+const entry = fileURLToPath(new URL("./entry.ts", import.meta.url))
+const bundle = await build({ entryPoints: [entry], bundle: true, format: "esm", platform: "browser", target: "chrome120", write: false,
+  // The simulator yields with setImmediate; a browser gets the same macrotask from a MessageChannel.
+  banner: { js: "if (!globalThis.setImmediate) { const c = new MessageChannel(); const q = []; c.port1.onmessage = () => q.shift()?.(); globalThis.setImmediate = (f) => { q.push(f); c.port2.postMessage(0) } }" },
+})
+const script = bundle.outputFiles[0]!.text
+const page = "https://link.test/"
+const html = `<!doctype html><meta charset="utf-8"><title>link check</title><script type="module" src="/entry.js"></script>`
+
+const browser = await chromium.launch()
+try {
+  const context = await browser.newContext()
+  await context.route("https://link.test/**", (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (path === "/entry.js") return route.fulfill({ contentType: "text/javascript", body: script })
+    return route.fulfill({ contentType: "text/html", body: html })
+  })
+  const tab = await context.newPage()
+  const errors: string[] = []
+  tab.on("pageerror", (e) => errors.push(String(e)))
+  const run = async (phase: string) => {
+    await tab.goto(page)
+    await tab.waitForFunction(() => "linkCheck" in globalThis)
+    return tab.evaluate((p) => (globalThis as unknown as { linkCheck: (p: string) => Promise<unknown> }).linkCheck(p), phase)
+  }
+  const key = { isCryptoKey: true, type: "private", extractable: false, algorithm: "P-256", usages: ["sign"], exported: "refused", verifies: true }
+
+  const paired = (await run("pair")) as { device: string; stored: string }
+  assert.deepEqual(paired, { device: paired.device, wire: { ok: true }, pinned: true, stored: paired.device, state: "active", key })
+  console.log("ok pair: device key non-extractable in IndexedDB, signs a proof the host verifies, pin written")
+
+  const reloaded = (await run("afterReload")) as Record<string, unknown>
+  assert.deepEqual(reloaded, { ids: [paired.device], key, pinned: true, version: 1, expectedVersion: 1 })
+  console.log("ok reload: the same key survives a reload and still signs")
+
+  assert.deepEqual(await run("wipe"), { left: [] })
+  console.log("ok wipe: deleteStorage removes the database")
+  assert.deepEqual(errors, [])
+} finally {
+  await browser.close()
+}
