@@ -58,9 +58,9 @@ class Sock {
   readonly opened: Promise<void>;
   readonly closed: Promise<{ code: number; reason: string }>;
   private waiters: (() => void)[] = [];
-  constructor(path: string, headers: Record<string, string> = {}) {
-    // closeTimeout: end the TCP 2 s after the close handshake, as browsers do (PROTOCOL §1.13).
-    this.ws = new WebSocket(wsBase + path, { headers: { host: url.host, ...headers }, perMessageDeflate: false, closeTimeout: 2000 } as ConstructorParameters<typeof WebSocket>[2]);
+  /** closeTimeout: end the TCP 2 s after the close handshake, as browsers do (PROTOCOL §1.13). */
+  constructor(path: string, headers: Record<string, string> = {}, closeTimeout = 2000) {
+    this.ws = new WebSocket(wsBase + path, { headers: { host: url.host, ...headers }, perMessageDeflate: false, closeTimeout } as ConstructorParameters<typeof WebSocket>[2]);
     this.opened = new Promise((resolve, reject) => {
       this.ws.once("open", () => resolve());
       this.ws.once("unexpected-response", (_q, res) => reject(new Error(`refused ${res.statusCode} ${res.headers["novadeck-tunnel-reason"] ?? ""}`)));
@@ -159,22 +159,16 @@ try {
     if (r.status !== 200) throw new Error(`${r.status}`);
     return { bytes: r.body.length, contentType: r.headers["content-type"] };
   });
-  const host = await step("host", async () => {
-    const h = new Sock("/r1/host", { "novadeck-tunnel-admit": admitHeader({ key, origin, minute: minuteNow(), knock }).header });
-    open.push(h);
-    await h.opened;
-    h.ws.send("ping");
-    if ((await h.text()) !== "pong") throw new Error("no pong");
-    return h;
-  });
-  const { guest, data } = await step("pair", async () => {
+  const admit = (instance = randomBytes(16), closeTimeout = 2000) =>
+    new Sock("/r1/host", { "novadeck-tunnel-admit": admitHeader({ key, origin, minute: minuteNow(), knock, instance }).header }, closeTimeout);
+  const pairWith = async (host: Sock, dataCloseTimeout = 2000) => {
     const guest = new Sock("/r1/guest");
     open.push(guest);
     await guest.opened;
     guest.ws.send("knock " + b64u(knock));
     const openMsg = await host.text();
     if (!openMsg.startsWith("open ")) throw new Error("host got " + openMsg);
-    const data = new Sock("/r1/data", { "novadeck-tunnel-pair": openMsg.slice(5) });
+    const data = new Sock("/r1/data", { "novadeck-tunnel-pair": openMsg.slice(5) }, dataCloseTimeout);
     open.push(data);
     await data.opened;
     const ready = await data.text();
@@ -182,7 +176,21 @@ try {
     const g = await guest.text();
     if (g !== "ready") throw new Error("guest got " + g);
     return { guest, data, ready };
+  };
+  /** When `s` got its close frame and when its TCP ended, from t0; with no closeTimeout cap. */
+  const lag = async (s: Sock, t0: number) => {
+    const c = await Promise.race([s.closed, sleep(45_000).then(() => null)]);
+    return { frame: s.closeFrame, frameMs: s.closeAt ? s.closeAt - t0 : null, tcpEndMs: c ? Date.now() - t0 : "over 45 s" };
+  };
+  const host = await step("host", async () => {
+    const h = admit();
+    open.push(h);
+    await h.opened;
+    h.ws.send("ping");
+    if ((await h.text()) !== "pong") throw new Error("no pong");
+    return h;
   });
+  const { guest, data } = await step("pair", () => pairWith(host));
   await step("host→guest 1 MiB", () => move(data, guest, 1024 * 1024));
   await step("guest→host 1 MiB", () => move(guest, data, 1024 * 1024));
   await step("close crosses", async () => {
@@ -192,11 +200,32 @@ try {
     if (!c || c.code !== 1000 || c.reason !== "smoke") throw new Error("data closed " + JSON.stringify(c ?? data.closeFrame));
     return { frameMs: data.closeAt ? data.closeAt - t0 : null, closedMs: Date.now() - t0 };
   });
-  await step("host closed", async () => {
+  // How long the relay's side keeps TCP open after a close (on wrangler dev, until the object
+  // sleeps: ~10 s). Facts for the report; only a wrong close frame fails these steps.
+  await step("close lag: a crossed close", async () => {
+    const p = await pairWith(host, 45_000);
     const t0 = Date.now();
+    p.guest.ws.close(1000, "lag");
+    const l = await lag(p.data, t0);
+    if (l.frame?.code !== 1000 || l.frame.reason !== "lag") throw new Error("data got " + JSON.stringify(l.frame));
+    return l;
+  });
+  await step("close lag: the relay's own close (1000 superseded)", async () => {
     host.ws.close(1000);
     await host.closed;
-    return { closedMs: Date.now() - t0 };
+    const instance = randomBytes(16);
+    const older = admit(instance, 45_000);
+    open.push(older);
+    await older.opened;
+    const t0 = Date.now();
+    const newer = admit(instance);
+    open.push(newer);
+    await newer.opened;
+    const l = await lag(older, t0);
+    if (l.frame?.code !== 1000 || l.frame.reason !== "superseded") throw new Error("older got " + JSON.stringify(l.frame));
+    newer.ws.close(1000);
+    await newer.closed;
+    return l;
   });
 } catch {
   failed = true;
