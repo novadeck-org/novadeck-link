@@ -84,7 +84,9 @@ export async function openGuest(options: { slot: string; origin?: string; hostKe
   const hostKey = options.hostKey ?? pin
   if (!hostKey) throw new LinkError("unpaired")
   const handshake = async (signal?: AbortSignal) => {
-    const answer = (await (await call("handshake", { hostKey }, signal)).json()) as { ok: boolean }
+    const answer = (await (await call("handshake", { hostKey }, signal)).json()) as { ok: boolean; unreadable?: boolean }
+    // The computer is at the slot but can't read message 1 (its key changed): client 2491b85+.
+    if (answer.unreadable) throw new LinkError("handshake")
     if (!answer.ok) throw new LinkError("ended", { code: 4002, reason: "unknown-phone", advice: "unpaired" })
     if (!(await get(`pin:${slot}`))) await set(`pin:${slot}`, hostKey)
   }
