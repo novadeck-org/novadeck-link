@@ -152,3 +152,65 @@ test("control frames come between the fragments of one big message, sealed at wr
   const between = writes.slice(firstFull, lastFull).filter((x) => x === 17 || x === 49)
   assert.ok(between.length >= 1, "a keepalive went out mid-message")
 })
+
+// Review §4: the §8 cases the suite was missing.
+
+test("asymmetric the other way: slow downlink, fast uplink, both directions busy", async () => {
+  const w = world({ uplink: kbit(10_000), downlink: kbit(256), limits: { cap: 2.5 * MiB } })
+  const { c, received, p } = await connected(w)
+  c.channel.send(`download ${2 * MiB}`)
+  upload(c, 4 * MiB)
+  const got = () => received.filter((d) => typeof d === "string" && d.startsWith('{"got"')).length
+  for (let t = 0; t < 400 && (binaryBytes(received) < 2 * MiB || got() < 16); t++) await w.clock.advance(1000)
+  assertNoRelayLimit(p)
+  assert.equal(await pending(c.ended), null, "no reconnect")
+  assert.equal(binaryBytes(received), 2 * MiB)
+  assert.equal(got(), 16)
+  assert.ok(p.flow.down.maxInTransit <= MiB + 4 * KiB, counters(p))
+  assertReceiptsLead(p.stats.guestWrites)
+  assertReceiptsLead(p.stats.hostWrites)
+})
+
+test("64 kbit/s both ways at once: the relay never closes the pair, and a reconnect is the only end", async () => {
+  const w = world({ uplink: kbit(64), downlink: kbit(64) })
+  const { c, received, p } = await connected(w)
+  c.channel.send(`download ${512 * KiB}`)
+  upload(c, 256 * KiB)
+  for (let t = 0; t < 400 && binaryBytes(received) < 512 * KiB && !p.closed; t++) await w.clock.advance(1000)
+  assertNoRelayLimit(p)
+  const ending = await pending(c.ended)
+  if (ending !== null) assert.equal(ending.code, 4008)
+  else assert.equal(binaryBytes(received), 512 * KiB)
+})
+
+test("a drained local buffer with data still in transit: no deadline fires, the transfer completes", async () => {
+  const w = world({ uplink: kbit(1000), downlink: kbit(1000) })
+  const { c, received, p } = await connected(w)
+  c.channel.send(`download ${3 * MiB}`)
+  let seen = false
+  for (let t = 0; t < 200 && binaryBytes(received) < 3 * MiB; t++) {
+    await w.clock.advance(500)
+    // The host's socket has nothing buffered (its hop is fast), while ~1 MiB is still on its way.
+    if (p.host.bufferedAmount === 0 && p.flow.down.written - p.flow.down.delivered >= 512 * KiB) seen = true
+  }
+  assert.ok(seen, "a moment with the local buffer drained and data in transit")
+  assertNoRelayLimit(p)
+  assert.equal(await pending(c.ended), null)
+  assert.equal(binaryBytes(received), 3 * MiB)
+})
+
+test("the guest seals at write time: its keepalive answers go out between queued upload fragments", async () => {
+  const w = world({ uplink: kbit(256), downlink: kbit(1000) })
+  const { c, received, p } = await connected(w)
+  upload(c, 2 * MiB) // queued far longer than a beat
+  const got = () => received.filter((d) => typeof d === "string" && d.startsWith('{"got"')).length
+  for (let t = 0; t < 300 && got() < 8; t++) await w.clock.advance(1000)
+  assertNoRelayLimit(p)
+  assert.equal(await pending(c.ended), null, "the host read every frame in order")
+  assert.equal(got(), 8)
+  const writes = p.stats.guestWrites
+  const firstFull = writes.indexOf(65535)
+  const lastFull = writes.lastIndexOf(65535)
+  const answers = writes.slice(firstFull, lastFull).filter((x) => x === 17 || x === 113)
+  assert.ok(answers.length >= 1, "an answer went out mid-upload")
+})

@@ -4,8 +4,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import { b64u, utf8, type Bytes } from "../src/bytes.ts"
-import { SecureChannel } from "../src/channel.ts"
-import { decodeFrame, encodeCredit, encodeData, encodeMode } from "../src/frames.ts"
+import { decodeFrame, encodeAnswer, encodeClose, encodeCredit, encodeData, encodeKeepalive, encodeMode, type Frame } from "../src/frames.ts"
 import { initiate } from "../src/handshake.ts"
 import { knockOf } from "../src/host/keys.ts"
 import { deviceIdOf, encodeToken, wireMessage } from "../src/proofs.ts"
@@ -32,9 +31,12 @@ const rawGuest = async (w: World) => {
   const t = established.transport
   const received: Bytes[] = []
   const counted = { data: 0 }
+  const frames: Frame[] = []
   socket.onBinary((b) => {
     received.push(b)
-    if (decodeFrame(t.receive.open(b))?.type === "data") counted.data += b.length
+    const frame = decodeFrame(t.receive.open(b))
+    if (frame) frames.push(frame)
+    if (frame?.type === "data") counted.data += b.length
   })
   const closed = new Promise<{ code: number; reason: string }>((resolve) => socket.onClose((c) => resolve({ code: c.code, reason: c.reason })))
   return {
@@ -42,6 +44,7 @@ const rawGuest = async (w: World) => {
     handshakeHash: established.handshakeHash,
     received,
     counted,
+    frames,
     closed,
     write: (plain: Bytes) => socket.sendBinary(t.send.seal(plain)),
     text: (s: string) => {
@@ -212,4 +215,109 @@ test("the aggregate budget closes the connection with the most queued bytes", as
   await w.clock.advance(500)
   assert.equal((aClosed as { code: number } | null)?.code, 4006, "the biggest queue went")
   assert.equal(bClosed, null)
+})
+
+// Review §4: error paths the suite didn't exercise, and L5/L10/L13.
+
+const closedWith = async (w: World, g: Awaited<ReturnType<typeof rawGuest>>, ms = 5_000) => drive(w.clock, g.closed, ms)
+
+test("L5: a credit frame before the mode closes 4006 protocol", async () => {
+  const w = world()
+  const g = await rawGuest(w)
+  g.write(encodeCredit(0))
+  assert.deepEqual(await closedWith(w, g), { code: 4006, reason: "protocol" })
+})
+
+test("L13: a keepalive from the guest (a host-only frame) closes 4006 protocol", async () => {
+  const w = world()
+  const g = await provenRawGuest(w)
+  g.write(encodeKeepalive(null))
+  assert.deepEqual(await closedWith(w, g), { code: 4006, reason: "protocol" })
+})
+
+test("L10: an empty fragment after the first closes 4006 protocol", async () => {
+  const w = world()
+  const g = await provenRawGuest(w)
+  g.write(encodeData(true, true, true, 10, new Uint8Array(5)))
+  g.write(encodeData(false, true, true, 0, new Uint8Array(0)))
+  assert.deepEqual(await closedWith(w, g), { code: 4006, reason: "protocol" })
+})
+
+test("a kind that changes mid-message, a first while one is open, invalid UTF-8: each 4006 protocol", async () => {
+  for (const frames of [
+    [encodeData(true, true, true, 10, new Uint8Array(5)), encodeData(false, false, false, 0, new Uint8Array(5))],
+    [encodeData(true, true, true, 10, new Uint8Array(5)), encodeData(true, false, true, 5, new Uint8Array(5))],
+    [encodeData(true, false, false, 2, new Uint8Array([0xc3, 0x28]))],
+  ]) {
+    const w = world()
+    const g = await provenRawGuest(w)
+    for (const f of frames) g.write(f)
+    assert.deepEqual(await closedWith(w, g), { code: 4006, reason: "protocol" })
+  }
+})
+
+test("credit below an earlier credit closes 4006 protocol", async () => {
+  const w = world()
+  const g = await provenRawGuest(w)
+  g.text("download 524288")
+  await w.clock.advance(500)
+  g.write(encodeCredit(g.counted.data))
+  await w.clock.advance(100)
+  g.write(encodeCredit(g.counted.data - 1))
+  assert.deepEqual(await closedWith(w, g), { code: 4006, reason: "protocol" })
+})
+
+test("receive no-progress: a message left open 60 s, with other frames still coming, closes 4008", async () => {
+  const w = world()
+  const g = await provenRawGuest(w)
+  g.write(encodeData(true, true, true, 1000, new Uint8Array(10)))
+  const start = w.clock.now()
+  let closed: { code: number; reason: string } | null = null
+  void g.closed.then((c) => (closed = c))
+  for (let t = 0; t < 80 && closed === null; t++) {
+    if (t % 10 === 0) g.write(encodeCredit(g.counted.data)) // heard, but the message doesn't move
+    await w.clock.advance(1000)
+  }
+  assert.deepEqual(closed, { code: 4008, reason: "no-progress" })
+  const after = w.clock.now() - start
+  assert.ok(after >= 60_000 && after <= 62_000, `after ${after} ms`)
+})
+
+test("a nonce answered with a bad signature closes 4008 proof", async () => {
+  const w = world()
+  const g = await provenRawGuest(w)
+  let nonce: Uint8Array | null = null
+  for (let t = 0; t < 200 && nonce === null; t++) {
+    if (t % 10 === 0) g.text("quiet")
+    await w.clock.advance(1000)
+    const k = g.frames.find((f): f is Extract<Frame, { type: "keepalive" }> => f.type === "keepalive" && f.nonce !== null)
+    if (k) nonce = k.nonce
+  }
+  assert.ok(nonce, "a nonce came")
+  g.write(encodeAnswer(nonce, new Uint8Array(64).fill(7)))
+  assert.deepEqual(await closedWith(w, g), { code: 4008, reason: "proof" })
+})
+
+test("the authenticated close frame's code wins over the socket's", async () => {
+  const w = world()
+  const g = await provenRawGuest(w)
+  g.write(encodeClose(4002, "signed-out"))
+  g.socket.close(1000, "")
+  await w.clock.advance(500)
+  const closed = w.events.filter((e) => e.type === "closed").at(-1) as { code: number; reason: string; by: string } | undefined
+  assert.deepEqual(closed && { code: closed.code, reason: closed.reason }, { code: 4002, reason: "signed-out" })
+})
+
+test("the guest's own receive limit: a host message over it closes 4006 size", async () => {
+  const w = world()
+  const { guest } = await w.guest({ maxReceive: 1024 * 1024 })
+  w.runner.codes.add("c")
+  await drive(w.clock, guest.signIn({ code: "c", name: "n" }))
+  const c = await drive(w.clock, guest.connect())
+  c.channel.listen(() => {})
+  c.channel.send(JSON.stringify({ token: c.token }))
+  await w.clock.advance(200)
+  c.channel.send(`one ${2 * 1024 * 1024}`)
+  const ending = await drive(w.clock, c.ended, 10_000)
+  assert.deepEqual({ code: ending.code, reason: ending.reason }, { code: 4006, reason: "size" })
 })

@@ -136,7 +136,9 @@ export interface Guest {
    *  computer can't be reached (and says so). */
   signOut(options?: Waits): Promise<{ readonly told: boolean }>
 
-  /** A `bootstrap` connection bound to this device by `hello`. */
+  /** A `bootstrap` connection bound to this device by `hello`. The caller closes it when done:
+   *  bootstrap connections are short (contract 2 §2.10). signIn, settle and fetchBuild open and
+   *  close their own. */
   bootstrap(options?: { readonly prepared?: Prepared } & Waits): Promise<BootstrapSession>
 
   /** Fetch the computer's build: the manifest, then every file `have` doesn't already hold,
@@ -384,8 +386,11 @@ export type BootstrapHandlers = {
   /** `hello` and the lost-answer check: the device's current record. The library checks the
    *  signature against `publicKey`. */
   device(deviceId: string): DeviceAnswer | Promise<DeviceAnswer>
-  /** The proof (`bad-proof`) is checked before this is called. The runner checks, in order:
-   *  `known-key`, then the code (`code`), then `replaces` with `checkReplaces(oldPublicKey)`. */
+  /** The proof is checked before this is called, and so is `replaces`' signature: the library
+   *  looks the old device up with `device()` and refuses `bad-proof` (spending nothing) when it's
+   *  unknown, refused or didn't sign. The runner checks, in order: its own `replaces` conditions
+   *  (no `via`, this slot's origin; else `bad-proof`), `known-key`, then the code (`code`). No
+   *  refusal may spend the code. */
   signIn(request: SignInRequest): SignInAnswer | Promise<SignInAnswer>
   manifest(deviceId: string): Manifest | Promise<Manifest>
   /** Real paths, no hidden files: the runner's own file serving. Undefined → not found. */
@@ -406,13 +411,15 @@ export type SignInRequest = {
   readonly publicKey: Uint8Array                             // 65 bytes, SEC1 uncompressed
   readonly replaces?: {
     readonly deviceId: string
-    /** Checks the request's signature over "replaces" || new key || handshake hash. */
+    /** The old device's key, as `device()` gave it; its signature is already checked. */
+    readonly publicKey: Uint8Array
+    /** Kept for older callers: true for exactly that key. */
     readonly checkReplaces: (oldPublicKey: Uint8Array) => boolean
   }
 }
 export type SignInAnswer =
   | { readonly ok: true }
-  | { readonly refused: "known-key" | "code" }
+  | { readonly refused: "known-key" | "code" | "bad-proof" }
   | { readonly refused: "refused"; readonly words: string }
 ```
 
@@ -427,7 +434,7 @@ export type HostEvent =
   | { type: "bound"; id: number; deviceId: string }
   | { type: "closed"; id: number; code: number; reason: string; by: "host" | "guest" | "relay" }
   | { type: "relay-limits"; cap: number; rate: number; burst: number }    // "this relay's limits are too tight"
-  | { type: "dial-failed"; status?: number }
+  | { type: "dial-failed"; id: number }
 ```
 
 ---

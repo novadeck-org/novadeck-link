@@ -435,13 +435,20 @@ export class Pair {
     counter.acked = n
   }
 
+  /** An endpoint's close travels behind the data it wrote before it, as on one ordered stream:
+   *  a guest's through its uplink to the relay, a host's to the relay then down the guest's link. */
   endpointClosed(from: "guest" | "host", code: number, reason: string): void {
     if (this.#closed) return
-    this.#closed = true
-    this.stats.closed = { code, reason, by: from }
-    const other = from === "guest" ? this.host : this.guest
     const passed = relayPassing(code) ? { code, reason } : { code: 4008, reason: "lost" }
-    this.relay.clock.setTimeout(() => other.remoteClose(passed.code, passed.reason), 5)
+    const atRelay = () => {
+      if (this.#closed) return
+      this.#closed = true
+      this.stats.closed = { code, reason, by: from }
+      if (from === "guest") this.relay.clock.setTimeout(() => this.host.remoteClose(passed.code, passed.reason), fast.latencyMs)
+      else this.down.carry(0, () => {}, () => this.guest.remoteClose(passed.code, passed.reason))
+    }
+    if (from === "guest") this.up.carry(0, () => {}, atRelay)
+    else this.relay.clock.setTimeout(atRelay, fast.latencyMs)
   }
 
   /** The relay closes both sides. */

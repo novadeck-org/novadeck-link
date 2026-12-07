@@ -588,6 +588,11 @@ Each side builds it from the bytes it actually sent and received, so a changed o
 fails the handshake, **even when the selection agrees** (vector `tampered`). The host takes the
 origin from its own setting, never from the relay.
 
+**The origin's bytes** are its RFC 6454 ASCII serialization, exactly what the page's
+`location.origin` gives: lowercase scheme and host (punycode), the port only when it isn't the
+scheme's default, no trailing slash. The host serializes its setting the same way and refuses one
+that isn't an http(s) origin (a path, a query, credentials, another scheme). Vectors: `origins`.
+
 **Handshake:** `Noise_NK_25519_ChaChaPoly_SHA256` (Noise revision 34). The guest knows the host's
 static X25519 key from the link (`#t1.<base64url host key>.<code>`).
 
@@ -619,6 +624,12 @@ tag. Each plaintext is one frame:
 
 Anything else (unknown type, wrong length, bad flags, invalid UTF-8) closes `4006 protocol`.
 
+**Which end sends what.** Guest → host: mode, data, credit, answer, close. Host → guest: data,
+credit, keepalive, close. A frame the receiving end doesn't take closes `4006 protocol`.
+
+**A transport message that fails its tag** (forged, out of order, repeated or skipped: the nonces
+must run on by one) closes `4006 protocol`. After a close frame is received, nothing more is read.
+
 **Sealing happens when a frame is written to the socket, never when it's queued,** since Noise
 messages must go out in order. Control frames (mode, credit, keepalive, answer, close) are written
 at once, whatever the socket's `bufferedAmount`, and may come between the fragments of a data
@@ -638,10 +649,12 @@ The guest's **first frame** names the mode. Anything else first: `4006 protocol`
   message's total length and its kind (text or binary); every fragment but the last carries `more`.
   An empty message is one first fragment with an empty chunk.
 - **Reassembly.** In order. A non-first fragment with no message open, a first fragment while one
-  is open, a kind that changes, or a total that's exceeded or not reached by the last fragment:
-  `4006 protocol`. Text must be valid UTF-8.
-- **Limits** (checked on the first fragment): guest → host 256 KiB; host → guest the page's own
-  limit (the snapshot size + 8 MiB; the reference uses 40 MiB). Over it: `4006 size`.
+  is open, a kind that changes, a total that's exceeded or not reached by the last fragment, or an
+  empty chunk in any fragment but the first: `4006 protocol`. Text must be valid UTF-8.
+- **Limits** (checked on the first fragment): guest → host 256 KiB; host → guest **40 MiB**, a fixed
+  part of version 1. The design's "snapshot size + 8 MiB" can't be known by the page, so it's fixed
+  at its largest: the runner caps a snapshot at 32 MiB, and 32 + 8 = 40. A host keeps its per-
+  connection budget at or under it. Over the limit: `4006 size`.
 - **No progress on receive:** 60 s without a fragment while a message is open: `4008 no-progress`.
 
 ## 2.6 Credit: the window
@@ -657,8 +670,9 @@ The guest's **first frame** names the mode. Anything else first: `4006 protocol`
 - **Credit is cumulative and checked:** a value above the bytes sent, or below an earlier one,
   closes `4006 protocol`.
 - **Fragment size:** a sender writes a fragment only if its whole size fits the remaining window;
-  it cuts fragments to fit. A remainder too small for one byte of chunk (18 bytes or fewer for a
-  later fragment, 22 for a first) leaves it blocked.
+  it cuts fragments to fit. A remainder smaller than the next fragment's smallest size leaves it
+  blocked: 19 bytes for a later fragment (2-byte header, 16-byte tag, one byte of chunk), 23 for a
+  first fragment with data, 22 for an empty message.
 - **No progress on send:** the deadline starts when queued data can't advance for lack of usable
   credit, resets when credit advances, and disarms when nothing waits. At 60 s: `4008 no-progress`.
 - **Local buffer:** each end keeps its socket's `bufferedAmount` under 256 KiB, holding the rest in
@@ -742,9 +756,14 @@ an answer carries its request's `id`. Requests may overlap.
 | `page.file` | `path` | `{ok: true, size}` + the file's bytes as the body · `{refused: "not-found"}` |
 | `sign-out` | — | `{ok: true}`, then the connection closes `4002 signed-out` |
 
-- **Sign-in checks, in order:** the proof (`bad-proof`); the key: a row whose full stored key matches,
-  revoked or not (`known-key`); the code: spent, expired, cleared or unknown (`code`). `replaces`
-  retires an earlier device of this browser: unrevoked, no `via`, on this slot's origin.
+- **Sign-in checks, in order:** the proof (`bad-proof`); `replaces`, when sent: the named device is
+  known, unrevoked, with no `via`, on this slot's origin, and signed the new key over this
+  connection, else `bad-proof`; the key: a row whose full stored key matches, revoked or not
+  (`known-key`); the code: spent, expired, cleared or unknown (`code`). So no refusal spends the code.
+  A successful `replaces` retires the named device. A guest refused `bad-proof` with `replaces`
+  drops its old key and signs in once more without it, with the same code.
+- **Bootstrap connections are short:** an end closes one when the call that opened it is done
+  (a sign-in, a `hello`, a build fetched, a sign-out). They count against the relay's pairs.
 - **Binding:** only a connection bound to a device, by `hello` or a successful `sign-in`, may call
   `page.manifest`, `page.file` or `sign-out` (else `{refused: "unbound"}`). A second `hello` or
   `sign-in` on a bound connection: `{refused: "bound"}`. Revoking the device ends the connection.
@@ -778,3 +797,11 @@ by Python `noiseprotocol` (`client/test/interop/noise_vectors.py`).
 - Pacing is one rule for both ends, the relay's own 10 s window with a 10% margin (§2.6). The host's
   token bucket made a 20 MiB snapshot take ~3 s; the guest wasn't paced and tripped `4006 rate` on a
   sustained upload.
+- From the critic's review: the origin's serialization, with vectors (§2.2); which end sends which
+  frames, and tag failures (§2.3); empty later fragments refused (§2.5); the host → guest limit fixed
+  at 40 MiB (§2.5); the blocking remainder said exactly (§2.6); `replaces` checked before the code,
+  so a bad one spends nothing (§2.10); bootstrap connections short (§2.10).
+- Noted, unchanged: `hello` answers `unknown` or `refused` before it can check the signature (no key
+  to check it with). Ids are 128-bit and travel only inside Noise, so this tells an attacker little.
+  The send no-progress deadline doesn't run while the local buffer is full; the heartbeat ends such
+  a connection instead.
