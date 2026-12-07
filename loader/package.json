@@ -1,0 +1,30 @@
+{
+  "name": "@novadeck-link/loader",
+  "version": "0.0.0",
+  "private": true,
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "exports": {
+    "./serve": {
+      "types": "./src/serve/serve.d.ts",
+      "default": "./dist/serve.js"
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "add-frame": "node scripts/add-frame.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.sw.json && tsc --noEmit -p tsconfig.test.json",
+    "test": "vitest run",
+    "test:e2e": "node scripts/build.mjs --stub && playwright test"
+  },
+  "dependencies": {
+    "jsqr": "1.4.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@types/node": "~24.19.4",
+    "esbuild": "0.28.2",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.0"
+  }
+}

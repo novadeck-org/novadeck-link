@@ -1,0 +1,53 @@
+# loader
+
+The relay-served first page for the tunnel (design §1 and §6, Novadeck's
+`architecture/tunnel-design.md`). GPL-3.0-or-later.
+
+| Path on the slot's origin | What |
+| --- | --- |
+| `/` | The loader page: reads `#t1.<host key>.<code>` and clears it, checks `/version`, registers the service worker, pairs through `/client.js`, fetches the computer's build, opens `/app/`. |
+| `/client.js` | The channel library's guest role (`@novadeck/link-client/guest`), bundled. The app imports it too. |
+| `/sw.js` | The service worker, scoped to `/app/`: serves the app's files from Cache Storage with the headers the host's manifest gives them. |
+| `/loader/*` | The page's script, style, QR decoder, web app manifest, and the viewer frames at `/loader/viewer-frame/<sha256>.html`. |
+| `/app/*` | Never the relay's: when one reaches it, no service worker took it, and it answers `302 /?from=app` so the loader can say "open this in your browser". |
+
+## For the relays
+
+`pnpm build` writes `dist/serve.js`, a module with no I/O:
+
+```ts
+import { loader, serveLoader } from "@novadeck-link/loader/serve"
+// Every GET/HEAD that isn't /version or /r1/*:
+const answer = serveLoader(method, pathname)   // { status, headers, body } | null → the relay's 404
+// /version's `channels` is loader.channelVersions; `loader` is loader.commit.
+```
+
+Every header is already set (CSP, `frame-ancestors`, COOP, `X-Frame-Options`, `nosniff`,
+`Cache-Control`). `pnpm build --stub` builds with `test/stub/client.ts` in place of the real client.
+
+## The service worker's rules
+
+- A build activates only once every file is in its cache and its size and SHA-256 check, and every
+  HTML file says its own meta policy (an `index.html` with none refuses the build), as `servePage`
+  does. A failed fetch leaves the old build.
+- A page keeps the build it opened with until it closes; new pages get the newest.
+- Headers come from the manifest, limited to content type and security headers; a page's meta
+  policy becomes its header when the manifest gives none.
+- In single-origin mode, each navigation to `/app/` reads the relay's bound slot from `/version`:
+  a changed slot goes to the loader, which deletes this origin's IndexedDB and caches first (asking
+  to close other tabs if one blocks it); an unreachable `/version` gets the offline screen.
+
+## Viewer frames
+
+The relay serves each released Novadeck `viewer-frame.html` by its hash, with its own meta policy
+as a header and `X-Frame-Options: SAMEORIGIN`. A Novadeck release whose frame changes adds it here
+first: `node scripts/add-frame.mjs <path>/frontend/ui/public/viewer-frame.html`. Frames stay for
+older computers.
+
+## Tests
+
+- `pnpm test`: unit tests (link, manifest, policy, and `dist/serve.js` when built).
+- `pnpm test:e2e`: Chromium and Firefox against `test/stub/server.mjs`, a stub relay and host
+  speaking HTTP to the stub client. `PW_WEBKIT=1` adds WebKit where its system libraries are
+  installed. Per-slot origins are `http://<slot>.localhost:<port>`, single-origin is
+  `http://localhost:<port>`.

@@ -1,0 +1,378 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The loader (design §1 and §6): the relay-served page at `/`. It reads the pairing link's
+// fragment and clears it, checks the relay, registers the service worker for `/app/`, pairs this
+// browser through `/client.js`, fetches the computer's build into the worker's cache, and opens
+// the app at `/app/`. It's also where the app comes back to for recovery and cleanup.
+import { readFragment, readLink, slotOfHost, type Pairing } from "../shared/link.ts"
+import { readVersion, type RelayVersion } from "../shared/version.ts"
+import type { WorkerState } from "../shared/worker-messages.ts"
+import { linkErrorOf, loadClient, type Ending, type Guest, type GuestModule } from "./client-api.ts"
+import { element, progress, show, type Action } from "./screen.ts"
+import { deleteEverything, keepBoundSlot, keptBoundSlot } from "./storage.ts"
+import { ask, BuildRefused, ensureWorker, install, statusOf } from "./worker.ts"
+
+type Where = {
+  readonly version: RelayVersion
+  readonly slot: string
+  readonly mode: "single" | "per-slot"
+}
+
+const triedKey = "nd-tried-app"
+
+// What came with this visit: read once, then cleared from the address bar.
+const visit = (() => {
+  const from = new URLSearchParams(location.search).get("from")
+  const pairing = readFragment(location.hash)
+  if (location.hash || location.search) history.replaceState(null, "", "/")
+  return { from, pairing }
+})()
+
+const again = (label = "Try again"): Action => ({ label, run: () => void start(), primary: true })
+
+const deviceName = (): string => {
+  const agent = navigator.userAgent
+  if (/iPhone/.test(agent)) return "iPhone"
+  if (/iPad|Macintosh.*Mobile/.test(agent)) return "iPad"
+  if (/Android/.test(agent)) return /Mobile/.test(agent) ? "Android phone" : "Android tablet"
+  const browser = /Firefox\//.test(agent) ? "Firefox" : /Edg\//.test(agent) ? "Edge" : /Chrome\//.test(agent) ? "Chrome" : /Safari\//.test(agent) ? "Safari" : "Browser"
+  const system = /Windows/.test(agent) ? "Windows" : /Mac OS X/.test(agent) ? "Mac" : /Linux/.test(agent) ? "Linux" : "a computer"
+  return `${browser} on ${system}`
+}
+
+const linkFor = (pairing: Pairing | undefined): string =>
+  `${location.origin}/${pairing ? `#t1.${pairing.hostKey}.${pairing.code}` : ""}`
+
+const goApp = (): void => {
+  try {
+    sessionStorage.setItem(triedKey, String(Date.now()))
+  } catch {
+    // Without it, a browser with no worker shows the relay's answer instead of the advice.
+  }
+  location.replace("/app/")
+}
+
+// The relay answers `/app/` only when no service worker took the request: back here with
+// `?from=app` soon after sending the page there means none did.
+const workerDidntTakeOver = (): boolean => {
+  if (visit.from !== "app") return false
+  try {
+    const at = Number(sessionStorage.getItem(triedKey))
+    sessionStorage.removeItem(triedKey)
+    return Number.isFinite(at) && Date.now() - at < 60_000
+  } catch {
+    return false
+  }
+}
+
+const openInBrowser = (pairing: Pairing | undefined): void => {
+  const link = linkFor(pairing)
+  const actions: Action[] = []
+  if (/Android/.test(navigator.userAgent)) {
+    const url = new URL(link)
+    actions.push({
+      label: "Open in Chrome",
+      href: `intent://${url.host}${url.pathname}${url.hash}#Intent;scheme=https;package=com.android.chrome;end`,
+      primary: true,
+    })
+  }
+  const box = element("input", { className: "link" })
+  box.readOnly = true
+  box.value = link
+  actions.push({
+    label: "Copy link",
+    run: () => {
+      box.select()
+      void navigator.clipboard?.writeText(link).catch(() => document.execCommand("copy"))
+    },
+    primary: actions.length === 0,
+  })
+  show({
+    id: "open-in-browser",
+    title: "Open this in your browser",
+    lines: [
+      "This app's built-in browser can't keep Novadeck on this phone.",
+      "Open the link in Chrome, Safari or another browser instead.",
+    ],
+    extra: box,
+    actions,
+  })
+}
+
+const showEnding = (ending: Ending | undefined, retry: Action): void => {
+  switch (ending?.advice) {
+    case "offline":
+      return show({ id: "computer-offline", title: "Your computer isn't connected", lines: ["Make sure Novadeck is running on it and it's awake."], actions: [retry] })
+    case "unpaired":
+      return show({ id: "unknown-phone", title: "Your computer doesn't know this phone", lines: ["Make a new QR code on your computer and scan it."] })
+    case "paused":
+      return show({ id: "paused", title: "The relay is paused", lines: ["Try again in a few minutes."], actions: [retry] })
+    case "update-page":
+      return show({ id: "relay-update", title: "This relay needs an update", lines: ["Your computer's Novadeck is newer than this relay's page."] })
+    case "update-host":
+      return show({ id: "host-update", title: "Update Novadeck on your computer", lines: ["This relay's page is newer than the Novadeck on your computer."] })
+    case "too-many-tabs":
+      return show({ id: "too-many-tabs", title: "Too many Novadeck tabs are open on this phone", lines: ["Close one, then try again."], actions: [retry] })
+    case "not-this-relay":
+      return ending.reason.startsWith("unconfigured")
+        ? show({ id: "unconfigured", title: "This relay isn't set up yet", lines: ["Finish setting it up, then try again."], actions: [retry] })
+        : show({ id: "not-this-relay", title: "This relay doesn't serve your computer", lines: ["Make a new QR code on your computer."], actions: [retry] })
+    case "retry-after": {
+      const seconds = Math.ceil((ending.retryAfterMs ?? 10_000) / 1000)
+      return show({ id: "limit", title: "Too much at once", lines: [`Try again in ${seconds} s.`], actions: [retry] })
+    }
+    default:
+      return show({ id: "lost", title: "The connection dropped", lines: ["Check this phone's internet connection."], actions: [retry] })
+  }
+}
+
+const scan = (where: Where, client: GuestModule, worker: ServiceWorker, state: WorkerState, note?: string): void => {
+  const pasted = element("textarea", { className: "paste" })
+  pasted.placeholder = "Paste the pairing link here"
+  pasted.rows = 3
+  pasted.hidden = true
+  const camera = element("div", { className: "camera" })
+  const message = element("p", { className: "note" })
+  let scanning: AbortController | undefined
+  const use = (text: string) => {
+    const read = readLink(text, location.origin)
+    if (read.kind === "pairing") {
+      scanning?.abort()
+      return void pair(where, client, worker, state, read.pairing)
+    }
+    message.textContent =
+      read.kind === "elsewhere"
+        ? `That link is for ${read.origin}. Open it there instead.`
+        : "That isn't a pairing link. It starts with https:// and has #t1. in it."
+  }
+  pasted.addEventListener("input", () => pasted.value.includes("#t1.") && use(pasted.value))
+  const extra = element("div", {}, [camera, pasted, message])
+  show({
+    id: "scan",
+    title: "Pair this phone",
+    lines: [
+      ...(note ? [note] : []),
+      "On your computer, choose “Pair a phone” and scan its QR code with this phone's camera.",
+      "In an app from the home screen, scan or paste the link here instead.",
+    ],
+    extra,
+    actions: [
+      {
+        label: "Scan a QR code",
+        primary: true,
+        run: () => {
+          scanning?.abort()
+          scanning = new AbortController()
+          message.textContent = ""
+          const path = "/loader/qr.js"
+          import(path)
+            .then((qr: { scan: (into: HTMLElement, signal: AbortSignal) => Promise<string> }) => qr.scan(camera, scanning!.signal))
+            .then(use, (error: unknown) => {
+              if (!scanning?.signal.aborted) message.textContent = `The camera didn't start: ${String(error instanceof Error ? error.message : error)}`
+            })
+        },
+      },
+      {
+        label: "Paste a pairing link",
+        run: () => {
+          pasted.hidden = false
+          pasted.focus()
+        },
+      },
+    ],
+  })
+}
+
+const pair = async (where: Where, client: GuestModule, worker: ServiceWorker, state: WorkerState, pairing: Pairing): Promise<void> => {
+  let guest: Guest
+  try {
+    guest = await client.openGuest({ slot: where.slot, origin: location.origin, hostKey: pairing.hostKey })
+  } catch (error) {
+    const { kind } = linkErrorOf(error)
+    if (kind === "pin-mismatch")
+      return show({
+        id: "wrong-computer",
+        title: "This link is for a different computer",
+        lines: ["This phone is already paired with another computer at this address, so the link was refused. Nothing was changed."],
+      })
+    return storageTrouble(kind)
+  }
+  const aborter = new AbortController()
+  const cancel: Action = { label: "Cancel", run: () => aborter.abort() }
+  show({ id: "pairing", title: "Pairing…", busy: true, actions: [cancel] })
+  let result
+  try {
+    result = await guest.signIn({
+      code: pairing.code,
+      name: deviceName(),
+      signal: aborter.signal,
+      onState: (step) => {
+        if (step === "waiting")
+          show({
+            id: "waiting",
+            title: "Waiting for your computer",
+            busy: true,
+            lines: ["It isn't connected to the relay right now. Make sure Novadeck is running on it and it's awake.", "This page keeps waiting."],
+            actions: [cancel],
+          })
+        else if (step === "ready") show({ id: "pairing", title: "Pairing…", busy: true, actions: [cancel] })
+      },
+    })
+  } catch (error) {
+    const { kind, ending } = linkErrorOf(error)
+    if (kind === "aborted") return scan(where, client, worker, state)
+    if (kind === "pin-mismatch") return show({ id: "wrong-computer", title: "This link is for a different computer", lines: ["Nothing was changed."] })
+    return showEnding(ending, { label: "Try again", primary: true, run: () => void pair(where, client, worker, state, pairing) })
+  }
+  if (!result.ok) {
+    const words =
+      result.reason === "refused"
+        ? result.words
+        : result.reason === "bad-proof"
+          ? "Your computer couldn't check this phone's key."
+          : "This pairing code was already used or has expired."
+    return scan(where, client, worker, state, `${words} Make a new QR code on your computer.`)
+  }
+  return refresh(where, guest, worker, state, true)
+}
+
+// Fetches the computer's current build into the worker's cache, then opens the app. With a
+// build already cached and the computer away, the app opens on the cached build.
+const refresh = async (where: Where, guest: Guest, worker: ServiceWorker, state: WorkerState, fresh: boolean): Promise<void> => {
+  const aborter = new AbortController()
+  let away = false
+  // With a build to fall back on, a computer that's away doesn't hold the app back: the app says
+  // so itself, and this build is the one it runs.
+  const leave = () => {
+    if (fresh || !state.current) return
+    away = true
+    aborter.abort()
+  }
+  const patience = setTimeout(leave, 8000)
+  show({ id: "loading", title: "Loading Novadeck…", busy: true })
+  try {
+    await install(
+      worker,
+      state,
+      (have) =>
+        guest.fetchBuild({
+          signal: aborter.signal,
+          have,
+          onState: (step) => {
+            if (step === "waiting") leave()
+          },
+          onProgress: (done, total) => {
+            clearTimeout(patience)
+            progress(`${done} of ${total} files`)
+          },
+        }),
+      { mode: where.mode, boundSlot: where.mode === "single" ? where.slot : null },
+    )
+  } catch (error) {
+    clearTimeout(patience)
+    if (error instanceof BuildRefused)
+      return show({ id: "build-refused", title: "This build can't be opened", lines: [error.message], actions: [again()] })
+    const { kind, ending } = linkErrorOf(error)
+    if (kind === "unpaired" || ending?.advice === "unpaired") {
+      await guest.forget().catch(() => undefined)
+      return start()
+    }
+    if (!fresh && state.current && (away || kind === "aborted" || kind === "network" || ["offline", "reconnect", "backoff", "paused"].includes(ending?.advice ?? "")))
+      return goApp()
+    return showEnding(ending, again())
+  }
+  clearTimeout(patience)
+  goApp()
+}
+
+const storageTrouble = (kind: string): void =>
+  show({
+    id: "storage",
+    title: "This browser won't keep Novadeck",
+    lines: [
+      kind === "storage" ? "Its storage is off, as in a private window." : `Something went wrong (${kind}).`,
+      "Open the link in a normal browser window.",
+    ],
+  })
+
+let started = 0
+
+export const start = async (): Promise<void> => {
+  const run = ++started
+  show({ id: "checking", title: "Connecting to the relay…", busy: true })
+  let version: RelayVersion | undefined
+  try {
+    const answer = await fetch("/version", { cache: "no-store" })
+    version = answer.ok ? readVersion(await answer.json()) : undefined
+  } catch {
+    version = undefined
+  }
+  if (run !== started) return
+  if (!version) {
+    addEventListener("online", () => void start(), { once: true })
+    return show({ id: "offline", title: "Can't reach the relay", lines: ["Check this phone's internet connection."], actions: [again()] })
+  }
+  if (!version.configured) return show({ id: "unconfigured", title: "This relay isn't set up yet", lines: ["Finish setting it up, then try again."], actions: [again()] })
+  if (version.drained) return show({ id: "paused", title: "The relay is paused", lines: ["Try again in a few minutes."], actions: [again()] })
+  const mode = version.origin
+  const slot = mode === "single" ? version.boundSlot : slotOfHost(location.hostname)
+  if (!slot)
+    return show(
+      mode === "single"
+        ? { id: "no-computer", title: "No computer uses this relay yet", lines: ["Turn on “Reach this computer from anywhere” on your computer first."], actions: [again()] }
+        : { id: "not-a-slot", title: "This address isn't a Novadeck computer's", lines: ["Scan the QR code on your computer again."] },
+    )
+  const where: Where = { version, slot, mode }
+
+  if (!("serviceWorker" in navigator) || workerDidntTakeOver()) return openInBrowser(visit.pairing)
+  let worker: ServiceWorker
+  let state: WorkerState
+  try {
+    worker = await ensureWorker()
+    state = await statusOf(worker)
+  } catch {
+    return openInBrowser(visit.pairing)
+  }
+
+  if (mode === "single") {
+    const kept = keptBoundSlot() ?? state.boundSlot
+    if (kept !== null && kept !== slot) {
+      show({ id: "clearing", title: "Clearing the old computer's data…", busy: true })
+      await deleteEverything(() =>
+        show({ id: "close-tabs", title: "Close other Novadeck tabs", busy: true, lines: ["This relay now serves another computer. Close Novadeck's other tabs on this phone so this one can clear the old computer's data."] }),
+      )
+      await ask(worker, { type: "forget" }, 10_000).catch(() => undefined)
+      state = await statusOf(worker)
+    }
+    keepBoundSlot(slot)
+  }
+
+  const client = await loadClient()
+  if (!client) return show({ id: "relay-update", title: "This relay needs an update", lines: ["Its page doesn't match the version this loader expects."] })
+  if (!version.channelVersions.some((v) => client.channelVersions.includes(v)) && version.channelVersions.length > 0)
+    return show({ id: "relay-update", title: "This relay needs an update", lines: ["Its parts don't speak the same version."] })
+
+  if (visit.pairing) {
+    const pairing = visit.pairing
+    return pair(where, client, worker, state, pairing)
+  }
+
+  let guest: Guest
+  try {
+    guest = await client.openGuest({ slot, origin: location.origin })
+  } catch (error) {
+    const { kind } = linkErrorOf(error)
+    if (kind === "unpaired") return scan(where, client, worker, state)
+    return storageTrouble(kind)
+  }
+  let device = await guest.device().catch(() => null)
+  if (device?.state === "pending") device = await guest.settle().catch(() => null)
+  if (!device) return scan(where, client, worker, state)
+  return refresh(where, guest, worker, state, false)
+}
+
+// A new link opened on this page only changes its fragment: start again with it.
+addEventListener("hashchange", () => {
+  if (readFragment(location.hash)) location.reload()
+})
+
+void start()

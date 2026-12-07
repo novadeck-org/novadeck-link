@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The loader in real browsers, against the stub relay and host (test/stub/server.mjs) and the
+// stub client. Run `pnpm test:e2e`, which builds with `--stub` first.
+import { expect, test, type Page } from "@playwright/test"
+// @ts-expect-error: plain JS module.
+import { appBuild, hostKeyA, hostKeyB, slotA, slotB, startStub } from "../stub/server.mjs"
+
+type Stub = {
+  state: Record<string, unknown> & { requests: string[] }
+  port: number
+  loader: { viewerFrames: string[] }
+  code: () => string
+  origin: (slot?: string | null) => string
+  close: () => Promise<void>
+}
+
+let stub: Stub
+test.beforeAll(async () => {
+  stub = await startStub()
+})
+test.afterAll(async () => {
+  await stub.close()
+})
+test.beforeEach(() => {
+  Object.assign(stub.state, {
+    layout: "wildcard",
+    slot: null,
+    configured: true,
+    drained: false,
+    versionDown: false,
+    hostHere: true,
+    hostKey: hostKeyA,
+    build: appBuild("build-1"),
+    requests: [],
+  })
+})
+
+const screen = (page: Page) => page.locator("main")
+const linkFor = (origin: string, key: string, code: string) => `${origin}/#t1.${key}.${code}`
+
+const expectApp = async (page: Page, label = "build-1") => {
+  await page.waitForURL(/\/app\/$/)
+  await expect(page.locator("#app")).toHaveText(`App running ${label}`)
+}
+
+const pairA = async (page: Page, origin = stub.origin(slotA)) => {
+  await page.goto(linkFor(origin, hostKeyA, stub.code()))
+  await expectApp(page)
+}
+
+test("pairs from the link and opens the app through the service worker", async ({ page }) => {
+  await pairA(page)
+  const app = await page.evaluate(() => (window as unknown as { __app: Record<string, unknown> }).__app)
+  expect(app["controlled"]).toBe(true)
+  expect(app["api"]).toBe(1)
+  const headers = app["headers"] as Record<string, string>
+  expect(headers["content-security-policy"]).toContain("frame-ancestors 'none'")
+  expect(headers["cross-origin-opener-policy"]).toBe("same-origin")
+  expect(headers["set-cookie"]).toBeUndefined()
+  // The app came from the worker's cache: the relay never saw /app/.
+  expect(stub.state.requests.filter((path) => path.startsWith("/app/"))).toEqual([])
+  await page.reload()
+  await expectApp(page)
+  expect(stub.state.requests.filter((path) => path.startsWith("/app/"))).toEqual([])
+})
+
+test("clears the fragment at once", async ({ page }) => {
+  stub.state.hostHere = false
+  await page.goto(linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+  await expect(screen(page)).toHaveAttribute("data-screen", "waiting")
+  expect(page.url()).toBe(`${stub.origin(slotA)}/`)
+  stub.state.hostHere = true
+  await expectApp(page)
+})
+
+test("a spent code asks for a new one", async ({ page }) => {
+  await page.goto(linkFor(stub.origin(slotA), hostKeyA, "SPENTCODE0000000"))
+  await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+  await expect(screen(page)).toContainText("already used or has expired")
+})
+
+test("a link with another host key for a pinned slot is refused, and the pin holds", async ({ page }) => {
+  await pairA(page)
+  stub.state.hostKey = hostKeyB
+  await page.goto(linkFor(stub.origin(slotA), hostKeyB, stub.code()))
+  await expect(screen(page)).toHaveAttribute("data-screen", "wrong-computer")
+  stub.state.hostKey = hostKeyA
+  await page.goto(`${stub.origin(slotA)}/`)
+  await expectApp(page)
+})
+
+test("a failed handshake leaves a new slot unpinned", async ({ page }) => {
+  await page.goto(linkFor(stub.origin(slotB), hostKeyB, stub.code()))
+  await expect(screen(page)).toHaveAttribute("data-screen", "unknown-phone")
+  await page.goto(linkFor(stub.origin(slotB), hostKeyA, stub.code()))
+  await expectApp(page)
+})
+
+test("a paired phone opens its cached build when the computer is away", async ({ page }) => {
+  await pairA(page)
+  stub.state.hostHere = false
+  await page.goto(`${stub.origin(slotA)}/`)
+  await expectApp(page)
+})
+
+test("a new build lands for new pages while an open one keeps its own", async ({ page, context }) => {
+  await pairA(page)
+  stub.state.build = appBuild("build-2")
+  const other = await context.newPage()
+  await other.goto(`${stub.origin(slotA)}/`)
+  await expectApp(other, "build-2")
+  expect(await page.evaluate(() => fetch("./asset.txt").then((r) => r.text()))).toBe("build-1")
+  await page.reload()
+  await expectApp(page, "build-2")
+})
+
+test("a build whose page says no policy isn't activated", async ({ page }) => {
+  stub.state.build = appBuild("bad", { policy: false })
+  await page.goto(linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+  await expect(screen(page)).toHaveAttribute("data-screen", "build-refused")
+  await expect(screen(page)).toContainText("no meta policy")
+})
+
+test("pairs from a pasted link", async ({ page }) => {
+  await page.goto(`${stub.origin(slotA)}/`)
+  await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+  await page.getByRole("button", { name: "Paste a pairing link" }).click()
+  await page.locator("textarea").fill(`${stub.origin(slotB)}/#t1.${hostKeyA}.${stub.code()}`)
+  await expect(screen(page)).toContainText(`That link is for ${stub.origin(slotB)}`)
+  await page.locator("textarea").fill(linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+  await expectApp(page)
+})
+
+test("the relay's /app/ goes back to the loader, which says to open a browser", async ({ request }) => {
+  const answer = await request.get(`${stub.origin(slotA)}/app/`, { maxRedirects: 0 })
+  expect(answer.status()).toBe(302)
+  expect(answer.headers()["location"]).toBe("/?from=app")
+})
+
+test("serves the viewer frame with its own policy", async ({ request }) => {
+  const [hash] = stub.loader.viewerFrames
+  const answer = await request.get(`${stub.origin(slotA)}/loader/viewer-frame/${hash}.html`)
+  expect(answer.status()).toBe(200)
+  expect(answer.headers()["x-frame-options"]).toBe("SAMEORIGIN")
+  expect(answer.headers()["content-security-policy"]).toContain("script-src 'sha256-")
+  expect(answer.headers()["content-security-policy"]).not.toContain("frame-ancestors")
+})
+
+test("serves the loader with its policy", async ({ request }) => {
+  const answer = await request.get(`${stub.origin(slotA)}/`)
+  expect(answer.headers()["content-security-policy"]).toContain("frame-ancestors 'none'")
+  expect(answer.headers()["cross-origin-opener-policy"]).toBe("same-origin")
+  expect((await request.get(`${stub.origin(slotA)}/sw.js`)).headers()["content-type"]).toContain("javascript")
+  expect((await request.post(`${stub.origin(slotA)}/`)).status()).toBe(405)
+})
+
+test.describe("without service workers", () => {
+  test.use({ serviceWorkers: "block" })
+  test("says to open the link in a browser, keeping the link", async ({ page }) => {
+    const code = stub.code()
+    await page.goto(linkFor(stub.origin(slotA), hostKeyA, code))
+    await expect(screen(page)).toHaveAttribute("data-screen", "open-in-browser")
+    await expect(page.locator("input.link")).toHaveValue(linkFor(stub.origin(slotA), hostKeyA, code))
+  })
+})
+
+test.describe("single origin", () => {
+  test.beforeEach(() => {
+    Object.assign(stub.state, { layout: "single", slot: slotA })
+  })
+
+  test("pairs, and shows the offline screen while /version can't be read", async ({ page }) => {
+    await pairA(page, stub.origin(null))
+    stub.state.versionDown = true
+    await page.reload()
+    await expect(page.locator("main")).toHaveAttribute("data-screen", "offline")
+    stub.state.versionDown = false
+    await page.getByRole("button", { name: "Try again" }).click()
+    await expectApp(page)
+  })
+
+  test("a changed bound slot clears the old computer's data first", async ({ page }) => {
+    await pairA(page, stub.origin(null))
+    Object.assign(stub.state, { slot: slotB, hostKey: hostKeyB })
+    await page.reload()
+    await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+    // The old build is gone, and so are the device and the pin: scanning shows, and B pairs.
+    expect((await page.evaluate(() => caches.keys())).some((name) => name.startsWith("nd-build-"))).toBe(false)
+    await page.goto(linkFor(stub.origin(null), hostKeyB, stub.code()))
+    await expectApp(page)
+  })
+
+  test("asks to close other tabs while one holds the old data", async ({ page, context }) => {
+    await pairA(page, stub.origin(null))
+    const holder = await context.newPage()
+    await holder.goto(`${stub.origin(null)}/loader/icon.svg`)
+    await holder.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          const request = indexedDB.open("held-by-app", 1)
+          request.onsuccess = () => {
+            ;(window as unknown as { held: IDBDatabase }).held = request.result
+            resolve()
+          }
+        }),
+    )
+    Object.assign(stub.state, { slot: slotB, hostKey: hostKeyB })
+    await page.goto(`${stub.origin(null)}/`)
+    await expect(screen(page)).toHaveAttribute("data-screen", "close-tabs")
+    await holder.close()
+    await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+  })
+})
