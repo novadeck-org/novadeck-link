@@ -663,8 +663,13 @@ The guest's **first frame** names the mode. Anything else first: `4006 protocol`
   credit, resets when credit advances, and disarms when nothing waits. At 60 s: `4008 no-progress`.
 - **Local buffer:** each end keeps its socket's `bufferedAmount` under 256 KiB, holding the rest in
   its own queue, and refills when frames arrive as well as on a timer.
-- **Pacing (host):** below the relay's `ready` rate and burst (0.9 × each, a token bucket over every
-  binary byte it writes).
+- **Pacing (both ends):** each end counts every binary byte it writes over a sliding 10 s and keeps
+  it, plus the message at hand, within `0.9 × (rate × 10 + burst)`: the relay's own rule (contract 1
+  §1.5) with 10% off both terms. A sliding 10 s always covers the relay's whole-second window, so a
+  paced end never trips `4006 rate`. Short bursts go at full speed; a sustained transfer averages
+  `0.9 × (rate + burst / 10)`, in waves as old bytes leave the window. Control frames are counted but
+  never held. The host takes rate and burst from its `ready`; the guest from `/version`, read once
+  (contract 1's defaults if it can't be read).
 
 These are part of channel version 1: **the 20 s beat, the 1 MiB window and the 256 KiB step.**
 Changing any makes a new version.
@@ -726,14 +731,14 @@ doesn't know closes nothing. A fifth is refused **`4001 device-limit`**, never d
 ## 2.10 Bootstrap (mode `bootstrap`)
 
 Request and response, each **one binary data message**: `u32` header length, a UTF-8 JSON header
-(at most 64 KiB), then a body (only `page.file`'s answer has one). Every header has a numeric `id`;
+(at most 64 KiB), then a body (only `page.file`'s and `page.manifest`'s answers have one). Every header has a numeric `id`;
 an answer carries its request's `id`. Requests may overlap.
 
 | Request (`op`) | Fields | Answer |
 | --- | --- | --- |
 | `hello` | `device`, `signature` (over `"bootstrap" || h`) | `{ok: true}` · `{refused: "unknown"}` · `{refused: "refused", words}` · `{refused: "bad-proof"}` |
 | `sign-in` | `code`, `name`, `publicKey` (base64url, 65 bytes), `signature` (over `"sign-in" || h`), optional `replaces {device, signature}` | `{ok: true, device}` · `{refused: "bad-proof" \| "known-key" \| "code"}` · `{refused: "refused", words}` |
-| `page.manifest` | — | `{ok: true, manifest}` |
+| `page.manifest` | — | `{ok: true, size}` + the manifest's UTF-8 JSON as the body, at most 4 MiB (`size` is its length) · `{refused: "error"}` when larger |
 | `page.file` | `path` | `{ok: true, size}` + the file's bytes as the body · `{refused: "not-found"}` |
 | `sign-out` | — | `{ok: true}`, then the connection closes `4002 signed-out` |
 
@@ -763,3 +768,13 @@ fresh code. (4) `code`: it drops the key and asks for a fresh code, with a fresh
 prologue, both handshake messages, `h`, sealed first frames each way); the tampered offer that must
 fail; and the bytes each proof signs. Checked by the reference implementation and, independently,
 by Python `noiseprotocol` (`client/test/interop/noise_vectors.py`).
+
+## 2.13 Changes
+
+**Draft 2** (12-07):
+- `page.manifest`'s answer carries the manifest in the body, like `page.file`, capped at 4 MiB; the
+  header is `{id, ok: true, size}`. A real build's manifest is ~95 KB, over the 64 KiB a header may
+  be (found by the host agent's slice run). The header limit stays for real headers.
+- Pacing is one rule for both ends, the relay's own 10 s window with a 10% margin (§2.6). The host's
+  token bucket made a 20 MiB snapshot take ~3 s; the guest wasn't paced and tripped `4006 rate` on a
+  sustained upload.

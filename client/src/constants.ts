@@ -40,6 +40,9 @@ export const guest = {
   bootstrapMaxReceive: 40 * MiB,
 } as const
 
+/** Contract 2 §2.10: page.manifest's answer carries the manifest as its body, up to this. */
+export const manifestMax = 4 * MiB
+
 export const localBuffer = 256 * KiB
 export const noProgressMs = 60_000
 export const reassemblyMs = 60_000

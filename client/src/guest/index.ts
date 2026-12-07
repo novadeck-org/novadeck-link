@@ -4,11 +4,11 @@
 
 import { sha256 } from "@noble/hashes/sha2.js"
 
-import { b64u, equal, fromB64u, hex, own, utf8, type Bytes } from "../bytes.ts"
+import { b64u, equal, fromB64u, fromUtf8, hex, own, utf8, type Bytes } from "../bytes.ts"
 import { decodeEnvelope, encodeEnvelope } from "../bootstrap.ts"
 import { SecureChannel, type ChannelEnd } from "../channel.ts"
 import { adviseClose, type Ending } from "../close.ts"
-import { channelVersions, Close, guest as policy, oldestSafeVersion } from "../constants.ts"
+import { channelVersions, Close, guest as policy, manifestMax, oldestSafeVersion } from "../constants.ts"
 import { encodeAnswer, encodeMode, type ModeName } from "../frames.ts"
 import { HandshakeError, initiate } from "../handshake.ts"
 import { knockOf } from "../host/keys.ts"
@@ -740,8 +740,15 @@ class BootstrapSessionImpl implements BootstrapSession {
 
   async manifest(): Promise<Manifest> {
     const answer = await this.request({ op: "page.manifest" })
-    const manifest = answer.header["manifest"] as Manifest | undefined
-    if (answer.header["ok"] !== true || !manifest || !Array.isArray(manifest.files)) throw new LinkError("protocol")
+    const body = answer.body
+    if (answer.header["ok"] !== true || answer.header["size"] !== body.length || body.length > manifestMax) throw new LinkError("protocol")
+    let manifest: Manifest | undefined
+    try {
+      manifest = JSON.parse(fromUtf8(body)) as Manifest
+    } catch {
+      throw new LinkError("protocol")
+    }
+    if (typeof manifest !== "object" || manifest === null || !Array.isArray(manifest.files)) throw new LinkError("protocol")
     return manifest
   }
 

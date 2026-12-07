@@ -86,7 +86,9 @@ export type GuestOptions = {
   /** The link's host key (32 bytes, or its b64u from the `#t1.` fragment). A candidate only,
    *  until a handshake with it succeeds. Left out: the slot's pin is used. */
   readonly hostKey?: Uint8Array | string
-  /** Optional pacing for the guest's own uploads, from `/version` (bytes/s, bytes). */
+  /** The relay's pair rate and burst (bytes/s, bytes), which the guest paces its uploads against
+   *  (contract 1 §1.5, at 90% of `rate × 10 + burst` over a sliding 10 s). Left out: read once from
+   *  `<origin>/version`, alongside the first knock; contract 1's defaults if that fails. */
   readonly pace?: { readonly rate: number; readonly burst: number }
 }
 ```

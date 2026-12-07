@@ -2,7 +2,7 @@
 // The host role (Node, in Novadeck's runner): data dials, the channel's responder side, the
 // per-device limit, the slot-wide heartbeat with proof, budgets, and the bootstrap server.
 
-import { b64u, equal, fromB64u, random, type Bytes } from "../bytes.ts"
+import { b64u, equal, fromB64u, random, utf8, type Bytes } from "../bytes.ts"
 import { encodeEnvelope, decodeEnvelope } from "../bootstrap.ts"
 import { SecureChannel, type ChannelEnd, type ControlFrame } from "../channel.ts"
 import {
@@ -10,6 +10,7 @@ import {
   channelVersions,
   Close,
   host as policy,
+  manifestMax,
   minimumCap,
   oldestSafeVersion,
 } from "../constants.ts"
@@ -578,7 +579,10 @@ class Connection {
         }
         case "page.manifest": {
           if (this.stage !== "bound" || this.deviceId === null) return reply({ refused: "unbound" })
-          return reply({ ok: true, manifest: await handlers.manifest(this.deviceId) })
+          // The manifest goes in the body, like a file: a real build's is far over the 64 KiB header.
+          const body = utf8(JSON.stringify(await handlers.manifest(this.deviceId)))
+          if (body.length > manifestMax) return reply({ refused: "error" })
+          return reply({ ok: true, size: body.length }, body)
         }
         case "page.file": {
           if (this.stage !== "bound" || this.deviceId === null) return reply({ refused: "unbound" })
