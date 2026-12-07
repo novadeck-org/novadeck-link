@@ -139,9 +139,14 @@ let failed = false;
 const open: Sock[] = [];
 try {
   await step("version", async () => {
-    const r = await get("/version");
-    const v = JSON.parse(r.body);
-    if (r.status !== 200 || v.relay !== "novadeck-link" || !v.configured || v.drained || v.layout !== "wildcard") throw new Error(`${r.status} ${r.body}`);
+    // A route that just went up can answer Cloudflare's 1104 for ~10 s (P5): retry for a minute.
+    let r = await get("/version").catch((e) => ({ status: 0, headers: {} as Record<string, unknown>, body: String(e) }));
+    for (let tries = 1; r.status !== 200 && tries < 12; tries++) {
+      await sleep(5000);
+      r = await get("/version").catch((e) => ({ status: 0, headers: {} as Record<string, unknown>, body: String(e) }));
+    }
+    const v = JSON.parse(r.status === 200 ? r.body : "{}");
+    if (r.status !== 200 || v.relay !== "novadeck-link" || !v.configured || v.drained || v.layout !== "wildcard") throw new Error(`${r.status} ${r.body.slice(0, 300)}`);
     return { commit: v.commit, loader: v.loader, mode: v.mode, rate: v.rate, cap: v.cap, skewMs: Number(r.headers["novadeck-tunnel-time"]) - Date.now() };
   });
   await step("state", async () => {

@@ -32,22 +32,35 @@ Found under `wrangler dev`:
 - `wrangler dev` restarts drop every socket, as deploys do on Cloudflare. So settings changed under
   live sockets can't be reached locally; the Node build tests that path.
 
-## The test deploy (not done: needs the owner's go)
+## The test deploy (only on the owner's go)
 
 Open mode, wildcard layout on `novadeck.link`: Worker `novadeck-link`, route `*.novadeck.link/*`,
-and DNS `* AAAA 100::` (proxied). Universal SSL already covers `*.novadeck.link` (P5).
+and DNS `*.novadeck.link AAAA 100::` (proxied). Universal SSL already covers `*.novadeck.link` (P5).
+The token and account come from an env file (mode 600) holding `CLOUDFLARE_API_TOKEN` and
+`CLOUDFLARE_ACCOUNT_ID`; the scripts read it themselves, run wrangler on a scratch HOME, and never
+print the token.
+
+From the repo root, on a committed tree (the deploy's `COMMIT` is the git sha):
 
 ```sh
-pnpm -r build
-cd cloudflare
-pnpm exec wrangler deploy --dry-run --env novadeck-link --outdir dist   # bundle check, no account
-CLOUDFLARE_ACCOUNT_ID=… CLOUDFLARE_API_TOKEN=… \
-  pnpm exec wrangler deploy --env novadeck-link --var COMMIT:$(git rev-parse --short HEAD)
+cloudflare/scripts/deploy.sh ~/.config/tunnel-test/cf.env
+pnpm --filter @novadeck-link/contract-tests exec node scripts/smoke.ts
 ```
 
-Then add the DNS record (dashboard, or the API with the DNS scope below), and check
-`https://<any 26-char slot>.novadeck.link/version`. The first request within ~10 s of a new route
-can get error 1104 (P5).
+`deploy.sh` runs `pnpm install --frozen-lockfile` and `pnpm -r build`, a bundle check
+(`wrangler deploy --dry-run`), creates the DNS record if it's missing, then
+`wrangler deploy --env novadeck-link --var COMMIT:<sha>`. Run it again to redeploy.
+
+`smoke.ts` takes a fresh throwaway slot on `https://{slot}.novadeck.link` and checks `/version`,
+`/r1/state` and the loader's `/`; a host's admission and `ping`; a guest's knock and a pair with
+`ready` on both; 1 MiB each way with receipts; and a close crossing, with how late the close frame
+and the connection's end came. It prints a JSON report and exits 1 on any failure. It retries
+`/version` for a minute, since a new route can answer error 1104 for ~10 s (P5).
+`--origin 'https://{slot}.example.net'` points it elsewhere.
+
+Removing it all: `cloudflare/scripts/teardown.sh ~/.config/tunnel-test/cf.env` deletes the Worker
+with its Durable Object namespace (every slot's state), the route if it outlived the Worker, and the
+DNS record, then lists the routes and records left on the zone.
 
 API token (custom, the account that holds `novadeck.link`):
 
@@ -59,7 +72,3 @@ API token (custom, the account that holds `novadeck.link`):
 | Zone `novadeck.link` · DNS | Edit | the `* AAAA 100::` record (skip it if the owner adds the record by hand) |
 | Account · Account Analytics | Read | optional: P4's billing reads (GraphQL) |
 | Account · Workers Tail | Read | optional: `wrangler tail` while probing (the relay logs nothing itself) |
-
-Removing it afterwards: `wrangler delete --env novadeck-link` removes the Worker and its Durable
-Object namespace, with every slot's state. Then delete the route if it's still listed on the zone,
-and the DNS record (P5 deleted all three and checked).
