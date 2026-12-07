@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// The relay on Cloudflare. Settings (PROTOCOL.md §1.12) are vars; ADMIT_SECRET is a secret.
+// The top level is for `wrangler dev` and the contract suite; `--env novadeck-link` is ours
+// (open mode on the tunnel domain). No routes or vars at the top level reach a real zone.
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "novadeck-link-dev",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "durable_objects": { "bindings": [{ "name": "SLOT", "class_name": "SlotObject" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SlotObject"] }],
+  "vars": { "MODE": "open", "DOMAIN": "localhost", "ORIGIN": "http://{slot}.localhost:8789", "COMMIT": "dev" },
+  "observability": { "enabled": false, "logs": { "enabled": false } },
+  "env": {
+    "novadeck-link": {
+      "name": "novadeck-link",
+      "workers_dev": false,
+      "routes": [{ "pattern": "*.novadeck.link/*", "zone_name": "novadeck.link" }],
+      "durable_objects": { "bindings": [{ "name": "SLOT", "class_name": "SlotObject" }] },
+      "vars": { "MODE": "open", "DOMAIN": "novadeck.link", "COMMIT": "dev" },
+      "observability": { "enabled": false, "logs": { "enabled": false } }
+    }
+  }
+}

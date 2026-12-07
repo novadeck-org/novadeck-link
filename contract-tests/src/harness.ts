@@ -119,7 +119,14 @@ export class Sock {
   readonly closed: Promise<{ code: number; reason: string }>;
   received = 0;
   constructor(relay: Relay, host: string, path: string, headers: Record<string, string> = {}) {
-    this.ws = new WebSocket(`ws://127.0.0.1:${relay.port}${path}`, { headers: { host, ...headers }, perMessageDeflate: false });
+    // closeTimeout: end the TCP connection 2 s after the closing handshake, as browsers do. A relay
+    // on Cloudflare can leave a closed hibernatable socket's connection open until the object next
+    // sleeps (~10 s, seen under wrangler dev); the close frame itself arrives at once.
+    this.ws = new WebSocket(`ws://127.0.0.1:${relay.port}${path}`, {
+      headers: { host, ...headers },
+      perMessageDeflate: false,
+      closeTimeout: 2000,
+    } as ConstructorParameters<typeof WebSocket>[2]);
     let refuse!: (r: { status: number; reason: string; time: number }) => void;
     this.refused = new Promise((r) => (refuse = r));
     this.opened = new Promise((resolve, reject) => {

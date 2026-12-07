@@ -223,13 +223,18 @@ describe("pairing", () => {
 
 describe("seats", () => {
   let relay: Relay;
-  before(async () => (relay = await startRelay(OPEN_WILDCARD)));
+  // Unscaled: the strangers must hold their seats past the 5 s knock deadline's scaled 0.5 s.
+  before(async () => (relay = await startRelay({ ...OPEN_WILDCARD, TEST_TIMESCALE: "1" })));
   after(() => relay.stop());
 
   it("strangers filling the guest pool and sending bad upgrades don't stop a real pair", async () => {
     const c = computer();
-    const strangers = Array.from({ length: 24 }, () => new Guest(relay, hostName(c), null));
-    await Promise.all(strangers.map((s) => s.opened));
+    // One at a time, so strangers[0] is the oldest wherever the relay runs.
+    const strangers: Guest[] = [];
+    for (let i = 0; i < 24; i++) {
+      strangers.push(new Guest(relay, hostName(c), null));
+      await strangers[i]!.opened;
+    }
     for (let i = 0; i < 5; i++) {
       assert.equal((await new Sock(relay, hostName(c), "/r1/host", { "novadeck-tunnel-admit": "AAAA" }).refused).status, 400);
       assert.equal((await dial(relay, hostName(c), null).refused).status, 404);

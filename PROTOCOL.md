@@ -289,7 +289,7 @@ claims the token's live reservation in one step, before the socket is accepted:
   and starts forwarding. Nothing forwarded reaches either socket before its `ready`. Parameters are
   `key=value`, decimal, space-separated; endpoints ignore keys they don't know. If `/version`
   differs, `ready` wins. **The host refuses a `ready` whose `cap` is missing or under 2.5 MiB, or
-  whose `rate` or `burst` is missing,** by closing its data socket `4005 update` (the guest sees
+  whose `rate` or `burst` is missing,** by closing its data socket `4005 relay-limits` (the guest sees
   4005 cross; "this relay's limits are too tight").
 
 **After `ready`:**
@@ -362,7 +362,7 @@ Each waits a random 0.5–3 s first. A socket that never opened follows normal b
 | 4002 | `unknown-phone` | `unknown-phone` | the knock doesn't match this computer; scan again |
 | 4003 | `not-this-relay` | `not-this-relay`, `secret`, `unconfigured`, `rebound` | the slot isn't admitted or bound here; `secret`: the owner's secret changed; `unconfigured`: the relay isn't set up; `rebound`: the binding moved to another slot |
 | 4004 | `replaced` | `replaced` | another instance took the slot (control socket only) |
-| 4005 | `update` | (endpoints only) | versions don't overlap |
+| 4005 | `update` | (endpoints only: `update`, `relay-limits`) | `update`: versions don't overlap; `relay-limits`: the relay's `ready` limits are too tight |
 | 4006 | `limit` | `rate`, `backlog`, `ack`, `text`, `size`, `binary`, `knock`, `early`; the relay's always end with `retry=<s>` | a capacity or traffic limit was hit; an endpoint's 4006 without `retry` means 5 s |
 | 4007 | `drained` | `drained` | the operator is shedding traffic |
 | 4008 | `lost` | `lost`, `heartbeat` | the other side dropped without a close, or a socket missed its heartbeat; retry |
@@ -378,7 +378,8 @@ codes (the host's `4006 … retry=…`, the channel's `4008 heartbeat`).
 
 The relay stores **one bound slot** (or none).
 
-The relay stores the binding with the admission minute that last moved it.
+The relay stores the binding with the admission minute that last moved it, and the nonces of the
+admissions that moved it in that minute (at most 32; a new minute starts the list again).
 
 - **Admission without a rebind:** no binding → this slot becomes bound; bound to this slot → pass;
   bound to another → `403 not-this-relay`.
@@ -388,10 +389,11 @@ The relay stores the binding with the admission minute that last moved it.
   | Current binding | Result |
   | --- | --- |
   | already this slot | pass (an idempotent retry) |
-  | equals `expected` (`n = 0`: no binding) | moves to this slot, in one step, then pass; **unless** the admission's minute is at or before the minute that last moved it: `409 replay`, nothing changed (a replayed rebind can't undo a later one) |
+  | equals `expected` (`n = 0`: no binding) | moves to this slot, in one step, then pass; **unless** the admission's minute is before the minute that last moved it, or is that minute and its nonce is on the list (or the list is full): `409 replay`, nothing changed (a replayed rebind can't undo a later one) |
   | anything else | `409 conflict`, nothing changed |
 
-  A host whose rebind gets `409 replay` retries in the next minute.
+  A fresh rebind in the same minute as the last move passes. A host whose rebind gets `409 replay`
+  anyway retries in the next minute, with a fresh nonce.
 
 - **When the binding moves,** every socket of the old slot is closed **`4003 rebound`** (control,
   guests, pairs: both sides).
@@ -494,8 +496,14 @@ access logs: the first carries the owner secret.
      it replaced itself: ignore it.
    - **`4004 replaced`:** another instance holds the slot; back off an hour and say so.
    - Any other close: readmit with backoff (0.5–3 s random first, after a 1006).
+   - **Act on the close frame, not the connection's end.** On Cloudflare, when the relay closes a
+     socket, the close frame arrives at once, but the TCP connection can stay open until the slot's
+     object next sleeps (~10 s, seen under `wrangler dev`). A client that waits for the connection
+     to end hears of the close late: ws for Node waits up to its `closeTimeout` (30 s default; use
+     about 2 s, as browsers do). Guests (a phone's browser) see the same on any WebSocket stack that
+     waits for TCP.
 4. On `open <token>`: dial `/r1/data` with `Novadeck-Tunnel-Pair: <token>`, or send `busy <token>`.
-5. On the data socket: wait for `ready …` (refuse a missing or low `cap` with `4005`), then run
+5. On the data socket: wait for `ready …` (refuse a missing or low `cap` with `4005 relay-limits`), then run
    contract 2; send `ack <n>` per 256 KiB boundary crossed, before anything else on that socket.
 6. Check `GET /r1/state` on the design's schedule.
 
@@ -525,6 +533,14 @@ checked against them.
   platform check runs before open mode.
 
 ## 1.16 Changes
+
+**Draft 3:**
+- A rebind in the same minute as the binding's last move passes with a fresh nonce; `409 replay`
+  only for an earlier minute or a nonce already used to move it (§1.9). Hosts need no change.
+- ⚑ Host: a bad `ready` is closed `4005 relay-limits`, not `4005 update`, as contract 2 has it
+  (§1.7, §1.8).
+- Endpoints: act on a close frame without waiting for the TCP end; on Cloudflare it can come ~10 s
+  later (§1.13).
 
 **Draft 2** (from review; ⚑ = endpoints must change):
 - ⚑ Host: on `1000 superseded` of its newest control socket, readmit at once (§1.13).
