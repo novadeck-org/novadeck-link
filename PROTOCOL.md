@@ -63,11 +63,13 @@ compares the two, as bytes, in constant time.
 
 | Layout | When | A slot's origin | The relay answers on |
 | --- | --- | --- | --- |
-| **wildcard** | `DOMAIN` set, e.g. `novadeck.link` | `https://<slot>.<DOMAIN>` | hostnames `<slot>.<DOMAIN>` whose first label is slot-shaped (exactly 26 of `[a-z2-7]`); every other hostname gets `404 not-a-slot` |
+| **wildcard** | `DOMAIN` set, e.g. `novadeck.link` | `https://<slot>.<DOMAIN>`, or the `ORIGIN` template with `{slot}` filled in | hostnames `<slot>.<DOMAIN>` whose first label is slot-shaped (exactly 26 of `[a-z2-7]`); every other hostname gets `404 not-a-slot` |
 | **single** | `DOMAIN` unset (owner mode only) | the relay's own origin (`ORIGIN` setting, else `https://` + the request's host) | its one hostname; it serves the one slot it's **bound** to (§1.9) |
 
-An origin is written as `https://` + lowercase host, with no port when it's 443 and no trailing
-slash. It's the exact string the admission signature binds (§1.4) and the channel's prologue uses.
+An origin is written as scheme + `://` + lowercase host, with the port only when it isn't the
+scheme's default, and no trailing slash. Deployments use `https`. **For local runs** a relay may set
+`ORIGIN=http://{slot}.localhost:8787` with `DOMAIN=localhost` (browsers treat `*.localhost` as a
+secure context, so the loader's service worker works), and the host signs that origin. It's the exact string the admission signature binds (§1.4) and the channel's prologue uses.
 
 ## 1.3 Paths
 
@@ -467,13 +469,14 @@ The same names in both builds (Worker vars and secrets; environment variables fo
 | `MODE` | `open`, `owner` | `owner` | anything else: unconfigured |
 | `ADMIT_SECRET` | 32–256 bytes | none | the UTF-8 bytes of the value, exactly as set: never trimmed (mind a trailing newline from a file or `wrangler secret put`). Owner mode needs it; shorter, longer or missing: unconfigured. Ignored in open mode |
 | `DOMAIN` | e.g. `novadeck.link` | none | set: wildcard layout. Unset: single layout, which needs owner mode (open + single: unconfigured) |
-| `ORIGIN` | `https://host` | `https://` + request host | single layout's origin; set it behind a proxy |
+| `ORIGIN` | an origin | wildcard: `https://<slot>.<DOMAIN>`; single: `https://` + request host | single layout: the one origin (set it behind a proxy). Wildcard: a template with exactly one `{slot}`, for local runs (`http://{slot}.localhost:8787`). Not `http(s)://host[:port]`: unconfigured |
 | `DRAIN` | `1` or not | not | |
 | `RATE`, `BURST`, `CAP` | bytes | 8 MiB/s, 4 MiB, 4 MiB | `CAP` under 2.5 MiB, `RATE` or `BURST` under 64 KiB: unconfigured |
 | `COMMIT` | text | `dev` | set by CI |
 | `PORT`, `HOST`, `STATE_DIR` | Node only | 8787, 127.0.0.1, none | `STATE_DIR` keeps the single layout's binding across restarts |
 | `TRUST_PROXY` | Node only | off | `1`: the client IP from `X-Forwarded-For`'s last hop, the host from `X-Forwarded-Host` |
 | `IP_RATE` | Node only | 50 | requests under `/r1/` per IP per 10 s |
+| `LOADER_MODULE` | Node only | none | a path to a built `serve.js` to serve instead of the workspace's `@novadeck-link/loader/serve` |
 | `TEST_TIMESCALE` | tests only | 1 | divides every relay deadline; never set in a deployment |
 
 Self-hosters behind a proxy keep `Novadeck-Tunnel-Admit` and `Novadeck-Tunnel-Pair` out of their
@@ -539,6 +542,7 @@ checked against them.
 - Expected slot not slot-shaped: `malformed`. Knock compared in constant time. `busy` with an
   unknown token is ignored. `/version` gains `loader`. Floors for `RATE`/`BURST`.
 - Known gaps listed (§1.15).
+- `ORIGIN` as a wildcard template for local runs over `http://<slot>.localhost:<port>` (§1.2).
 
 ---
 
