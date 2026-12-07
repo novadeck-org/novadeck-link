@@ -496,12 +496,12 @@ access logs: the first carries the owner secret.
      it replaced itself: ignore it.
    - **`4004 replaced`:** another instance holds the slot; back off an hour and say so.
    - Any other close: readmit with backoff (0.5–3 s random first, after a 1006).
-   - **Act on the close frame, not the connection's end.** On Cloudflare, when the relay closes a
-     socket, the close frame arrives at once, but the TCP connection can stay open until the slot's
-     object next sleeps (~10 s, seen under `wrangler dev`). A client that waits for the connection
-     to end hears of the close late: ws for Node waits up to its `closeTimeout` (30 s default; use
-     about 2 s, as browsers do). Guests (a phone's browser) see the same on any WebSocket stack that
-     waits for TCP.
+   - **Act on the close frame, not the connection's end.** Under `wrangler dev`, when the relay
+     closes a socket, the close frame arrives at once but the TCP connection stays open until the
+     slot's object next sleeps (~10 s). Production Workers end it promptly (tens of ms after the
+     frame, measured on novadeck.link). A client that waits for the connection to end would hear of
+     a close late wherever this happens: give ws for Node a `closeTimeout` of about 2 s (30 s by
+     default), as browsers do.
 4. On `open <token>`: dial `/r1/data` with `Novadeck-Tunnel-Pair: <token>`, or send `busy <token>`.
 5. On the data socket: wait for `ready …` (refuse a missing or low `cap` with `4005 relay-limits`), then run
    contract 2; send `ack <n>` per 256 KiB boundary crossed, before anything else on that socket.
@@ -539,8 +539,8 @@ checked against them.
   only for an earlier minute or a nonce already used to move it (§1.9). Hosts need no change.
 - ⚑ Host: a bad `ready` is closed `4005 relay-limits`, not `4005 update`, as contract 2 has it
   (§1.7, §1.8).
-- Endpoints: act on a close frame without waiting for the TCP end; on Cloudflare it can come ~10 s
-  later (§1.13).
+- Endpoints: act on a close frame without waiting for the TCP end; under `wrangler dev` it comes
+  ~10 s later, in production within tens of ms (§1.13).
 
 **Draft 2** (from review; ⚑ = endpoints must change):
 - ⚑ Host: on `1000 superseded` of its newest control socket, readmit at once (§1.13).
