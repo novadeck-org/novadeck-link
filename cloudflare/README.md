@@ -26,9 +26,9 @@ Each describe starts its own `wrangler dev` on a free port and a scratch HOME, a
 process group.
 
 Found under `wrangler dev`:
-- A closed hibernatable socket's TCP connection can stay open until the object sleeps (~10 s).
-  Clients should act on the close frame (PROTOCOL §1.13); the suite's ws clients use a 2 s
-  `closeTimeout`.
+- A closed hibernatable socket's TCP connection stays open until the object sleeps (~10 s). That's
+  `wrangler dev` only: production ends it within tens of ms (the smoke check's close-lag steps).
+  The suite's ws clients use a 2 s `closeTimeout` so local runs stay fast (PROTOCOL §1.13).
 - `wrangler dev` restarts drop every socket, as deploys do on Cloudflare. So settings changed under
   live sockets can't be reached locally; the Node build tests that path.
 
