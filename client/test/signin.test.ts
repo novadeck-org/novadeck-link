@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Sign-in (design §2): the order of checks, the lost answer, replaces, and the pin rules.
+import assert from "node:assert/strict"
+import { test } from "node:test"
+
+import { b64u } from "../src/bytes.ts"
+import { LinkError, memoryStorage, openGuest } from "../src/guest/index.ts"
+import { generateHostKey, knockOf } from "../src/host/index.ts"
+import { drive, origin, pair, slot, wire, world } from "./fixture.ts"
+
+test("two redemptions of one code at once: one signs in, the other is told `code`", async () => {
+  const w = world()
+  const a = await w.guest()
+  const b = await w.guest()
+  w.runner.codes.add("one")
+  const [ra, rb] = await drive(w.clock, Promise.all([a.guest.signIn({ code: "one", name: "a" }), b.guest.signIn({ code: "one", name: "b" })]))
+  const oks = [ra, rb].filter((r) => r.ok)
+  assert.equal(oks.length, 1)
+  assert.deepEqual([ra, rb].find((r) => !r.ok), { ok: false, reason: "code" })
+  assert.equal(w.runner.devices.size, 1)
+})
+
+test("a lost answer: the same code again settles the pending key with hello, no new code needed", async () => {
+  const w = world()
+  const { guest, storage } = await w.guest()
+  w.runner.codes.add("c1")
+  w.runner.loseNextAnswer = true
+  const lost = await drive(w.clock, guest.signIn({ code: "c1", name: "phone" }).catch((e: unknown) => e))
+  assert.ok(lost instanceof LinkError && lost.kind === "ended", String(lost))
+  const pendingDevice = await guest.device()
+  assert.equal(pendingDevice?.state, "pending")
+  assert.equal(w.runner.codes.has("c1"), false, "the code was spent on the computer")
+  const again = await drive(w.clock, guest.signIn({ code: "c1", name: "phone" }))
+  assert.ok(again.ok)
+  assert.equal(again.device.id, pendingDevice?.id, "the same key, not a fresh one")
+  assert.equal((await storage.devices(origin)).length, 1)
+})
+
+test("a lost answer, then a reload with no code: settle() finishes the sign-in", async () => {
+  const w = world()
+  const storage = memoryStorage()
+  const first = await w.guest({ storage })
+  w.runner.codes.add("c1")
+  w.runner.loseNextAnswer = true
+  await drive(w.clock, first.guest.signIn({ code: "c1", name: "phone" }).catch(() => null))
+  const reloaded = await w.guest({ storage })
+  const settled = await drive(w.clock, reloaded.guest.settle())
+  assert.equal(settled?.state, "active")
+  const { received } = await wire(w, reloaded.guest)
+  assert.deepEqual(JSON.parse(received[0] as string), { ok: true })
+})
+
+test("revoked during a sign-in whose answer was lost: the key is dropped, a fresh code is needed", async () => {
+  const w = world()
+  const { guest, storage } = await w.guest()
+  w.runner.codes.add("c1")
+  w.runner.loseNextAnswer = true
+  await drive(w.clock, guest.signIn({ code: "c1", name: "phone" }).catch(() => null))
+  const pending = await guest.device()
+  w.runner.revoked.add(pending!.id)
+  const again = await drive(w.clock, guest.signIn({ code: "c1", name: "phone" }))
+  assert.deepEqual(again, { ok: false, reason: "refused", words: "this phone was signed out" })
+  assert.equal((await storage.devices(origin)).length, 0)
+})
+
+test("`known-key`: the first sign-in finished meanwhile, so hello signs it in", async () => {
+  const w = world()
+  const { guest } = await w.guest()
+  w.runner.codes.add("c1")
+  w.runner.loseNextAnswer = true
+  await drive(w.clock, guest.signIn({ code: "c1", name: "phone" }).catch(() => null))
+  // The runner answers hello `unknown` once (the sign-in hadn't landed when it looked), then the
+  // redeem with the same key meets `known-key`.
+  const device = w.runner.bootstrap.device
+  let first = true
+  w.runner.bootstrap.device = (id) => {
+    if (first) {
+      first = false
+      return { refused: "unknown" }
+    }
+    return device(id)
+  }
+  const result = await drive(w.clock, guest.signIn({ code: "c1", name: "phone" }))
+  assert.ok(result.ok)
+})
+
+test("a refused code drops the pending key; the next code gets a fresh key", async () => {
+  const w = world()
+  const { guest, storage } = await w.guest()
+  const r = await drive(w.clock, guest.signIn({ code: "nope", name: "phone" }))
+  assert.deepEqual(r, { ok: false, reason: "code" })
+  assert.equal((await storage.devices(origin)).length, 0)
+  const d = await pair(w, guest)
+  assert.equal(d.state, "active")
+})
+
+test("rotation: a fresh code while a pending key for an unspent code exists makes a fresh key", async () => {
+  const w = world()
+  const { guest, storage } = await w.guest()
+  w.runner.codes.add("old")
+  w.runner.loseNextAnswer = true
+  await drive(w.clock, guest.signIn({ code: "old", name: "phone" }).catch(() => null))
+  const stale = await guest.device()
+  w.runner.codes.add("new")
+  const r = await drive(w.clock, guest.signIn({ code: "new", name: "phone" }))
+  // The stale key's row exists on the runner (its sign-in finished), so the fresh one is new.
+  assert.ok(r.ok)
+  assert.notEqual(r.device.id, stale?.id)
+  assert.deepEqual((await storage.devices(origin)).map((d) => d.id), [r.device.id])
+})
+
+test("replaces: signing in again retires the device this browser held, on both ends", async () => {
+  const w = world()
+  const { guest, storage } = await w.guest()
+  const first = await pair(w, guest)
+  const old = await wire(w, guest)
+  const second = await pair(w, guest)
+  assert.notEqual(first.id, second.id)
+  assert.equal(w.runner.devices.has(first.id), false, "the runner retired the old row")
+  assert.equal((await drive(w.clock, old.c.ended)).code, 4002, "and closed its connections")
+  assert.deepEqual((await storage.devices(origin)).map((d) => d.id), [second.id])
+})
+
+test("pins: a pinned slot refuses a different host key; a new slot's candidate pins only after a handshake", async () => {
+  const w = world()
+  const storage = memoryStorage()
+  const { guest } = await w.guest({ storage })
+  await pair(w, guest)
+  const other = generateHostKey()
+  await assert.rejects(
+    openGuest({ slot, origin, hostKey: other.publicKey, storage, clock: w.clock, webSocket: w.relay.guestSocket }),
+    (e: unknown) => e instanceof LinkError && e.kind === "pin-mismatch",
+  )
+  const fromPin = await openGuest({ slot, origin, storage, clock: w.clock, webSocket: w.relay.guestSocket })
+  assert.equal(fromPin.pinned, true)
+  await assert.rejects(openGuest({ slot: "aaaaaaaaaaaaaaaaaaaaaaaaaa", origin, storage }), (e: unknown) => e instanceof LinkError && e.kind === "unpaired")
+  await assert.rejects(openGuest({ slot, origin, hostKey: "not base64url!", storage: memoryStorage() }), (e: unknown) => e instanceof LinkError && e.kind === "bad-link")
+})
+
+test("an old QR code with the wrong key: the knock fails (4002) and no pin is written", async () => {
+  const w = world()
+  const wrong = generateHostKey()
+  const { guest } = await w.guest({ hostKey: wrong.publicKey })
+  w.runner.codes.add("c")
+  const r = await drive(w.clock, guest.signIn({ code: "c", name: "n" }).catch((e: unknown) => e))
+  assert.equal((r as LinkError).ending?.advice, "unpaired")
+  assert.equal(guest.pinned, false)
+})
+
+test("a relay that lets a wrong key through: the Noise handshake fails and no pin is written", async () => {
+  const w = world()
+  const wrong = generateHostKey()
+  w.relay.knock = b64u(knockOf(wrong.publicKey)) // a relay pairing on the wrong knock
+  const { guest } = await w.guest({ hostKey: wrong.publicKey })
+  w.runner.codes.add("c")
+  const r = await drive(w.clock, guest.signIn({ code: "c", name: "n" }).catch((e: unknown) => e))
+  assert.ok(r instanceof LinkError && r.kind === "handshake", String(r))
+  assert.equal(guest.pinned, false)
+  assert.equal(w.runner.devices.size, 0, "no code was spent")
+})

@@ -301,6 +301,8 @@ class GuestImpl implements Guest {
           throw new LinkError("ended", { code: Close.update, reason: error.kind, advice: error.kind })
         }
         const closed = error.closed
+        // The host couldn't read our first message: the link's key isn't this computer's.
+        if (closed?.code === Close.limit && closed.reason.startsWith("handshake")) throw new LinkError("handshake")
         throw new LinkError("ended", closed ? adviseClose(closed.code, closed.reason, true) : adviseClose(Close.lost, "timeout", true))
       }
       throw error
