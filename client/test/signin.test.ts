@@ -203,3 +203,27 @@ test("M4: bootstrap connections close when their call finishes", async () => {
   await w.clock.advance(200)
   assert.equal(w.host.count.bootstrap, 0)
 })
+
+test("M3: a replaces naming a revoked device spends nothing; the guest signs in without it", async () => {
+  const w = world()
+  const { guest, storage } = await w.guest()
+  const first = await pair(w, guest)
+  w.runner.revoked.add(first.id)
+  w.runner.codes.add("again")
+  const r = await drive(w.clock, guest.signIn({ code: "again", name: "phone" }))
+  assert.ok(r.ok, JSON.stringify(r))
+  assert.deepEqual(w.runner.spent.filter((c) => c === "again"), ["again"], "the code was spent once")
+  assert.deepEqual((await storage.devices(origin)).map((d) => d.id), [r.device.id], "the stale key is gone")
+})
+
+test("M3: the runner's own replaces refusal comes before the code: bad-proof, nothing spent, then a clean sign-in", async () => {
+  const w = world()
+  const { guest } = await w.guest()
+  const first = await pair(w, guest)
+  w.runner.unreplaceable.add(first.id)
+  w.runner.codes.add("again")
+  const r = await drive(w.clock, guest.signIn({ code: "again", name: "phone" }))
+  assert.ok(r.ok, JSON.stringify(r))
+  assert.deepEqual(w.runner.spent.filter((c) => c === "again"), ["again"])
+  assert.ok(w.runner.devices.has(first.id), "the unreplaceable row stays on the computer")
+})

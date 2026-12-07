@@ -315,6 +315,8 @@ class GuestImpl implements Guest {
     if (!socket.ready || socket.closed) throw new LinkError("ended", adviseClose(socket.closed?.code ?? 1006, socket.closed?.reason ?? "", true))
     const onAbort = () => socket.close(Close.normal, "aborted")
     signal?.addEventListener("abort", onAbort, { once: true })
+    // Started by prepare(), alongside the knock: normally in hand long before `ready`.
+    const rate = await relayRate
     let established
     try {
       established = await initiate(socket, {
@@ -341,15 +343,6 @@ class GuestImpl implements Guest {
       throw error
     } finally {
       signal?.removeEventListener("abort", onAbort)
-    }
-    // The pin is written only once a handshake with the candidate key has succeeded here.
-    if (!this.#pinned) {
-      try {
-        await this.#storage.setPin({ slot: this.slot, hostKey: this.hostKey, pinnedAt: Date.now() })
-        this.#pinned = true
-      } catch {
-        // Unpinned stays unpinned; the next handshake tries again.
-      }
     }
     let settleEnded: (ending: Ending) => void = () => {}
     const ended = new Promise<Ending>((resolve) => {
@@ -388,7 +381,8 @@ class GuestImpl implements Guest {
       transport: established.transport,
       clock,
       maxReceive,
-      pacer: new Pacer(await relayRate, clock),
+      pacer: new Pacer(rate, clock),
+      controls: ["keepalive"],
       onMessage: (data) => connection.onMessage(data),
       onHeard: () => {
         lastHeard = clock.now()
@@ -416,6 +410,16 @@ class GuestImpl implements Guest {
     ;(connection as { secure: SecureChannel }).secure = secure
     watch(policy.silenceMs)
     secure.sendControl(encodeMode(mode))
+    // The pin is written only once a handshake with the candidate key has succeeded here, and only
+    // after the channel owns the socket, so no frame can arrive while nothing reads it.
+    if (!this.#pinned) {
+      try {
+        await this.#storage.setPin({ slot: this.slot, hostKey: this.hostKey, pinnedAt: Date.now() })
+        this.#pinned = true
+      } catch {
+        // Unpinned stays unpinned; the next handshake tries again.
+      }
+    }
     return connection
   }
 
@@ -557,7 +561,13 @@ class GuestImpl implements Guest {
       }
       await this.#storage.putDevice(pending)
     }
-    const redeemed = await this.#redeem(pending, active, code, name, signal, options.onState)
+    let redeemed = await this.#redeem(pending, active, code, name, signal, options.onState)
+    if (!redeemed.ok && redeemed.reason === "bad-proof" && active) {
+      // The computer wouldn't let our old device be replaced (revoked, or not this origin's): the
+      // code wasn't spent. That key is no good here any more; sign in without it.
+      await this.#storage.deleteDevice(active.id)
+      redeemed = await this.#redeem(pending, undefined, code, name, signal, options.onState)
+    }
     if (redeemed.ok) return { ok: true, device: publicDevice(await this.#promote(pending)) }
     if (redeemed.reason === "known-key") {
       // 3. The first sign-in finished meanwhile: back to step 1, once.

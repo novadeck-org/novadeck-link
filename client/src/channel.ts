@@ -33,6 +33,11 @@ export type SecureChannelOptions = {
   readonly pacer?: Pacer | undefined
   readonly onMessage: (data: string | ArrayBuffer) => void
   readonly onControl: (frame: ControlFrame) => void
+  /** The control frames the other end may send this one (contract 2 §2.3): the host gets `mode`
+   *  and `answer`, the guest `keepalive`. Any other closes `4006 protocol`. Default: all. */
+  readonly controls?: readonly ControlFrame["type"][]
+  /** The host's: the first frame must be the mode (§2.4). */
+  readonly modeFirst?: boolean
   /** Any authenticated frame from the other end. */
   readonly onHeard: () => void
   readonly onEnd: (end: ChannelEnd) => void
@@ -65,8 +70,11 @@ export class SecureChannel {
   #remoteClose: { code: number; reason: string } | null = null
   #localClose: { code: number; reason: string } | null = null
 
+  #modeFirst: boolean
+
   constructor(options: SecureChannelOptions) {
     this.#o = options
+    this.#modeFirst = options.modeFirst === true
     options.socket.onBinary((bytes) => this.#receive(bytes))
     options.socket.onClose((closed) => {
       const local = this.#localClose
@@ -200,6 +208,10 @@ export class SecureChannel {
     }
     const frame = decodeFrame(plain)
     if (frame === null) return this.#fail(Close.limit, "protocol")
+    if (this.#modeFirst) {
+      if (frame.type !== "mode") return this.#fail(Close.limit, "protocol")
+      this.#modeFirst = false
+    }
     this.#o.onHeard()
     switch (frame.type) {
       case "data":
@@ -222,6 +234,7 @@ export class SecureChannel {
         this.#o.socket.close(frame.code, frame.reason)
         return
       default:
+        if (this.#o.controls && !this.#o.controls.includes(frame.type)) return this.#fail(Close.limit, "protocol")
         this.#o.onControl(frame)
     }
     if (!this.#ended) this.pump()
@@ -232,7 +245,8 @@ export class SecureChannel {
       if (this.#assembly !== null) return this.#fail(Close.limit, "protocol")
       if (frame.total > this.#o.maxReceive) return this.#fail(Close.limit, "size")
       this.#assembly = { binary: frame.binary, total: frame.total, parts: [], length: 0 }
-    } else if (this.#assembly === null || this.#assembly.binary !== frame.binary) {
+    } else if (this.#assembly === null || this.#assembly.binary !== frame.binary || frame.chunk.length === 0) {
+      // An empty later fragment carries nothing and would hold a reassembly open forever.
       return this.#fail(Close.limit, "protocol")
     }
     const a = this.#assembly
