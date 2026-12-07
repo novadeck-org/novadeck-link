@@ -156,18 +156,30 @@ const isNonce = (f: Frame): f is Extract<Frame, { type: "keepalive" }> & { nonce
 const isPlain = (f: Frame) => f.type === "keepalive" && f.nonce === null
 /** When each frame matching `test` reached the guest. */
 const timesOf = (g: RawGuest, test: (f: Frame) => boolean, after = 0) => g.frames.flatMap((f, i) => (test(f) && g.times[i]! > after ? [g.times[i]!] : []))
+/** Waits for the next keepalive to reach `g` (a tick of the slot's beat), and returns its time. */
+const nextTick = async (w: ReturnType<typeof world>, g: RawGuest) => {
+  const seen = g.frames.length
+  for (let i = 0; i < 300; i++) {
+    const at = g.frames.findIndex((f, j) => j >= seen && f.type === "keepalive")
+    if (at >= 0) return g.times[at]!
+    await w.clock.advance(100)
+  }
+  throw new Error("no tick in 30 s")
+}
 const random = (n: number) => crypto.getRandomValues(new Uint8Array(n)) as Bytes
 
 test("the first nonce is on the fifth tick after the wire proof, then one every fifth tick while answered", async () => {
   const w = world()
   const a = await provenRawGuest(w)
   a.onFrame((f) => isNonce(f) && void a.answerNonce(f.nonce))
-  // A second connection that negotiates just before a tick of the slot's beat and proves 18 s
-  // later: the tick it waited through doesn't count toward its first nonce.
-  const seen = timesOf(a, isPlain).length
-  for (let i = 0; i < 300 && timesOf(a, isPlain).length === seen; i++) await w.clock.advance(100)
-  await w.clock.advance(19_500)
+  // A second connection that negotiates 5 s after a tick of the slot's beat, sends its mode 9 s
+  // later and its proof 9 s after that: the next tick falls between the mode and the proof, and
+  // doesn't count toward its first nonce (the count starts at authentication, not Noise or mode).
+  const tick = await nextTick(w, a)
+  await w.clock.advance(tick + 5_000 - w.clock.now())
   const g = await provenRawGuest(w, { holdMs: 9_000 })
+  const ticks = timesOf(a, (f) => f.type === "keepalive", tick)
+  assert.ok(ticks.some((t) => t < g.provenAt && t > g.provenAt - 9_000), `a tick between mode and proof: ${ticks}`)
   g.onFrame((f) => isNonce(f) && void g.answerNonce(f.nonce))
   await w.clock.advance(620_000)
   assert.equal(g.ended, null)
@@ -210,18 +222,22 @@ test("one nonce at a time: a fifth tick sends a plain keepalive, a stale answer 
 test("the heartbeat starts only at authentication: nothing during negotiation or before the proof, while the slot beats for others", async () => {
   const w = world()
   const a = await provenRawGuest(w)
-  // Start the second connection just before a tick of the slot's beat.
-  const ticks = () => timesOf(a, (f) => f.type === "keepalive").length
-  const seen = ticks()
-  for (let i = 0; i < 300 && ticks() === seen; i++) await w.clock.advance(100)
-  await w.clock.advance(19_500)
-  const b = await rawGuest(w)
-  const start = w.clock.now()
-  await w.clock.advance(9_000) // negotiated, no mode yet
-  b.write(encodeMode("wire"))
-  await w.clock.advance(9_000) // a mode, no proof yet
-  assert.ok(timesOf(a, (f) => f.type === "keepalive", start).length >= 1, "the slot beat meanwhile")
-  assert.equal(b.frames.length, 0, "nothing reached the unauthenticated connection")
+  // Around one tick of the slot's beat: one connection with its mode sent and no proof yet,
+  // another negotiated with no mode yet. Each stays within its 10 s deadline.
+  const tick = await nextTick(w, a)
+  await w.clock.advance(tick + 12_000 - w.clock.now())
+  const withMode = await rawGuest(w)
+  withMode.write(encodeMode("wire"))
+  const modeAt = w.clock.now()
+  await w.clock.advance(tick + 17_000 - w.clock.now())
+  const negotiated = await rawGuest(w)
+  const negotiatedAt = w.clock.now()
+  await w.clock.advance(tick + 21_500 - w.clock.now())
+  const beats = timesOf(a, (f) => f.type === "keepalive", tick)
+  assert.ok(beats.some((t) => t > modeAt + 1_000 && t > negotiatedAt + 1_000), `the slot beat meanwhile: ${beats}, mode ${modeAt}, negotiated ${negotiatedAt}`)
+  assert.equal(withMode.frames.length, 0, "nothing reached the connection with a mode and no proof")
+  assert.equal(negotiated.frames.length, 0, "nothing reached the connection with no mode")
+  assert.equal(withMode.ended ?? negotiated.ended, null, "both still within their deadlines")
 })
 
 test("a bootstrap session held open beats like a wire connection: nonces answered, it stays up", async () => {

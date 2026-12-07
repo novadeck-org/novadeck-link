@@ -121,14 +121,20 @@ test("a full window in flight with nothing queued is no stall: no-progress arms 
   const g = await provenRawGuest(w)
   g.write(encodeCredit(g.counted.data))
   await w.clock.advance(100)
-  // ~900 KB fits the 1 MiB window whole: all of it in flight, none queued, never credited.
-  g.text("one 900000")
+  // A message that fills the 1 MiB window to 16 bytes short (contract 2 §2.6: 16 full 65,535-byte
+  // fragments, headers 6 then 2, tags 16), too few for another fragment: all in flight, none
+  // queued, never credited.
+  const p = w.relay.pairs.at(-1)!
+  const before = p.stats.hostWrites.length
+  g.text(`one ${65535 - 16 - 6 + 15 * (65535 - 16 - 2)}`)
   let closed: { code: number; reason: string } | null = null
   void g.closed.then((c) => (closed = c))
   for (let t = 0; t < 90; t++) {
     if (t % 10 === 0) g.text("quiet")
     await w.clock.advance(1000)
   }
+  const data = p.stats.hostWrites.slice(before).filter((x) => typeof x === "number" && x !== 17 && x !== 49)
+  assert.deepEqual(data, new Array(16).fill(65535), "the window is full to 16 bytes")
   assert.equal(closed, null, "90 s with a full window and an empty queue")
   // Now data that can't advance: the deadline arms, and fires 60 s later.
   g.text("one 300000")
