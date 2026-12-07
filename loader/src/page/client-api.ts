@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// What the loader uses of `/client.js`, the channel library's guest role
+// (`client/API.md`, version 1). This is the one file that knows its shape.
+
+export type Advice =
+  | "reconnect"
+  | "backoff"
+  | "retry-after"
+  | "too-many-tabs"
+  | "update-page"
+  | "update-host"
+  | "unpaired"
+  | "offline"
+  | "paused"
+  | "not-this-relay"
+  | "closed"
+
+export type Ending = {
+  readonly code: number
+  readonly reason: string
+  readonly advice: Advice
+  readonly retryAfterMs?: number
+}
+
+/** A `LinkError`'s kinds the loader meets. */
+export type LinkErrorKind = "aborted" | "ended" | "pin-mismatch" | "unpaired" | "storage" | "network" | (string & {})
+
+export type Device = {
+  readonly id: string
+  readonly state: "active" | "pending"
+  readonly name: string
+  readonly createdAt: number
+}
+
+export type PrepareState = "connecting" | "waiting" | "ready"
+
+export type SignInResult =
+  | { readonly ok: true; readonly device: Device }
+  | { readonly ok: false; readonly reason: "code" }
+  | { readonly ok: false; readonly reason: "known-key" }
+  | { readonly ok: false; readonly reason: "bad-proof" }
+  | { readonly ok: false; readonly reason: "refused"; readonly words: string }
+
+export type ClientManifestFile = {
+  readonly path: string
+  readonly size: number
+  readonly sha256: string
+  readonly headers: Readonly<Record<string, string>>
+}
+
+export type Build = {
+  readonly manifest: { readonly files: readonly ClientManifestFile[] } & Record<string, unknown>
+  readonly files: ReadonlyMap<string, Uint8Array>
+}
+
+export type Guest = {
+  readonly slot: string
+  readonly origin: string
+  readonly pinned: boolean
+  device(): Promise<Device | null>
+  signIn(options: {
+    readonly code: string
+    readonly name: string
+    readonly signal?: AbortSignal
+    readonly onState?: (state: PrepareState) => void
+  }): Promise<SignInResult>
+  settle(options?: { readonly signal?: AbortSignal }): Promise<Device | null>
+  fetchBuild(options?: {
+    readonly signal?: AbortSignal
+    readonly have?: (file: ClientManifestFile) => boolean | Promise<boolean>
+    /** Asked of the client (not in API.md draft 1): the prepare states, as `signIn` gives them. */
+    readonly onState?: (state: PrepareState) => void
+    readonly onProgress?: (done: number, total: number) => void
+  }): Promise<Build>
+  forget(): Promise<void>
+}
+
+export type GuestModule = {
+  readonly apiVersion: number
+  readonly channelVersions: readonly number[]
+  /** Deletes the client's own IndexedDB, for the rebind cleanup. */
+  deleteStorage?(): Promise<void>
+  openGuest(options: { readonly slot: string; readonly origin?: string; readonly hostKey?: string }): Promise<Guest>
+}
+
+/** The API versions of `/client.js` this loader knows. */
+export const knownApiVersions: readonly number[] = [1]
+
+/** The client's own IndexedDB, deleted with the rest on a rebind. */
+export const clientDatabases: readonly string[] = ["novadeck-link"]
+
+/** A `LinkError`'s kind and ending, read by shape so a second copy of the class still reads. */
+export const linkErrorOf = (error: unknown): { kind: LinkErrorKind; ending?: Ending } => {
+  if (error && typeof error === "object" && typeof (error as { kind?: unknown }).kind === "string") {
+    const { kind, ending } = error as { kind: string; ending?: Ending }
+    return ending ? { kind, ending } : { kind }
+  }
+  if (error instanceof DOMException && error.name === "AbortError") return { kind: "aborted" }
+  return { kind: "network" }
+}
+
+/** Loads `/client.js`, or none when it can't be used: the relay then needs an update. */
+export const loadClient = async (): Promise<GuestModule | undefined> => {
+  try {
+    const path = "/client.js"
+    const module = (await import(path)) as Partial<GuestModule>
+    if (typeof module.apiVersion !== "number" || !knownApiVersions.includes(module.apiVersion)) return undefined
+    if (typeof module.openGuest !== "function") return undefined
+    return module as GuestModule
+  } catch {
+    return undefined
+  }
+}

@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// A stand-in for `/client.js` (client/API.md, version 1), for the loader's tests before and
+// beside the real one: it speaks plain HTTP to the stub server's `/__stub/*` instead of the
+// channel, but keeps the API's shape, its pin rule and its IndexedDB name.
+
+export const apiVersion = 1
+export const channelVersions: readonly number[] = [1]
+
+class LinkError extends Error {
+  constructor(
+    readonly kind: string,
+    readonly ending?: { code: number; reason: string; advice: string; retryAfterMs?: number },
+  ) {
+    super(kind)
+  }
+}
+
+const database = "novadeck-link"
+
+const withStore = async <T>(mode: IDBTransactionMode, act: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> => {
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open(database, 1)
+    request.onupgradeneeded = () => request.result.createObjectStore("kv")
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(new LinkError("storage"))
+  })
+  db.onversionchange = () => db.close()
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      const request = act(db.transaction("kv", mode).objectStore("kv"))
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+  } finally {
+    db.close()
+  }
+}
+const get = <T>(key: string) => withStore<T | undefined>("readonly", (s) => s.get(key))
+const set = (key: string, value: unknown) => withStore("readwrite", (s) => s.put(value, key))
+const drop = (key: string) => withStore("readwrite", (s) => s.delete(key))
+
+type State = "connecting" | "waiting" | "ready"
+
+const call = async (path: string, body?: unknown, signal?: AbortSignal): Promise<Response> => {
+  try {
+    return await fetch(`/__stub/${path}`, {
+      method: body === undefined ? "GET" : "POST",
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      ...(signal ? { signal } : {}),
+    })
+  } catch (error) {
+    if (signal?.aborted) throw new LinkError("aborted")
+    throw new LinkError("network", { code: 1006, reason: "", advice: "reconnect" })
+  }
+}
+
+// "Prepare": waits while the stub host is away, as a guest waits at the relay.
+const prepare = async (signal: AbortSignal | undefined, onState?: (state: State) => void): Promise<void> => {
+  onState?.("connecting")
+  let told = false
+  for (;;) {
+    if (signal?.aborted) throw new LinkError("aborted")
+    const host = (await (await call("host", undefined, signal)).json()) as { here: boolean; close?: { code: number; reason: string; advice: string } }
+    if (host.close) throw new LinkError("ended", host.close)
+    if (host.here) break
+    if (!told) onState?.("waiting")
+    told = true
+    await new Promise((resolve) => setTimeout(resolve, 200))
+  }
+  onState?.("ready")
+}
+
+export const deleteStorage = (): Promise<void> =>
+  new Promise((resolve, reject) => {
+    const request = indexedDB.deleteDatabase(database)
+    request.onsuccess = () => resolve()
+    request.onerror = () => reject(request.error)
+  })
+
+export async function openGuest(options: { slot: string; origin?: string; hostKey?: string }) {
+  const { slot } = options
+  const pin = await get<string>(`pin:${slot}`)
+  if (pin && options.hostKey && pin !== options.hostKey) throw new LinkError("pin-mismatch")
+  const hostKey = options.hostKey ?? pin
+  if (!hostKey) throw new LinkError("unpaired")
+  const handshake = async (signal?: AbortSignal) => {
+    const answer = (await (await call("handshake", { hostKey }, signal)).json()) as { ok: boolean }
+    if (!answer.ok) throw new LinkError("ended", { code: 4002, reason: "unknown-phone", advice: "unpaired" })
+    if (!(await get(`pin:${slot}`))) await set(`pin:${slot}`, hostKey)
+  }
+  const device = () => get<{ id: string; state: "active" | "pending"; name: string; createdAt: number }>("device").then((d) => d ?? null)
+  return {
+    slot,
+    origin: options.origin ?? location.origin,
+    get pinned() {
+      return pin === hostKey
+    },
+    device,
+    async signIn(o: { code: string; name: string; signal?: AbortSignal; onState?: (s: State) => void }) {
+      await prepare(o.signal, o.onState)
+      await handshake(o.signal)
+      const answer = (await (await call("sign-in", { code: o.code, name: o.name }, o.signal)).json()) as { ok: boolean; reason?: string; id?: string }
+      if (!answer.ok) return { ok: false, reason: answer.reason ?? "code" }
+      const made = { id: answer.id!, state: "active" as const, name: o.name, createdAt: Date.now() }
+      await set("device", made)
+      return { ok: true, device: made }
+    },
+    settle: device,
+    async fetchBuild(o: {
+      signal?: AbortSignal
+      have?: (file: { path: string; sha256: string; size: number; headers: Record<string, string> }) => boolean | Promise<boolean>
+      onState?: (s: State) => void
+      onProgress?: (done: number, total: number) => void
+    } = {}) {
+      const mine = await device()
+      if (!mine) throw new LinkError("unpaired")
+      await prepare(o.signal, o.onState)
+      await handshake(o.signal)
+      const hello = (await (await call("hello", { id: mine.id }, o.signal)).json()) as { ok: boolean }
+      if (!hello.ok) throw new LinkError("ended", { code: 4002, reason: "revoked", advice: "unpaired" })
+      const manifest = (await (await call("manifest", undefined, o.signal)).json()) as {
+        files: { path: string; sha256: string; size: number; headers: Record<string, string> }[]
+      }
+      const files = new Map<string, Uint8Array>()
+      let done = 0
+      for (const file of manifest.files) {
+        if (!(await o.have?.(file))) {
+          files.set(file.path, new Uint8Array(await (await call(`file?path=${encodeURIComponent(file.path)}`, undefined, o.signal)).arrayBuffer()))
+        }
+        o.onProgress?.(++done, manifest.files.length)
+      }
+      return { manifest, files }
+    },
+    async forget() {
+      await drop("device")
+      await drop(`pin:${slot}`)
+    },
+  }
+}

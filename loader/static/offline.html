@@ -1,0 +1,39 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later
+     The service worker's offline screen (design §1): served in place of the cached app while the
+     relay's /version can't be read in single-origin mode, since a rebind may have happened
+     meanwhile. Self-contained: it can't load anything else while offline. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Novadeck · Offline</title>
+    <style>
+      body { margin: 0; min-height: 100dvh; display: flex; align-items: center; justify-content: center; padding: 16px; font-family: system-ui, -apple-system, sans-serif; background: Canvas; color: CanvasText; }
+      main { max-width: 440px; }
+      h1 { font-size: 1.25rem; }
+      p { line-height: 1.45; opacity: 0.8; }
+      button { font: inherit; padding: 10px 16px; min-height: 44px; border-radius: 10px; }
+    </style>
+  </head>
+  <body>
+    <main data-screen="offline">
+      <h1>Can't reach the relay</h1>
+      <p>Novadeck opens again by itself once this phone is back online.</p>
+      <button id="again" type="button">Try again</button>
+    </main>
+    <script>
+      ;(function () {
+        var go = function () {
+          fetch("/version", { cache: "no-store" }).then(function (answer) {
+            if (answer.ok) location.reload()
+          }, function () {})
+        }
+        document.getElementById("again").addEventListener("click", go)
+        addEventListener("online", go)
+        setInterval(go, 10000)
+      })()
+    </script>
+  </body>
+</html>

@@ -5,3 +5,5 @@ packages:
   - node
   - cloudflare
   - contract-tests
+allowBuilds:
+  esbuild: true
