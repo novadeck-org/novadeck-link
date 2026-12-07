@@ -168,6 +168,8 @@ test("a refused new build offers the last version, which still runs", async ({ p
   stub.state.build = broken
   await page.goto(`${stub.origin(slotA)}/`)
   await expect(screen(page)).toHaveAttribute("data-screen", "build-refused")
+  // The refused build left no cache behind: only build-1's.
+  expect((await page.evaluate(() => caches.keys())).filter((name) => name.startsWith("nd-build-"))).toHaveLength(1)
   stub.state.requests = []
   await page.getByRole("button", { name: "Open the last version" }).click()
   await expectApp(page, "build-1")
