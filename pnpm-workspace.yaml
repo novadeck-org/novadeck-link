@@ -1,0 +1,6 @@
+packages:
+  - client
+  - loader
+  - node
+  - cloudflare
+  - contract-tests

@@ -1,0 +1,4 @@
+SPDX-License-Identifier: AGPL-3.0-or-later
+
+The relay (node/, cloudflare/, contract-tests/) is AGPL-3.0-or-later. The full licence text is added before the repo is published.
+client/ and loader/ are GPL-3.0-or-later (see their LICENSE files).
