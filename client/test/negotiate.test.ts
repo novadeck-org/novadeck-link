@@ -79,3 +79,15 @@ test("no overlap: the host closes 4005 before Noise and says which side needs th
   assert.equal(old.guest.pinned, false, "no pin from a failed negotiation")
   void pair
 })
+
+test("the host refuses a relay whose ready names a cap under 2.5 MiB: 4005 relay-limits", async () => {
+  const w = world({ limits: { cap: 2 * 1024 * 1024 } })
+  const { guest } = await w.guest()
+  w.runner.codes.add("c")
+  const r = await drive(w.clock, guest.signIn({ code: "c", name: "n" }).catch((e: unknown) => e))
+  const ending = (r as { ending?: { code: number; reason: string; advice: string } }).ending
+  assert.equal(ending?.code, 4005)
+  assert.equal(ending?.advice, "not-this-relay")
+  assert.ok(w.events.some((e) => e.type === "relay-limits" && e.cap === 2 * 1024 * 1024))
+  assert.equal(guest.pinned, false)
+})

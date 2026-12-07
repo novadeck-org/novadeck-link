@@ -68,6 +68,11 @@ export type Device = {
 }
 
 export type PrepareState = "connecting" | "waiting" | "ready"
+/** How long-running calls report the relay wait, and how they are cancelled. */
+export type Waits = {
+  readonly signal?: AbortSignal | undefined
+  readonly onState?: ((state: PrepareState) => void) | undefined
+}
 export type Prepared = { readonly abort: () => void }
 
 export type SignInResult =
@@ -121,19 +126,18 @@ export interface Guest {
   readonly hostKey: Uint8Array
   readonly pinned: boolean
   device(): Promise<Device | null>
-  prepare(options?: { readonly signal?: AbortSignal; readonly onState?: (state: PrepareState) => void }): Promise<Prepared>
-  connect(options?: { readonly prepared?: Prepared; readonly signal?: AbortSignal }): Promise<WireConnection>
+  prepare(options?: Waits): Promise<Prepared>
+  connect(options?: { readonly prepared?: Prepared } & Waits): Promise<WireConnection>
   signIn(options: {
     readonly code: string
     readonly name: string
     readonly signal?: AbortSignal
     readonly onState?: (state: PrepareState) => void
   }): Promise<SignInResult>
-  settle(options?: { readonly signal?: AbortSignal }): Promise<Device | null>
-  signOut(options?: { readonly signal?: AbortSignal }): Promise<{ readonly told: boolean }>
-  bootstrap(options?: { readonly prepared?: Prepared; readonly signal?: AbortSignal }): Promise<BootstrapSession>
-  fetchBuild(options?: {
-    readonly signal?: AbortSignal
+  settle(options?: Waits): Promise<Device | null>
+  signOut(options?: Waits): Promise<{ readonly told: boolean }>
+  bootstrap(options?: { readonly prepared?: Prepared } & Waits): Promise<BootstrapSession>
+  fetchBuild(options?: Waits & {
     readonly have?: (file: ManifestFile) => boolean | Promise<boolean>
     readonly onProgress?: (done: number, total: number) => void
   }): Promise<Build>
@@ -229,7 +233,7 @@ class GuestImpl implements Guest {
     return record ? publicDevice(record) : null
   }
 
-  prepare(options: { readonly signal?: AbortSignal; readonly onState?: (state: PrepareState) => void } = {}): Promise<Prepared> {
+  prepare(options: Waits = {}): Promise<Prepared> {
     const { signal, onState } = options
     return new Promise<Prepared>((resolve, reject) => {
       if (signal?.aborted) return reject(new LinkError("aborted"))
@@ -271,8 +275,9 @@ class GuestImpl implements Guest {
     })
   }
 
-  async #establish(prepared: Prepared | undefined, mode: ModeName, signal: AbortSignal | undefined, maxReceive: number): Promise<Connection> {
-    const ready = (prepared ?? (await this.prepare(signal ? { signal } : {}))) as PreparedImpl
+  async #establish(prepared: Prepared | undefined, mode: ModeName, waits: Waits, maxReceive: number): Promise<Connection> {
+    const signal = waits.signal
+    const ready = (prepared ?? (await this.prepare(waits))) as PreparedImpl
     const socket = ready.socket
     if (!socket.ready || socket.closed) throw new LinkError("ended", adviseClose(socket.closed?.code ?? 1006, socket.closed?.reason ?? "", true))
     const onAbort = () => socket.close(Close.normal, "aborted")
@@ -379,18 +384,18 @@ class GuestImpl implements Guest {
     return connection
   }
 
-  async #pendingSettled(signal: AbortSignal | undefined): Promise<DeviceRecord | undefined> {
+  async #pendingSettled(waits: Waits): Promise<DeviceRecord | undefined> {
     const { active, pending } = await this.#records()
     if (active) return active
     if (!pending) return undefined
-    const result = await this.#hello(pending, signal)
+    const result = await this.#hello(pending, waits)
     if (result.ok) return this.#promote(pending)
     if (result.refused !== "ended") await this.#storage.deleteDevice(pending.id)
     return undefined
   }
 
-  async settle(options: { readonly signal?: AbortSignal } = {}): Promise<Device | null> {
-    const record = await this.#pendingSettled(options.signal)
+  async settle(options: Waits = {}): Promise<Device | null> {
+    const record = await this.#pendingSettled(options)
     return record ? publicDevice(record) : null
   }
 
@@ -410,13 +415,13 @@ class GuestImpl implements Guest {
     return promoted
   }
 
-  async connect(options: { readonly prepared?: Prepared; readonly signal?: AbortSignal } = {}): Promise<WireConnection> {
-    const device = await this.#pendingSettled(options.signal)
+  async connect(options: { readonly prepared?: Prepared } & Waits = {}): Promise<WireConnection> {
+    const device = await this.#pendingSettled(options)
     if (!device) {
       (options.prepared as PreparedImpl | undefined)?.abort()
       throw new LinkError("unpaired")
     }
-    const c = await this.#establish(options.prepared, "wire", options.signal, this.#o.maxReceive ?? policy.maxReceive)
+    const c = await this.#establish(options.prepared, "wire", options, this.#o.maxReceive ?? policy.maxReceive)
     c.signer = device.privateKey
     const replaces = this.#lastWire?.ended ? this.#lastWire.handshakeHash : undefined
     const signature = await sign(device.privateKey, wireMessage(c.handshakeHash, replaces))
@@ -453,17 +458,17 @@ class GuestImpl implements Guest {
     return { channel, token, deviceId: device.id, version: c.version, ended: c.ended }
   }
 
-  async #openSession(prepared: Prepared | undefined, signal: AbortSignal | undefined): Promise<BootstrapSessionImpl> {
-    const c = await this.#establish(prepared, "bootstrap", signal, policy.bootstrapMaxReceive)
+  async #openSession(prepared: Prepared | undefined, waits: Waits): Promise<BootstrapSessionImpl> {
+    const c = await this.#establish(prepared, "bootstrap", waits, policy.bootstrapMaxReceive)
     return new BootstrapSessionImpl(c)
   }
 
-  async #hello(record: DeviceRecord, signal: AbortSignal | undefined): Promise<
+  async #hello(record: DeviceRecord, waits: Waits): Promise<
     { ok: true; session: BootstrapSessionImpl } | { ok: false; refused: "unknown" | "refused" | "bad-proof" | "ended"; words?: string }
   > {
     let session: BootstrapSessionImpl
     try {
-      session = await this.#openSession(undefined, signal)
+      session = await this.#openSession(undefined, waits)
     } catch (error) {
       if (error instanceof LinkError && error.kind === "ended") return { ok: false, refused: "ended" }
       throw error
@@ -499,7 +504,7 @@ class GuestImpl implements Guest {
     let pending = records.pending
     if (pending && pending.codeHash && equal(pending.codeHash, codeHash)) {
       // 1. A pending key for this same code: its answer may have been lost. Try it first.
-      const hello = await this.#hello(pending, signal)
+      const hello = await this.#hello(pending, { signal, onState: options.onState })
       if (hello.ok) return { ok: true, device: publicDevice(await this.#promote(pending)) }
       if (hello.refused === "ended") throw new LinkError("ended", adviseClose(Close.lost, "", true))
       if (hello.refused === "refused" || hello.refused === "bad-proof") {
@@ -527,7 +532,7 @@ class GuestImpl implements Guest {
     if (redeemed.ok) return { ok: true, device: publicDevice(await this.#promote(pending)) }
     if (redeemed.reason === "known-key") {
       // 3. The first sign-in finished meanwhile: back to step 1, once.
-      const hello = await this.#hello(pending, signal)
+      const hello = await this.#hello(pending, { signal, onState: options.onState })
       if (hello.ok) return { ok: true, device: publicDevice(await this.#promote(pending)) }
       await this.#storage.deleteDevice(pending.id)
       return { ok: false, reason: "known-key" }
@@ -545,8 +550,8 @@ class GuestImpl implements Guest {
     signal: AbortSignal | undefined,
     onState: ((state: PrepareState) => void) | undefined,
   ): Promise<SignInResult> {
-    const prepared = await this.prepare({ ...(signal && { signal }), ...(onState && { onState }) })
-    const session = await this.#openSession(prepared, signal)
+    const prepared = await this.prepare({ signal, onState })
+    const session = await this.#openSession(prepared, { signal })
     const h = session.handshakeHash
     const request: Record<string, unknown> = {
       op: "sign-in",
@@ -570,12 +575,12 @@ class GuestImpl implements Guest {
     return { ok: false, reason: "refused", words: typeof answer.header["words"] === "string" ? answer.header["words"] : "" }
   }
 
-  async bootstrap(options: { readonly prepared?: Prepared; readonly signal?: AbortSignal } = {}): Promise<BootstrapSession> {
+  async bootstrap(options: { readonly prepared?: Prepared } & Waits = {}): Promise<BootstrapSession> {
     if (this.#session && this.#session.live && options.prepared === undefined) return this.#session
-    const device = await this.#pendingSettled(options.signal)
+    const device = await this.#pendingSettled(options)
     if (this.#session && this.#session.live && options.prepared === undefined) return this.#session
     if (!device) throw new LinkError("unpaired")
-    const session = await this.#openSession(options.prepared, options.signal)
+    const session = await this.#openSession(options.prepared, options)
     const answer = await session.request({ op: "hello", device: device.id, signature: b64u(await sign(device.privateKey, bootstrapMessage(session.handshakeHash))) })
     if (answer.header["ok"] !== true) {
       session.close()
@@ -590,7 +595,7 @@ class GuestImpl implements Guest {
     return session
   }
 
-  async signOut(options: { readonly signal?: AbortSignal } = {}): Promise<{ readonly told: boolean }> {
+  async signOut(options: Waits = {}): Promise<{ readonly told: boolean }> {
     const { active, pending } = await this.#records()
     let told = false
     if (active) {
@@ -610,13 +615,12 @@ class GuestImpl implements Guest {
   }
 
   async fetchBuild(
-    options: {
-      readonly signal?: AbortSignal
+    options: Waits & {
       readonly have?: (file: ManifestFile) => boolean | Promise<boolean>
       readonly onProgress?: (done: number, total: number) => void
     } = {},
   ): Promise<Build> {
-    const session = await this.bootstrap(options.signal ? { signal: options.signal } : {})
+    const session = await this.bootstrap({ signal: options.signal, onState: options.onState })
     const manifest = await session.manifest()
     const wanted: ManifestFile[] = []
     for (const file of manifest.files) if (!(await options.have?.(file))) wanted.push(file)

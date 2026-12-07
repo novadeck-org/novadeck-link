@@ -107,7 +107,12 @@ export const initiate = async (
       throw new HandshakeError("handshake")
     }
   } catch (error) {
-    if (error instanceof HandshakeError && error.kind === "closed" && error.closed?.code === Close.update) {
+    if (
+      error instanceof HandshakeError &&
+      error.kind === "closed" &&
+      error.closed?.code === Close.update &&
+      (error.closed.reason.startsWith("update-host") || error.closed.reason.startsWith("update-page"))
+    ) {
       throw new HandshakeError(error.closed.reason.startsWith("update-host") ? "update-host" : "update-page", error.closed)
     }
     throw error

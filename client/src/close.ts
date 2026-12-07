@@ -65,6 +65,8 @@ export const adviseClose = (code: number, reason: string, opened: boolean): Endi
     case Close.replaced:
       return end("backoff")
     case Close.update:
+      // `relay-limits`: the computer refused this relay's published limits (contract 1 §1.7).
+      if (word === "relay-limits") return end("not-this-relay")
       return end(word === "update-host" ? "update-host" : "update-page")
     case Close.limit:
       return retryAfterMs === undefined ? { code, reason, advice: "retry-after", retryAfterMs: 5000 } : end("retry-after")

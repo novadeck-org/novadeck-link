@@ -305,7 +305,7 @@ class GuestSocketState implements Side {
       this.relay.clock.setTimeout(() => this.relay.checkGuest(this), 1)
     }
   }
-  endpointClosed(): void {
+  endpointClosed(_code: number, _reason: string): void {
     // A closed guest frees its seat; a late dial is refused.
   }
 }

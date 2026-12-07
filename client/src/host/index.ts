@@ -280,19 +280,17 @@ class Connection {
     const cap = params.get("cap")
     const rate = params.get("rate")
     const burst = params.get("burst")
-    if (cap !== undefined && cap < minimumCap) {
-      this.host.event({ type: "relay-limits", cap, rate: rate ?? 0, burst: burst ?? 0 })
-      this.close(Close.notThisRelay, "unconfigured")
+    if (cap === undefined || cap < minimumCap || rate === undefined || burst === undefined || rate <= 0 || burst <= 0) {
+      // Contract 1 §1.7: "this relay's limits are too tight"; 4005 crosses to the guest.
+      this.host.event({ type: "relay-limits", cap: cap ?? 0, rate: rate ?? 0, burst: burst ?? 0 })
+      this.close(Close.update, "relay-limits")
       return
     }
     this.socket.markReady()
     this.stage = "handshake"
     const deadlineAt = this.clock.now() + policy.modeDeadlineMs
     this.#deadline = this.clock.setTimeout(() => this.close(Close.lost, "timeout"), policy.modeDeadlineMs)
-    const pace =
-      rate !== undefined && burst !== undefined && rate > 0 && burst > 0
-        ? { rate: rate * policy.paceFactor, burst: burst * policy.paceFactor }
-        : undefined
+    const pace = { rate: rate * policy.paceFactor, burst: burst * policy.paceFactor }
     const o = this.host.o
     respond(this.socket, {
       hostKey: o.hostKey,

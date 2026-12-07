@@ -56,7 +56,8 @@ export function adviseClose(code: number, reason: string, opened: boolean): Endi
 Reasons follow contract 1 §1.8: a detail word, then `key=value` words; `retry=<s>` becomes
 `retryAfterMs`. The library's own closes: `4008 heartbeat`, `4008 no-progress`, `4008 replaced`
 (an older connection named by `replaces`), `4001 device-limit`, `4005 update-page` /
-`4005 update-host` (said from the guest's side), `4006 size`, `4006 budget retry=<s>`,
+`4005 update-host` (said from the guest's side), `4005 relay-limits` (the host refused the relay's
+`ready` limits, contract 1 §1.7: advice `not-this-relay`), `4006 size`, `4006 budget retry=<s>`,
 `4006 protocol` (a framing or credit violation), `4002 revoked`.
 
 `opened` is false for a socket that never reached `ready` (a browser reports those as 1006 too).
@@ -112,14 +113,11 @@ export interface Guest {
 
   /** Open `/r1/guest`, knock, and wait for `ready`. No timeout of its own: abort it with `signal`.
    *  Its states drive the "waiting for your computer" screen. */
-  prepare(options?: {
-    readonly signal?: AbortSignal
-    readonly onState?: (state: "connecting" | "waiting" | "ready") => void
-  }): Promise<Prepared>
+  prepare(options?: Waits): Promise<Prepared>
 
   /** Connect in `wire` mode. Uses `prepared` if given (single use), else prepares itself.
    *  Settles a pending device first (see signIn). */
-  connect(options?: { readonly prepared?: Prepared; readonly signal?: AbortSignal }): Promise<WireConnection>
+  connect(options?: { readonly prepared?: Prepared } & Waits): Promise<WireConnection>
 
   /** Pair this browser with a code from the link. */
   signIn(options: {
@@ -130,19 +128,18 @@ export interface Guest {
   }): Promise<SignInResult>
 
   /** Settle a pending device without a code (after a reload mid sign-in): `hello` with it. */
-  settle(options?: { readonly signal?: AbortSignal }): Promise<Device | null>
+  settle(options?: Waits): Promise<Device | null>
 
   /** Tell the computer to forget this device, then delete it here. Deletes it here even if the
    *  computer can't be reached (and says so). */
-  signOut(options?: { readonly signal?: AbortSignal }): Promise<{ readonly told: boolean }>
+  signOut(options?: Waits): Promise<{ readonly told: boolean }>
 
   /** A `bootstrap` connection bound to this device by `hello`. */
-  bootstrap(options?: { readonly prepared?: Prepared; readonly signal?: AbortSignal }): Promise<BootstrapSession>
+  bootstrap(options?: { readonly prepared?: Prepared } & Waits): Promise<BootstrapSession>
 
   /** Fetch the computer's build: the manifest, then every file `have` doesn't already hold,
    *  each checked against the manifest's SHA-256. Resolves only when all are fetched and checked. */
-  fetchBuild(options?: {
-    readonly signal?: AbortSignal
+  fetchBuild(options?: Waits & {
     readonly have?: (file: ManifestFile) => boolean | Promise<boolean>
     readonly onProgress?: (done: number, total: number) => void
   }): Promise<Build>
@@ -154,6 +151,16 @@ export interface Guest {
 /** Delete client.js's whole database (`novadeck-link`) on this origin. client.js holds no
  *  IndexedDB handle across calls, and closes on `versionchange`, so it never blocks this. */
 export function deleteStorage(): Promise<void>
+
+/** Every call that may wait at the relay takes these: `onState` reports "connecting" | "waiting" |
+ *  "ready" (so a paired page can open its cached app while the computer is away), `signal` aborts. */
+export type Waits = {
+  readonly signal?: AbortSignal | undefined
+  readonly onState?: ((state: "connecting" | "waiting" | "ready") => void) | undefined
+}
+
+export class LinkError extends Error { readonly kind: LinkErrorKind; readonly ending: Ending | undefined }
+export type LinkErrorKind = "pin-mismatch" | "unpaired" | "storage" | "aborted" | "ended" | "handshake" | "bad-link" | "protocol"
 
 export type Device = {
   readonly id: string                       // 22-char b64u, from SHA-256 of the 65-byte public key
@@ -325,7 +332,8 @@ mode; 10 s more to the wire proof (`bind`) or bootstrap `sign-in`/`hello`; then 
 silence: 4008 `heartbeat`). At most 4 wire connections per device (4001 `device-limit`), with
 `replaces` honoured. Credit, the window, pacing below the relay's `ready` rate and burst, the
 no-progress deadline, and receipts. A relay whose `ready` names an unacked cap under 2.5 MiB is
-refused (event `relay-limits`).
+refused with `4005 relay-limits`, as is one whose `ready` lacks `cap`, `rate` or `burst`
+(event `relay-limits`; contract 1 draft 2, §1.7).
 
 ### Wire connections
 
