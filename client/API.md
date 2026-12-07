@@ -61,8 +61,8 @@ export function deviceIdOf(publicKey: Uint8Array): string   // 22-char b64u devi
 
 Reasons follow contract 1 §1.8: a detail word, then `key=value` words; `retry=<s>` becomes
 `retryAfterMs`. The library's own closes:
-- `4008 heartbeat` (silence, or a nonce unanswered at 120 s), `4008 proof` (a nonce answered with a
-  bad signature), `4008 no-progress`, `4008 timeout` (no Noise, mode or proof within its 10 s),
+- `4008 heartbeat` (silence, or a nonce unanswered at 120 s), `4008 proof` (the host: a nonce
+  answered with a bad signature; the guest: its key failed to sign an answer), `4008 no-progress`, `4008 timeout` (no Noise, mode or proof within its 10 s),
   `4008 replaced` (an older connection named by `replaces`);
 - `4001 device-limit`;
 - `4005 update-page` / `4005 update-host` (said from the guest's side), `4005 relay-limits` (the
@@ -70,7 +70,8 @@ Reasons follow contract 1 §1.8: a detail word, then `key=value` words; `retry=<
 - `4006 size`, `4006 budget retry=<s>`, `4006 protocol` (a framing or credit violation),
   `4006 handshake` (Noise failed), `4006 error` (the host's `wire` callback threw);
 - `4002 revoked` (`closeDevice`), `4002 signed-out` (after a bootstrap `sign-out`);
-- `1000 aborted` (a `Waits.signal` fired), `1000` with no reason (`close()`).
+- `1000 aborted` (a `Waits.signal` fired), `1000` with no reason (`close()`), `1001 off`
+  (`closeAll`'s default).
 
 `opened` is false for a socket that never reached `ready` (a browser reports those as 1006 too).
 
@@ -350,7 +351,7 @@ export interface Host {
   /** The relay sent `open <token>`. `busy`: the runner sends `busy <token>` on its control
    *  socket. `dialing`: the library dials `/r1/data` with the token in the header. */
   open(pairToken: string): "dialing" | "busy"
-  /** Connections, by mode, and per device. */
+  /** Connections, by mode (and those still before their mode). */
   readonly count: { readonly wire: number; readonly bootstrap: number; readonly pending: number }
   /** End a device's connections (revocation path). Default 4002 "revoked". */
   closeDevice(deviceId: string, code?: number, reason?: string): void
@@ -362,9 +363,10 @@ export interface Host {
 **Lifecycle the library enforces itself**, per connection: 10 s from `ready` to Noise and the
 mode; 10 s more to the wire proof (`bind`) or bootstrap `sign-in`/`hello`; then the heartbeat
 (20 s beat on one slot-wide timer, a nonce every fifth tick, 120 s answer deadline, 60 s
-silence: 4008 `heartbeat`). The nonce count starts at authentication, one nonce is outstanding
-at a time (a fifth tick meanwhile sends a plain keepalive), and the next nonce goes on the fifth
-tick after the last one was sent. A bootstrap session held open beats the same way. At most 4 wire
+silence: 4008 `heartbeat`). The nonce count starts at authentication, and a nonce goes on every
+fifth tick counted from the last one sent, with one outstanding at a time: a fifth tick that comes
+before the answer sends a plain keepalive, and the next nonce waits for the next fifth tick after
+the answer. A bootstrap session held open beats the same way. At most 4 wire
 connections per device (4001 `device-limit`, never displacing a live one); bootstrap connections
 don't count. `replaces` closes only the named connection of the same device (4008 `replaced`), and
 a name the host doesn't know closes nothing. Credit, the window, pacing below the relay's `ready` rate and burst, the
@@ -385,7 +387,8 @@ export interface HostWireConnection {
    *  (65 bytes). Pure: no state changes. */
   checkToken(token: string, publicKeyFor: (deviceId: string) => Uint8Array | undefined): KeyProof | null
   /** Bind the proven device: starts the heartbeat with its key, applies `replaces` and the
-   *  per-device limit. False: refused with 4001 `device-limit`, and the connection is closing.
+   *  per-device limit. False: refused with 4001 `device-limit` (the connection is closing), or the
+   *  connection has ended, or it's already bound to a different device or key.
    *  Idempotent for the same device. Synchronous, so it fits inside `verify`. */
   bind(proof: KeyProof): boolean
   close(code?: number, reason?: string): void
@@ -428,7 +431,9 @@ export type BootstrapHandlers = {
   manifest(deviceId: string): Manifest | Promise<Manifest>
   /** Real paths, no hidden files: the runner's own file serving. Undefined → not found. */
   file(deviceId: string, path: string): Uint8Array | undefined | Promise<Uint8Array | undefined>
-  /** Revoke this device (the library then ends its connections via the runner's closeDevice). */
+  /** Revoke this device. Called once the `ok` reply is written (or after 10 s); when it returns,
+   *  the library closes this connection with 4002 `signed-out`. The runner ends the device's
+   *  other connections with `closeDevice`. */
   signOut(deviceId: string): void | Promise<void>
 }
 
@@ -498,7 +503,8 @@ readonly maxReceive?: number                          // default: 40 MiB, a wire
 // HostOptions, beyond the above:
 readonly clock?: Clock
 
-export function memoryStorage(): GuestStorage         // from the guest entry: pins and devices in memory
+// From the guest entry (Clock and WebSocketLike from the host entry too):
+export function memoryStorage(): GuestStorage         // pins and devices in memory
 export interface GuestStorage {                       // pins per slot, device records per origin
   getPin(slot: string): Promise<PinRecord | undefined>
   setPin(record: PinRecord): Promise<void>
@@ -508,6 +514,18 @@ export interface GuestStorage {                       // pins per slot, device r
   deleteDevice(id: string): Promise<void>
 }
 
+export type PinRecord = { readonly slot: string; readonly hostKey: Uint8Array; readonly pinnedAt: number }
+export type DeviceRecord = {
+  readonly id: string
+  readonly origin: string
+  readonly state: "active" | "pending"
+  readonly name: string
+  readonly createdAt: number
+  readonly publicKey: Uint8Array
+  readonly privateKey: CryptoKey                      // non-extractable ECDSA P-256
+  readonly codeHash?: Uint8Array                      // SHA-256 of the code a pending key was made for
+}
+
 export type Clock = { now(): number; setTimeout(fn: () => void, ms: number): unknown; clearTimeout(timer: unknown): void }
 export type WebSocketLike = {                         // what the browser's and `ws`'s WebSocket share
   readonly readyState: number
@@ -515,7 +533,10 @@ export type WebSocketLike = {                         // what the browser's and 
   readonly bufferedAmount: number
   send(data: string | Uint8Array<ArrayBuffer>): void
   close(code?: number, reason?: string): void
-  addEventListener(type: "open" | "close" | "error" | "message", listener: (event: any) => void): void
+  addEventListener(type: "open", listener: () => void): void
+  addEventListener(type: "close", listener: (event: { code: number; reason: string }) => void): void
+  addEventListener(type: "error", listener: () => void): void
+  addEventListener(type: "message", listener: (event: { data: unknown }) => void): void
 }
 ```
 
