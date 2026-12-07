@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // A stub relay and host for the loader's browser tests: it serves `dist/serve.js` as the relay
 // does, a `/version` the test controls, and the stub client's `/__stub/*` calls answered as a
-// host would, with an app build the test controls.
+// host would, with an app build the test controls. It serves the stub build (`build.mjs --stub`).
 import { createHash, randomBytes } from "node:crypto"
 import http from "node:http"
 import { dirname, join } from "node:path"
@@ -55,7 +55,7 @@ out.dataset.build = asset
 }
 
 export const startStub = async () => {
-  const { serveLoader, loader } = await import(pathToFileURL(join(root, "dist/serve.js")).href)
+  const { serveLoader, loader } = await import(pathToFileURL(join(root, "dist-stub/serve.js")).href)
   const state = {
     layout: "wildcard",
     slot: null,

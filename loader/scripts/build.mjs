@@ -4,7 +4,7 @@
 // (what the relays import): every file inlined with the headers it's served with.
 //
 //   node scripts/build.mjs            the real client (@novadeck/link-client/guest)
-//   node scripts/build.mjs --stub     the test stub in place of the client
+//   node scripts/build.mjs --stub     the test stub in place of the client, into dist-stub/
 //   node scripts/build.mjs --client <entry>
 import { createHash } from "node:crypto"
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises"
@@ -13,10 +13,11 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import * as esbuild from "esbuild"
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..")
-const dist = join(root, "dist")
-const www = join(dist, "www")
 const args = process.argv.slice(2)
 const stub = args.includes("--stub")
+// A stub build never lands where the relays import from.
+const dist = join(root, stub ? "dist-stub" : "dist")
+const www = join(dist, "www")
 const clientFlag = args.indexOf("--client")
 
 const sha256 = (bytes, encoding = "hex") => createHash("sha256").update(bytes).digest(encoding)
