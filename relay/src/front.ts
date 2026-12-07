@@ -8,7 +8,7 @@ import type { Settings } from "./settings.ts";
 
 export interface LoaderMeta {
   commit: string;
-  channelVersions: number[];
+  channelVersions: readonly number[];
 }
 
 export type LoaderAnswer = { status: number; headers: Record<string, string>; body: Uint8Array | null } | null;

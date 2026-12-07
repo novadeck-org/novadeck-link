@@ -7,3 +7,5 @@ packages:
   - contract-tests
 allowBuilds:
   esbuild: true
+  # wrangler's local runtime: its install script fetches the platform's binary.
+  workerd: true
