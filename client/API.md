@@ -151,6 +151,10 @@ export interface Guest {
   forget(): Promise<void>
 }
 
+/** Delete client.js's whole database (`novadeck-link`) on this origin. client.js holds no
+ *  IndexedDB handle across calls, and closes on `versionchange`, so it never blocks this. */
+export function deleteStorage(): Promise<void>
+
 export type Device = {
   readonly id: string                       // 22-char b64u, from SHA-256 of the 65-byte public key
   readonly state: "active" | "pending"
@@ -165,11 +169,14 @@ export type SignInResult =
   | { readonly ok: false; readonly reason: "code" }       // spent/expired/unknown: ask for a fresh code
   | { readonly ok: false; readonly reason: "known-key" }  // retried once already: ask for a fresh code
   | { readonly ok: false; readonly reason: "refused"; readonly words: string }  // the computer's words
+  | { readonly ok: false; readonly reason: "bad-proof" }  // only a bug would cause it
 ```
 
 **`signIn` does the design's whole lost-answer order itself** (§2):
 1. A pending key from an earlier try with the **same code** is tried with `hello` first (the same
-   `verify` as `wire`); signed in → done; refused → the key is dropped.
+   `verify` as `wire`); signed in → done; refused → the key is dropped. *Departs from the design,
+   agreed 12-07:* the design tries `wire` here, but the library can't read the runner's
+   `wire.handshake` answer, and `hello` goes through the same `verify`, so the outcome is the same.
 2. Unknown → it redeems once more with the same key.
 3. `known-key` for that key → back to 1, once; still not signed in → `known-key`.
 4. `code` → the pending key is dropped; the next `signIn` (with a fresh code) makes a fresh key.
@@ -249,14 +256,14 @@ The runner keeps the control socket (dial `/r1/host`, `ping` every 30 s, readmis
 ### Keys, slot, knock, admission
 
 ```ts
-export function generateSlotKey(): { secretKey: Uint8Array; publicKey: Uint8Array }   // Ed25519
+export function generateSlotKey(): { secretKey: Uint8Array; publicKey: Uint8Array }   // Ed25519; secretKey = 32-byte seed
 export function generateHostKey(): { secretKey: Uint8Array; publicKey: Uint8Array }   // X25519
 export function slotOf(slotPublicKey: Uint8Array): string        // lowercase base32(SHA-256), 26 chars
 export function knockOf(hostPublicKey: Uint8Array): Uint8Array   // SHA-256("novadeck-tunnel knock" || key)
 
 /** The `Novadeck-Tunnel-Admit` header value (contract 1's layout), signed with the slot key. */
 export function admissionHeader(options: {
-  readonly slotKey: { secretKey: Uint8Array; publicKey: Uint8Array }
+  readonly slotKey: Uint8Array | { secretKey: Uint8Array; publicKey: Uint8Array }  // seed, or the pair
   readonly hostPublicKey: Uint8Array
   readonly origin: string                 // the slot's origin
   readonly instance: Uint8Array           // 16 random bytes, new per runner run (contract 1 §1.4)
