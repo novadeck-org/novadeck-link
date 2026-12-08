@@ -56,9 +56,13 @@ class NodePlatform implements Platform {
   private timer: NodeJS.Timeout | null = null;
   slot!: Slot;
   private readonly file: string | null;
+  /** Without a STATE_DIR, what the slot stores lives here, kept by the server so it outlives an
+   *  idle slot; an entry exists only once the slot has stored something. */
+  private readonly memory: { get(): Record<string, unknown> | undefined; set(v: Record<string, unknown>): void };
   private readonly onIdle: () => void;
-  constructor(file: string | null, onIdle: () => void) {
+  constructor(file: string | null, memory: NodePlatform["memory"], onIdle: () => void) {
     this.file = file;
+    this.memory = memory;
     this.onIdle = onIdle;
   }
   now(): number {
@@ -91,7 +95,7 @@ class NodePlatform implements Platform {
     this.alarmAt = null;
   }
   private store(): Record<string, unknown> {
-    if (!this.file) return {};
+    if (!this.file) return this.memory.get() ?? {};
     try {
       return JSON.parse(readFileSync(this.file, "utf8")) as Record<string, unknown>;
     } catch {
@@ -102,7 +106,10 @@ class NodePlatform implements Platform {
     return this.store()[key] as T | undefined;
   }
   async put(key: string, value: unknown): Promise<void> {
-    if (!this.file) return;
+    if (!this.file) {
+      this.memory.set({ ...this.store(), [key]: value });
+      return;
+    }
     const data = { ...this.store(), [key]: value };
     writeFileSync(this.file + ".tmp", JSON.stringify(data));
     renameSync(this.file + ".tmp", this.file);
@@ -120,7 +127,7 @@ export interface RelayOptions {
   loader: Loader;
   port?: number;
   host?: string;
-  /** Where the single layout keeps its binding. */
+  /** Where slots keep what they store: the single layout's binding, a wildcard slot's `known`. */
   stateDir?: string;
 }
 
@@ -142,16 +149,21 @@ export async function startRelay(o: RelayOptions): Promise<RunningRelay> {
   const settings = await readSettings(o.env);
   const trustProxy = o.env.TRUST_PROXY === "1";
   const stateDir = o.stateDir ?? o.env.STATE_DIR ?? null;
+  // Which slots are known lives in STATE_DIR: without it a restart (the only way to turn the switch
+  // on) forgets them all, and every host would be refused.
+  if (!settings.newSlots && !stateDir) throw new Error("NO_NEW_SLOTS=1 needs STATE_DIR on Node: without it a restart forgets which slots are known");
   if (stateDir) mkdirSync(stateDir, { recursive: true });
   const wss = new WebSocketServer({ noServer: true, maxPayload: 128 * 1024, perMessageDeflate: false });
   const slots = new Map<string, NodePlatform>();
+  const memories = new Map<string, Record<string, unknown>>();
 
   const platformFor = (object: string): NodePlatform => {
     let p = slots.get(object);
     if (!p) {
-      const file = stateDir && settings.layout === "single" ? join(stateDir, `${object}.json`) : null;
-      const created: NodePlatform = new NodePlatform(file, () => {
-        // Forget an idle wildcard slot. The single layout's one slot stays (its binding is on disk anyway).
+      const file = stateDir ? join(stateDir, `${object}.json`) : null;
+      const memory = { get: () => memories.get(object), set: (v: Record<string, unknown>) => void memories.set(object, v) };
+      const created: NodePlatform = new NodePlatform(file, memory, () => {
+        // Forget an idle wildcard slot; what it stored stays (on disk, or in `memories`).
         if (settings.layout === "wildcard" && slots.get(object) === created) slots.delete(object);
       });
       created.slot = new Slot(created, settings);

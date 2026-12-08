@@ -89,19 +89,27 @@ export const install = async (
   if (typeof manifest === "string") throw new BuildRefused(`The computer's build is malformed: ${manifest}.`)
   const id = await buildIdOf(manifest)
   if (id !== state.current) {
+    // A cache this install makes is its own to drop if the build is refused; one that was already
+    // there may be a build an open tab still runs.
+    const made = !(await caches.has(buildCache(id)))
     const cache = await caches.open(buildCache(id))
     const old = state.current ? await caches.open(buildCache(state.current)) : undefined
-    for (const file of manifest.files) {
-      const key = `/app/${file.path}`
-      const fetched = build.files.get(file.path)
-      if (fetched) {
-        if ((await sha256Hex(fetched)) !== file.sha256) throw new BuildRefused(`Wrong hash for ${file.path}.`)
-        await cache.put(key, new Response(fetched as Uint8Array<ArrayBuffer>))
-        continue
+    try {
+      for (const file of manifest.files) {
+        const key = `/app/${file.path}`
+        const fetched = build.files.get(file.path)
+        if (fetched) {
+          if ((await sha256Hex(fetched)) !== file.sha256) throw new BuildRefused(`Wrong hash for ${file.path}.`)
+          await cache.put(key, new Response(fetched as Uint8Array<ArrayBuffer>))
+          continue
+        }
+        const kept = await old?.match(key)
+        if (!kept) throw new BuildRefused(`Missing ${file.path}.`)
+        await cache.put(key, kept)
       }
-      const kept = await old?.match(key)
-      if (!kept) throw new BuildRefused(`Missing ${file.path}.`)
-      await cache.put(key, kept)
+    } catch (error) {
+      if (made) await caches.delete(buildCache(id)).catch(() => undefined)
+      throw error
     }
   }
   const reply = await ask(worker, { type: "activate", id, manifest: build.manifest, ...where })

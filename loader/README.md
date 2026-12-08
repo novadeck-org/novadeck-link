@@ -59,8 +59,10 @@ older computers.
   host speaking HTTP to the stub client (WebKit needs `libavif16` on Linux). Per-slot origins are `http://<slot>.localhost:<port>`, single-origin is
   `http://localhost:<port>`.
 - `pnpm test:real`: end to end, after `pnpm build`: the real `/client.js` in Chromium, Firefox and
-  WebKit, the Node relay (`node/src/main.ts`, started on `RELAY_PORT`, default 8788, wildcard with
+  WebKit, the Node relay (`node/src/main.ts`, on a free port or `RELAY_PORT`, wildcard with
   `ORIGIN=http://{slot}.localhost:<port>`), and `test/real/host.mjs`, a host on the channel
   library's host role serving a small app; `single.spec.ts` runs an owner-mode single-layout relay
   through a rebind. `RELAY_DIR` and `LINK_CLIENT_HOST` point at another relay repo or host role
-  entry, and `pnpm build --client <guest entry>` builds against another client.
+  entry (a relay that takes a same-minute rebind, contract 1 draft 3 or later), and `pnpm build --client <guest entry>` builds against another client.
+- `pnpm test:ci`: what CI runs, after `pnpm -r build`: typecheck, units, then both browser suites on
+  Chromium and WebKit (`playwright install --with-deps chromium webkit` first). Firefox stays local.

@@ -83,6 +83,24 @@ test("no overlap: the host closes 4005 before Noise and says which side needs th
   void pair
 })
 
+test("no overlap closes 4005 before any code is spent: the same code signs in once the versions meet", async () => {
+  const w = world()
+  w.runner.codes.add("c1")
+  const old = await w.guest({ versions: [0], oldestSafe: 0 })
+  const tooOld = await drive(w.clock, old.guest.signIn({ code: "c1", name: "n" }).catch((e: unknown) => e))
+  assert.equal((tooOld as { ending?: { advice: string } }).ending?.advice, "update-page")
+  const ahead = await w.guest({ versions: [9], oldestSafe: 9 })
+  const tooNew = await drive(w.clock, ahead.guest.signIn({ code: "c1", name: "n" }).catch((e: unknown) => e))
+  assert.equal((tooNew as { ending?: { advice: string } }).ending?.advice, "update-host")
+  assert.deepEqual(w.runner.spent, [], "neither refusal reached the runner's sign-in")
+  assert.ok(w.runner.codes.has("c1"))
+  // The page updated (same storage, current versions): the code still works, once.
+  const updated = await w.guest({ storage: old.storage })
+  const result = await drive(w.clock, updated.guest.signIn({ code: "c1", name: "n" }))
+  assert.equal(result.ok, true)
+  assert.deepEqual(w.runner.spent, ["c1"])
+})
+
 test("the host refuses a relay whose ready names a cap under 2.5 MiB: 4005 relay-limits", async () => {
   const w = world({ limits: { cap: 2 * 1024 * 1024 } })
   const { guest } = await w.guest()

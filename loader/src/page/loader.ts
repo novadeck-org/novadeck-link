@@ -282,8 +282,18 @@ const refresh = async (where: Where, guest: Guest, worker: ServiceWorker, state:
     )
   } catch (error) {
     clearTimeout(patience)
-    if (error instanceof BuildRefused)
-      return show({ id: "build-refused", title: "This build can't be opened", lines: [error.message], actions: [again()] })
+    // A failed build changes nothing (§6, Delivery): the last one that checked out is still
+    // current, so it stays one tap away. Not right after pairing, as nowhere else in refresh: a
+    // build from before a new pairing isn't offered in its place.
+    if (error instanceof BuildRefused) {
+      const last = !fresh && state.current !== null
+      return show({
+        id: "build-refused",
+        title: "This build can't be opened",
+        lines: [error.message, ...(last ? ["The version you used last still works."] : [])],
+        actions: [...(last ? [{ label: "Open the last version", primary: true, run: goApp }] : []), { ...again(), primary: !last }],
+      })
+    }
     const { kind, ending } = linkErrorOf(error)
     if (kind === "unpaired" || ending?.advice === "unpaired") {
       await guest.forget().catch(() => undefined)
