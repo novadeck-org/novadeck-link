@@ -3,14 +3,31 @@
 // package's dist/serve.js, and stops it (its own process only).
 import { spawn } from "node:child_process"
 import { mkdtempSync } from "node:fs"
+import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..")
 
-/** `RELAY_DIR` is the repo holding node/ (default: this one). */
-export const startRelay = async ({ port, layout = "wildcard", secret }) => {
+/** A port free on every interface the relay listens on (`::`), chosen before it starts: the relay's
+ * ORIGIN setting names it. */
+const freePort = () =>
+  new Promise((resolve, reject) => {
+    const server = createServer()
+    server.on("error", reject)
+    server.listen(0, "::", () => {
+      const { port } = server.address()
+      server.close(() => resolve(port))
+    })
+  })
+
+/**
+ * `RELAY_DIR` is the repo holding node/ (default: this one). `port` defaults to `RELAY_PORT`, else
+ * a free one; the answer says which.
+ */
+export const startRelay = async ({ port: given, layout = "wildcard", secret } = {}) => {
+  const port = given ?? (process.env.RELAY_PORT ? Number(process.env.RELAY_PORT) : await freePort())
   const repo = process.env.RELAY_DIR ?? join(root, "..")
   const env = {
     PATH: process.env.PATH,
@@ -39,6 +56,7 @@ export const startRelay = async ({ port, layout = "wildcard", secret }) => {
     child.on("exit", (code) => reject(new Error(`the relay exited (${code}):\n${output}`)))
   })
   return {
+    port,
     output: () => output,
     stop: () =>
       new Promise((resolve) => {

@@ -127,6 +127,9 @@ export class Slot {
   private openTokens: number;
   private openAt: number;
   private binding: Binding | null | undefined = undefined;
+  /** Whether a host was ever admitted on this slot: kept, and written once (§1.11, new slots). Read
+   *  only when a host comes, so the slot's other wakes cost no storage read. */
+  private known: boolean | undefined = undefined;
 
   constructor(platform: Platform, settings: Settings) {
     this.p = platform;
@@ -204,6 +207,7 @@ export class Slot {
     this.woke = true;
     this.alarmAt = await this.p.getAlarm();
     if (this.s.layout === "single") this.binding = (await this.p.get<Binding | null>("binding")) ?? null;
+    const hadControl = this.control() !== null;
     for (const s of this.p.sockets()) {
       const a = att(s);
       if (!a || a.v !== V) {
@@ -220,6 +224,11 @@ export class Slot {
     for (const { s, a } of this.live()) {
       if ((a.role === "data" || (a.role === "guest" && a.state === "spliced")) && !this.peerOf(a)) this.shut(s, 4008, "lost");
     }
+    // A control socket closed here (a changed secret) went like any other: its reservations are
+    // void and its queued guests wait again (§1.4). Its own close event comes marked gone, so it
+    // won't do this.
+    // Under drain, settle() closes them all 4007 instead.
+    if (hadControl && !this.control() && !this.s.drained) this.controlGone();
   }
 
   /** Every event ends here: drain, liveness, deadlines, the queue, then the alarm. */
@@ -351,6 +360,14 @@ export class Slot {
       if (a.instance === adm.instance && (a.nonce === adm.nonce || adm.minute < a.minute)) {
         return { kind: "refuse", status: 409, reason: "replay" };
       }
+    }
+
+    // Check 9: the switch that refuses new slots (wildcard only, §1.11). Known slots carry on.
+    if (this.s.layout === "wildcard" && this.known === undefined) this.known = (await this.p.get<boolean>("known")) === true;
+    if (this.s.layout === "wildcard" && !this.known) {
+      if (!this.s.newSlots) return { kind: "refuse", status: 503, reason: "new-slots" };
+      this.known = true;
+      await this.p.put("known", true);
     }
 
     let rebound = false;

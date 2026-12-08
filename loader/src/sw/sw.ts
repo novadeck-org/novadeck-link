@@ -68,16 +68,20 @@ const fileIn = (state: Kept, id: string, path: string): ManifestFile | undefined
 }
 
 // Drops builds no open page runs and that aren't current, and pages that have closed.
-const prune = async (state: Kept): Promise<Kept> => {
+// What the state keeps once no live page needs a build, and a sweep that deletes the rest. The
+// state is saved before the sweep, so a failed save never leaves the current build without files.
+const prune = async (state: Kept): Promise<{ kept: Kept; sweep: () => Promise<void> }> => {
   const open = new Set((await self.clients.matchAll({ type: "all", includeUncontrolled: true })).map((c) => c.id))
   const clients = Object.fromEntries(Object.entries(state.clients).filter(([id]) => open.has(id)))
   const used = new Set([...Object.values(clients), ...(state.current ? [state.current] : [])])
   const builds = Object.fromEntries(Object.entries(state.builds).filter(([id]) => used.has(id)))
-  for (const name of await caches.keys()) {
-    if (name.startsWith("nd-build-") && !used.has(name.slice("nd-build-".length))) await caches.delete(name)
+  const sweep = async () => {
+    for (const name of await caches.keys()) {
+      if (name.startsWith("nd-build-") && !used.has(name.slice("nd-build-".length))) await caches.delete(name)
+    }
+    for (const id of files.keys()) if (!used.has(id)) files.delete(id)
   }
-  for (const id of files.keys()) if (!used.has(id)) files.delete(id)
-  return { ...state, clients, builds }
+  return { kept: { ...state, clients, builds }, sweep }
 }
 
 const redirect = (to: string): Response => Response.redirect(new URL(to, self.location.origin).href, 302)
@@ -207,7 +211,9 @@ const activate = async (message: Extract<ToWorker, { type: "activate" }>): Promi
     current: message.id,
     builds: { ...state.builds, [message.id]: manifest },
   }
-  await save(await prune(state))
+  const { kept, sweep } = await prune(state)
+  await save(kept)
+  await sweep()
   return { type: "activated", id: message.id }
 }
 

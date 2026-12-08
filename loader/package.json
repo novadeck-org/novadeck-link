@@ -16,7 +16,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.sw.json && tsc --noEmit -p tsconfig.test.json",
     "test": "vitest run",
     "test:e2e": "node scripts/build.mjs --stub && playwright test",
-    "test:real": "playwright test -c playwright.real.config.ts"
+    "test:real": "playwright test -c playwright.real.config.ts",
+    "test:ci": "pnpm typecheck && pnpm test && pnpm test:e2e --project chromium --project webkit && pnpm test:real --project chromium --project webkit"
   },
   "dependencies": {
     "jsqr": "1.4.0"

@@ -26,7 +26,7 @@ export const channelVersions: readonly number[]      // what this build speaks: 
 export const oldestSafeVersion: number                // 1
 
 export const Close = {
-  offline: 4000, busy: 4001, unknownPhone: 4002, notThisRelay: 4003, replaced: 4004,
+  normal: 1000, away: 1001, offline: 4000, busy: 4001, unknownPhone: 4002, notThisRelay: 4003, replaced: 4004,
   update: 4005, limit: 4006, drained: 4007, lost: 4008,
 } as const
 
@@ -51,14 +51,27 @@ export type Ending = {
   readonly retryAfterMs?: number
 }
 export function adviseClose(code: number, reason: string, opened: boolean): Ending
+/** A reason's detail word and its `key=value` words. */
+export function parseReason(reason: string): { word: string; params: Map<string, string> }
+
+export function b64u(bytes: Uint8Array): string             // base64url, no padding
+export function fromB64u(text: string): Uint8Array | null   // null for anything else
+export function deviceIdOf(publicKey: Uint8Array): string   // 22-char b64u device id (below)
 ```
 
 Reasons follow contract 1 §1.8: a detail word, then `key=value` words; `retry=<s>` becomes
-`retryAfterMs`. The library's own closes: `4008 heartbeat`, `4008 no-progress`, `4008 replaced`
-(an older connection named by `replaces`), `4001 device-limit`, `4005 update-page` /
-`4005 update-host` (said from the guest's side), `4005 relay-limits` (the host refused the relay's
-`ready` limits, contract 1 §1.7: advice `not-this-relay`), `4006 size`, `4006 budget retry=<s>`,
-`4006 protocol` (a framing or credit violation), `4002 revoked`.
+`retryAfterMs`. The library's own closes:
+- `4008 heartbeat` (silence, or a nonce unanswered at 120 s), `4008 proof` (the host: a nonce
+  answered with a bad signature; the guest: its key failed to sign an answer), `4008 no-progress`, `4008 timeout` (no Noise, mode or proof within its 10 s),
+  `4008 replaced` (an older connection named by `replaces`);
+- `4001 device-limit`;
+- `4005 update-page` / `4005 update-host` (said from the guest's side), `4005 relay-limits` (the
+  host refused the relay's `ready` limits, contract 1 §1.7: advice `not-this-relay`);
+- `4006 size`, `4006 budget retry=<s>`, `4006 protocol` (a framing or credit violation),
+  `4006 handshake` (Noise failed), `4006 error` (the host's `wire` callback threw);
+- `4002 revoked` (`closeDevice`), `4002 signed-out` (after a bootstrap `sign-out`);
+- `1000 aborted` (a `Waits.signal` fired), `1000` with no reason (`close()`), `1001 off`
+  (`closeAll`'s default).
 
 `opened` is false for a socket that never reached `ready` (a browser reports those as 1006 too).
 
@@ -98,6 +111,7 @@ pin. **Throws** `LinkError`:
 - `pin-mismatch`: the slot has a pin and `hostKey` differs. The link is refused.
 - `unpaired`: no `hostKey` and no pin.
 - `storage`: IndexedDB can't be opened (private mode, blocked).
+- `bad-link`: `origin` isn't an origin, or `hostKey` isn't a 32-byte key.
 
 The pin is written by the library only after a Noise handshake with the candidate key succeeds
 against this slot and origin. A failed knock or handshake leaves the pin as it was.
@@ -160,8 +174,9 @@ export function deleteStorage(): Promise<void>
  *  "ready" (so a paired page can open its cached app while the computer is away), `signal` aborts. */
 export type Waits = {
   readonly signal?: AbortSignal | undefined
-  readonly onState?: ((state: "connecting" | "waiting" | "ready") => void) | undefined
+  readonly onState?: ((state: PrepareState) => void) | undefined
 }
+export type PrepareState = "connecting" | "waiting" | "ready"
 
 export class LinkError extends Error { readonly kind: LinkErrorKind; readonly ending: Ending | undefined }
 export type LinkErrorKind = "pin-mismatch" | "unpaired" | "storage" | "aborted" | "ended" | "handshake" | "bad-link" | "protocol"
@@ -183,6 +198,27 @@ export type SignInResult =
   | { readonly ok: false; readonly reason: "bad-proof" }  // only a bug would cause it
 ```
 
+What each `LinkError` kind means, and which calls throw it:
+
+| Kind | Means | Thrown by |
+| --- | --- | --- |
+| `bad-link` | `origin` or `hostKey` is malformed | `openGuest` |
+| `pin-mismatch` | the slot has a pin and the link's `hostKey` differs | `openGuest` |
+| `unpaired` | no pin (`openGuest`); no device here; or the computer refused the pending device's `hello` (the pending key is dropped). Pair again. | `openGuest`, `connect`, `bootstrap`, `fetchBuild` |
+| `storage` | IndexedDB failed, on open or on any read or write | every call but `prepare` |
+| `aborted` | the call's `signal` fired | `prepare`, `connect`, `signIn`, `settle`, `bootstrap`, `fetchBuild` |
+| `ended` | the socket or connection ended first; `.ending` says why and what to do. A pending device whose `hello` couldn't reach the computer is kept, and `connect`/`bootstrap` throw this with that Ending. | `prepare`, `connect`, `signIn`, `settle`, `bootstrap`, `fetchBuild` |
+| `handshake` | the Noise handshake failed: the relay paired this knock with a host that doesn't hold the key | `connect`, `signIn`, `settle`, `bootstrap`, `fetchBuild` |
+| `protocol` | the computer's answer broke contract 2: a `hello` refused other than `unknown`/`refused` (`bootstrap`), or a manifest or file that doesn't check out (`fetchBuild`). A malformed envelope closes the connection 4006 instead (`ended`). | `bootstrap`, `fetchBuild` |
+
+`settle` returns null rather than throwing `ended` when the computer can't be reached. `signOut`
+throws only `storage`: it deletes the device here whatever happens, and `told` says whether the
+computer heard. `device` and `forget` throw only `storage`.
+
+A computer that was rebound to a new host key doesn't show up as `handshake`. While it's online,
+the relay refuses the old key's knock with 4002 at once (`ended`, advice `unpaired`). While it's
+offline, the relay can't tell: `waiting`, then 4000 `offline` after 10 minutes.
+
 **`signIn` does the design's whole lost-answer order itself** (§2):
 1. A pending key from an earlier try with the **same code** is tried with `hello` first (the same
    `verify` as `wire`); signed in → done; refused → the key is dropped. *Departs from the design,
@@ -194,25 +230,27 @@ export type SignInResult =
 
 A **different** code always gets a fresh key. If this origin already has an active device,
 `signIn` sends `replaces` with it, and deletes the old one here once the new one is signed in.
-Throws `LinkError` kinds: `aborted`, `ended` (with `.ending: Ending`), `pin-mismatch`, `storage`.
+Throws `LinkError` kinds: `aborted`, `ended` (with `.ending: Ending`), `handshake`, `storage`.
 
 ```ts
 export interface WireConnection {
   /** Shaped like `@novadeck/wire`'s Channel: give it to the wire client as is.
    *  Text arrives as `string`, binary as `ArrayBuffer`. */
-  readonly channel: {
-    readonly open: boolean
-    send(message: string | Uint8Array<ArrayBuffer>): void
-    listen(receive: (data: unknown) => void): void
-    readonly closed: Promise<void>
-    close(): void
-  }
+  readonly channel: WireChannel
   /** Put this in `wire.handshake {token}`. It proves the device key over this connection. */
   readonly token: string
   readonly deviceId: string
   readonly version: number
   /** Settles once, when the connection ends, with what to do next. */
   readonly ended: Promise<Ending>
+}
+
+export type WireChannel = {
+  readonly open: boolean
+  send(message: string | Uint8Array<ArrayBuffer>): void
+  listen(receive: (data: unknown) => void): void
+  readonly closed: Promise<void>
+  close(): void
 }
 ```
 
@@ -224,8 +262,12 @@ export interface WireConnection {
 - `channel.send` never throws for size. A message over 256 KiB (the host's receive limit) ends
   the connection with 4006.
 - `channel.close()` sends an authenticated close (1000) and closes the socket.
-- `connect` throws `LinkError` kinds: `unpaired` (no device, or the pending one didn't settle),
-  `aborted`, `ended` (with `.ending`), `pin-mismatch`.
+- `connect` throws `LinkError` kinds: `unpaired` (no device, or the computer refused the pending
+  one), `aborted`, `ended` (with `.ending`, also when a pending device couldn't reach the computer:
+  it's kept), `handshake`, `storage`.
+- The host's verdicts on a connection come **after** `connect` resolves, on `ended`: 4002
+  `revoked`/`signed-out` (advice `unpaired`), 4001 `device-limit` (`too-many-tabs`, a fifth tab),
+  4008 `heartbeat`/`replaced`, and the rest. Read `ended`, not only `channel.closed`.
 
 ```ts
 export interface BootstrapSession {
@@ -280,7 +322,8 @@ export function slotOf(slotPublicKey: Uint8Array): string        // lowercase ba
 export function knockOf(hostPublicKey: Uint8Array): Uint8Array   // SHA-256("novadeck-tunnel knock" || key)
 
 /** The `Novadeck-Tunnel-Admit` header value (contract 1's layout), signed with the slot key. */
-export function admissionHeader(options: {
+export function admissionHeader(options: AdmissionOptions): string
+export type AdmissionOptions = {
   readonly slotKey: Uint8Array | { secretKey: Uint8Array; publicKey: Uint8Array }  // seed, or the pair
   readonly hostPublicKey: Uint8Array
   readonly origin: string                 // the slot's origin
@@ -289,7 +332,7 @@ export function admissionHeader(options: {
   readonly secret?: Uint8Array | string   // owner mode; UTF-8 if a string
   readonly rebind?: { readonly expected: string | null }   // the new slot is always this slot
   readonly nonce?: Uint8Array             // 16 bytes; random when left out (tests pass one)
-}): string
+}
 ```
 
 The layout is contract 1 §1.4, checked against `contract-tests/vectors/r1.json`. The runner keeps
@@ -327,12 +370,14 @@ export type HostOptions = {
 
 /** The documented dial for Node hosts: `ws` with a 2 s closeTimeout and no compression. */
 export function wsDial(WebSocket: WsClass, closeTimeoutMs?: number): NonNullable<HostOptions["dial"]>
+/** `ws`'s WebSocket class, as far as `wsDial` uses it (the library doesn't depend on `ws`). */
+export type WsClass = new (url: string, options: { headers: Record<string, string>; closeTimeout: number; perMessageDeflate: boolean }) => unknown
 
 export interface Host {
   /** The relay sent `open <token>`. `busy`: the runner sends `busy <token>` on its control
    *  socket. `dialing`: the library dials `/r1/data` with the token in the header. */
   open(pairToken: string): "dialing" | "busy"
-  /** Connections, by mode, and per device. */
+  /** Connections, by mode (and those still before their mode). */
   readonly count: { readonly wire: number; readonly bootstrap: number; readonly pending: number }
   /** End a device's connections (revocation path). Default 4002 "revoked". */
   closeDevice(deviceId: string, code?: number, reason?: string): void
@@ -344,8 +389,13 @@ export interface Host {
 **Lifecycle the library enforces itself**, per connection: 10 s from `ready` to Noise and the
 mode; 10 s more to the wire proof (`bind`) or bootstrap `sign-in`/`hello`; then the heartbeat
 (20 s beat on one slot-wide timer, a nonce every fifth tick, 120 s answer deadline, 60 s
-silence: 4008 `heartbeat`). At most 4 wire connections per device (4001 `device-limit`), with
-`replaces` honoured. Credit, the window, pacing below the relay's `ready` rate and burst, the
+silence: 4008 `heartbeat`). The nonce count starts at authentication, and a nonce goes on every
+fifth tick counted from the last one sent, with one outstanding at a time: a fifth tick that comes
+before the answer sends a plain keepalive, and the next nonce waits for the next fifth tick after
+the answer. A bootstrap session held open beats the same way. At most 4 wire
+connections per device (4001 `device-limit`, never displacing a live one); bootstrap connections
+don't count. `replaces` closes only the named connection of the same device (4008 `replaced`), and
+a name the host doesn't know closes nothing. Credit, the window, pacing below the relay's `ready` rate and burst, the
 no-progress deadline, and receipts. A relay whose `ready` names an unacked cap under 2.5 MiB is
 refused with `4005 relay-limits`, as is one whose `ready` lacks `cap`, `rate` or `burst`
 (event `relay-limits`; contract 1 draft 2, §1.7).
@@ -363,7 +413,8 @@ export interface HostWireConnection {
    *  (65 bytes). Pure: no state changes. */
   checkToken(token: string, publicKeyFor: (deviceId: string) => Uint8Array | undefined): KeyProof | null
   /** Bind the proven device: starts the heartbeat with its key, applies `replaces` and the
-   *  per-device limit. False: refused with 4001 `device-limit`, and the connection is closing.
+   *  per-device limit. False: refused with 4001 `device-limit` (the connection is closing), or the
+   *  connection has ended, or it's already bound to a different device or key.
    *  Idempotent for the same device. Synchronous, so it fits inside `verify`. */
   bind(proof: KeyProof): boolean
   close(code?: number, reason?: string): void
@@ -406,7 +457,9 @@ export type BootstrapHandlers = {
   manifest(deviceId: string): Manifest | Promise<Manifest>
   /** Real paths, no hidden files: the runner's own file serving. Undefined → not found. */
   file(deviceId: string, path: string): Uint8Array | undefined | Promise<Uint8Array | undefined>
-  /** Revoke this device (the library then ends its connections via the runner's closeDevice). */
+  /** Revoke this device. Called once the `ok` reply is written (or after 10 s); when it returns,
+   *  the library closes this connection with 4002 `signed-out`. The runner ends the device's
+   *  other connections with `closeDevice`. */
   signOut(deviceId: string): void | Promise<void>
 }
 
@@ -459,7 +512,67 @@ export type HostEvent =
 - Revocation calls `host.closeDevice(id)`; turning off calls `host.closeAll()`.
 - The control socket: send `busy <token>` when `open` answers `busy`.
 
+## Tests and other runtimes
+
+Options the page and the runner leave out, for tests (a virtual clock, a simulated relay) and for
+runtimes without IndexedDB or a global WebSocket:
+
+```ts
+// GuestOptions, beyond the above:
+readonly storage?: GuestStorage                       // default: IndexedDB (`novadeck-link`)
+readonly clock?: Clock                                // default: Date.now and setTimeout
+readonly webSocket?: (url: string) => WebSocketLike   // default: the global WebSocket
+readonly versions?: readonly number[]                 // default: channelVersions
+readonly oldestSafe?: number                          // default: oldestSafeVersion
+readonly maxReceive?: number                          // default: 40 MiB, a wire message from the host
+
+// HostOptions, beyond the above:
+readonly clock?: Clock
+
+// From the guest entry (Clock and WebSocketLike from the host entry too):
+export function memoryStorage(): GuestStorage         // pins and devices in memory
+export interface GuestStorage {                       // pins per slot, device records per origin
+  getPin(slot: string): Promise<PinRecord | undefined>
+  setPin(record: PinRecord): Promise<void>
+  deletePin(slot: string): Promise<void>
+  devices(origin: string): Promise<DeviceRecord[]>
+  putDevice(record: DeviceRecord): Promise<void>
+  deleteDevice(id: string): Promise<void>
+}
+
+export type PinRecord = { readonly slot: string; readonly hostKey: Uint8Array; readonly pinnedAt: number }
+export type DeviceRecord = {
+  readonly id: string
+  readonly origin: string
+  readonly state: "active" | "pending"
+  readonly name: string
+  readonly createdAt: number
+  readonly publicKey: Uint8Array
+  readonly privateKey: CryptoKey                      // non-extractable ECDSA P-256
+  readonly codeHash?: Uint8Array                      // SHA-256 of the code a pending key was made for
+}
+
+export type Clock = { now(): number; setTimeout(fn: () => void, ms: number): unknown; clearTimeout(timer: unknown): void }
+export type WebSocketLike = {                         // what the browser's and `ws`'s WebSocket share
+  readonly readyState: number
+  binaryType: string
+  readonly bufferedAmount: number
+  send(data: string | Uint8Array<ArrayBuffer>): void
+  close(code?: number, reason?: string): void
+  addEventListener(type: "open", listener: () => void): void
+  addEventListener(type: "close", listener: (event: { code: number; reason: string }) => void): void
+  addEventListener(type: "error", listener: () => void): void
+  addEventListener(type: "message", listener: (event: { data: unknown }) => void): void
+}
+```
+
+`GuestStorage`'s records hold a non-extractable `CryptoKey`; a custom store must keep it as is.
+
 ## Versioning
 
 `apiVersion` (guest) changes only on a breaking change to this file. Additions keep it.
 The channel's own version (`channelVersions`) is negotiated on the wire (contract 2), separately.
+
+The package's own version (`package.json`) is semver, and a release is a `client-v<version>` tag on
+main: the "Publish client" workflow tests the packed tarball and publishes that file to npm, once
+the repository has an `NPM_TOKEN` secret.

@@ -227,3 +227,40 @@ test("M3: the runner's own replaces refusal comes before the code: bad-proof, no
   assert.deepEqual(w.runner.spent.filter((c) => c === "again"), ["again"])
   assert.ok(w.runner.devices.has(first.id), "the unreplaceable row stays on the computer")
 })
+
+test("storage that fails, on a write or a read, is LinkError `storage` from signIn and forget", async () => {
+  const w = world()
+  const broken = memoryStorage()
+  broken.putDevice = () => Promise.reject(new DOMException("quota", "QuotaExceededError"))
+  const { guest } = await w.guest({ storage: broken })
+  w.runner.codes.add("c")
+  const write = await drive(w.clock, guest.signIn({ code: "c", name: "n" }).catch((e: unknown) => e))
+  assert.ok(write instanceof LinkError && write.kind === "storage", String(write))
+  assert.equal(w.runner.codes.has("c"), true, "nothing was sent: no code spent")
+
+  const storage = memoryStorage()
+  const paired = await w.guest({ storage })
+  await pair(w, paired.guest)
+  storage.deletePin = () => {
+    throw new Error("IndexedDB went away")
+  }
+  const forgot = await paired.guest.forget().catch((e: unknown) => e)
+  assert.ok(forgot instanceof LinkError && forgot.kind === "storage", String(forgot))
+})
+
+test("a pending device that can't reach its computer: connect throws `ended` with why, and the key is kept", async () => {
+  const w = world()
+  const { guest } = await w.guest()
+  w.runner.codes.add("c1")
+  w.runner.loseNextAnswer = true
+  await drive(w.clock, guest.signIn({ code: "c1", name: "phone" }).catch(() => null))
+  const pending = await guest.device()
+  assert.equal(pending?.state, "pending")
+  // The computer was rebound to a new key: the relay refuses this one's knock with 4002.
+  w.relay.knock = b64u(knockOf(generateHostKey().publicKey))
+  const r = await drive(w.clock, guest.connect().catch((e: unknown) => e))
+  assert.ok(r instanceof LinkError && r.kind === "ended", String(r))
+  assert.deepEqual([r.ending?.code, r.ending?.advice], [4002, "unpaired"])
+  assert.deepEqual(await guest.device(), pending, "the pending key is kept for a later settle")
+  assert.equal(await drive(w.clock, guest.settle()), null, "settle() still says: not settled")
+})

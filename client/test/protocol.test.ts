@@ -3,68 +3,11 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { b64u, utf8, type Bytes } from "../src/bytes.ts"
-import { decodeFrame, encodeAnswer, encodeClose, encodeCredit, encodeData, encodeKeepalive, encodeMode, type Frame } from "../src/frames.ts"
-import { initiate } from "../src/handshake.ts"
-import { knockOf } from "../src/host/keys.ts"
-import { deviceIdOf, encodeToken, wireMessage } from "../src/proofs.ts"
-import { RelaySocket } from "../src/relay.ts"
-import { drive, slot, origin, world, type World } from "./fixture.ts"
-
-const newKey = async () => {
-  const pair = (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"])) as CryptoKeyPair
-  const publicKey = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey))
-  return { publicKey, privateKey: pair.privateKey, id: deviceIdOf(publicKey) }
-}
-
-/** A guest built by hand: knock, `ready`, negotiation and Noise as the library does them; after
- *  that, the test writes frames itself. */
-const rawGuest = async (w: World) => {
-  const socket = new RelaySocket(w.relay.guestSocket(`wss://${slot}.novadeck.link/r1/guest`))
-  const ready = new Promise<void>((resolve) => socket.onText((t) => t.startsWith("ready") && (socket.markReady(), resolve())))
-  socket.onOpen(() => socket.sendText(`knock ${b64u(knockOf(w.hostPublicKey))}`))
-  await drive(w.clock, ready)
-  const established = await drive(
-    w.clock,
-    initiate(socket, { hostKey: w.hostPublicKey, slot, origin, versions: [1], oldestSafe: 1, clock: w.clock, timeoutMs: 10_000 }),
-  )
-  const t = established.transport
-  const received: Bytes[] = []
-  const counted = { data: 0 }
-  const frames: Frame[] = []
-  socket.onBinary((b) => {
-    received.push(b)
-    const frame = decodeFrame(t.receive.open(b))
-    if (frame) frames.push(frame)
-    if (frame?.type === "data") counted.data += b.length
-  })
-  const closed = new Promise<{ code: number; reason: string }>((resolve) => socket.onClose((c) => resolve({ code: c.code, reason: c.reason })))
-  return {
-    socket,
-    handshakeHash: established.handshakeHash,
-    received,
-    counted,
-    frames,
-    closed,
-    write: (plain: Bytes) => socket.sendBinary(t.send.seal(plain)),
-    text: (s: string) => {
-      const bytes = utf8(s)
-      socket.sendBinary(t.send.seal(encodeData(true, false, false, bytes.length, bytes)))
-    },
-  }
-}
-
-/** A raw guest in wire mode, proven with a registered device key. */
-const provenRawGuest = async (w: World) => {
-  const key = await newKey()
-  w.runner.devices.set(key.id, { publicKey: key.publicKey, name: "raw" })
-  const g = await rawGuest(w)
-  g.write(encodeMode("wire"))
-  const signature = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key.privateKey, wireMessage(g.handshakeHash)))
-  g.text(JSON.stringify({ token: encodeToken({ deviceId: key.id, signature }) }))
-  await w.clock.advance(200)
-  return g
-}
+import type { Bytes } from "../src/bytes.ts"
+import { encodeAnswer, encodeClose, encodeCredit, encodeData, encodeKeepalive, encodeMode, type Frame } from "../src/frames.ts"
+import { encodeToken, wireMessage } from "../src/proofs.ts"
+import { drive, world, type World } from "./fixture.ts"
+import { newKey, provenRawGuest, rawGuest } from "./raw.ts"
 
 test("a guest that keeps sending but never answers the nonce is closed at the 120 s deadline", async () => {
   const w = world()
@@ -168,6 +111,38 @@ test("a sender blocked on a remainder too small for a fragment gives up after 60
   }
   const data = p.stats.hostWrites.slice(before).filter((x) => typeof x === "number" && x !== 17 && x !== 49 && x !== 30) // keepalives, and the close frame "no-progress"
   assert.deepEqual(data, new Array(16).fill(65535))
+  assert.deepEqual(closed, { code: 4008, reason: "no-progress" })
+  const after = w.clock.now() - start
+  assert.ok(after >= 60_000 && after <= 62_000, `after ${after} ms`)
+})
+
+test("a full window in flight with nothing queued is no stall: no-progress arms only when queued data can't advance", async () => {
+  const w = world()
+  const g = await provenRawGuest(w)
+  g.write(encodeCredit(g.counted.data))
+  await w.clock.advance(100)
+  // A message that fills the 1 MiB window to 16 bytes short (contract 2 §2.6: 16 full 65,535-byte
+  // fragments, headers 6 then 2, tags 16), too few for another fragment: all in flight, none
+  // queued, never credited.
+  const p = w.relay.pairs.at(-1)!
+  const before = p.stats.hostWrites.length
+  g.text(`one ${65535 - 16 - 6 + 15 * (65535 - 16 - 2)}`)
+  let closed: { code: number; reason: string } | null = null
+  void g.closed.then((c) => (closed = c))
+  for (let t = 0; t < 90; t++) {
+    if (t % 10 === 0) g.text("quiet")
+    await w.clock.advance(1000)
+  }
+  const data = p.stats.hostWrites.slice(before).filter((x) => typeof x === "number" && x !== 17 && x !== 49)
+  assert.deepEqual(data, new Array(16).fill(65535), "the window is full to 16 bytes")
+  assert.equal(closed, null, "90 s with a full window and an empty queue")
+  // Now data that can't advance: the deadline arms, and fires 60 s later.
+  g.text("one 300000")
+  const start = w.clock.now()
+  for (let t = 0; t < 80 && closed === null; t++) {
+    if (t % 10 === 0) g.text("quiet")
+    await w.clock.advance(1000)
+  }
   assert.deepEqual(closed, { code: 4008, reason: "no-progress" })
   const after = w.clock.now() - start
   assert.ok(after >= 60_000 && after <= 62_000, `after ${after} ms`)

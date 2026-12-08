@@ -4,10 +4,9 @@
 // sleep, and settings and the binding behave across restarts. The contract suite covers the rest
 // (RELAY_TARGET=cloudflare).
 //
-// Not covered locally: settings changed under live sockets. Every restart of `wrangler dev` drops
-// its sockets, as a deploy does on Cloudflare (a new version restarts the objects), so the core's
-// wake-time checks (a changed secret, a drain) can only be reached by sockets that outlive a
-// settings change, which neither runtime keeps. They stay as a guard, and the Node build tests them.
+// Settings changed under live sockets can't be reached here: every restart of `wrangler dev` drops
+// its sockets, where a deploy on Cloudflare leaves hibernated ones in place. live-settings.test.ts
+// covers that over a fake of the object's state, and the platform check on Cloudflare itself.
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 
