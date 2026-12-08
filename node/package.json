@@ -11,7 +11,7 @@
   "scripts": {
     "start": "node src/main.ts",
     "typecheck": "tsc -p .",
-    "test": "node --test --test-concurrency=1 'test/*.test.ts'"
+    "test": "node --test --test-concurrency=1 --test-timeout=60000 'test/*.test.ts'"
   },
   "dependencies": {
     "@novadeck-link/loader": "workspace:*",
