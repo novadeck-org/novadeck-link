@@ -196,6 +196,45 @@ test("a new build that fails its checks leaves the last one in place", async ({ 
   await expectApp(page, "build-1")
 })
 
+test("a refused new build offers the last version, which still runs", async ({ page }) => {
+  await pairA(page)
+  const broken = appBuild("build-2")
+  broken.files["asset.txt"].bytes = Buffer.from("tampered")
+  stub.state.build = broken
+  await page.goto(`${stub.origin(slotA)}/`)
+  await expect(screen(page)).toHaveAttribute("data-screen", "build-refused")
+  // The refused build left no cache behind: only build-1's.
+  expect((await page.evaluate(() => caches.keys())).filter((name) => name.startsWith("nd-build-"))).toHaveLength(1)
+  stub.state.requests = []
+  await page.getByRole("button", { name: "Open the last version" }).click()
+  await expectApp(page, "build-1")
+  // From the service worker's cache: the relay never saw /app/.
+  expect(stub.state.requests.filter((path) => path.startsWith("/app"))).toEqual([])
+})
+
+test("a refused build right after pairing again doesn't offer the build from before", async ({ page }) => {
+  await pairA(page)
+  stub.state.unreadable = true
+  await page.goto(`${stub.origin(slotA)}/`)
+  await expect(screen(page)).toHaveAttribute("data-screen", "computer-changed")
+  stub.state.unreadable = false
+  await page.getByRole("button", { name: "Pair again" }).click()
+  await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+  const broken = appBuild("build-2")
+  broken.files["asset.txt"].bytes = Buffer.from("tampered")
+  stub.state.build = broken
+  await page.goto(linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+  await expect(screen(page)).toHaveAttribute("data-screen", "build-refused")
+  await expect(page.getByRole("button", { name: "Open the last version" })).toHaveCount(0)
+})
+
+test("a refused first build has no last version to offer", async ({ page }) => {
+  stub.state.build = appBuild("bad", { policy: false })
+  await page.goto(linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+  await expect(screen(page)).toHaveAttribute("data-screen", "build-refused")
+  await expect(page.getByRole("button", { name: "Open the last version" })).toHaveCount(0)
+})
+
 test.describe("what the relay and the computer say", () => {
   test("a relay that isn't set up says so", async ({ page }) => {
     stub.state.configured = false
