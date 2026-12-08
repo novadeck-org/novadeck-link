@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// §1.9, §1.11, §1.12: drain, owner mode, unconfigured, and the single layout's binding.
+// §1.9, §1.11, §1.12: drain, owner mode, unconfigured, the single layout's binding, and the switch
+// that refuses new slots.
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import { computer, dial, DOMAIN, get, Guest, Host, hostName, pair, SECRET, Sock, startRelay, type Computer, type Relay } from "../src/harness.ts";
+import { computer, dial, DOMAIN, get, Guest, Host, hostName, OPEN_WILDCARD, pair, SECRET, Sock, startRelay, type Computer, type Relay } from "../src/harness.ts";
 
 const FAST = { TEST_TIMESCALE: "10", IP_RATE: "1000000" };
 
@@ -218,5 +219,57 @@ describe("single layout (owner mode, one origin)", () => {
   it("a stranger's socket on a single origin gets nothing", async () => {
     const s = new Sock(relay, HOST, "/r1/host", {});
     assert.equal((await s.refused).status, 400);
+  });
+});
+
+describe("no new slots (NO_NEW_SLOTS=1, wildcard)", () => {
+  let relay: Relay;
+  before(async () => (relay = await startRelay(OPEN_WILDCARD)));
+  after(() => relay.stop());
+  const version = async (c: Computer) => JSON.parse((await get(relay, hostName(c), "/version")).text);
+
+  it("a slot admitted before carries on; a new slot's host is refused 503 new-slots; lifting it admits the new one", async () => {
+    const known = computer();
+    const fresh = computer();
+    const h = new Host(relay, known);
+    await h.opened;
+    h.close();
+    await h.closed;
+    assert.equal((await version(known)).newSlots, true);
+
+    await relay.restart({ ...OPEN_WILDCARD, NO_NEW_SLOTS: "1" });
+    assert.equal((await version(known)).newSlots, false);
+    const again = new Host(relay, known);
+    await again.opened;
+    const p = await pair(relay, again, known);
+    // Refused, and the refusal doesn't make it known: a second try is refused too.
+    for (const _ of [1, 2]) {
+      const r = await new Host(relay, fresh).refused;
+      assert.equal(`${r.status} ${r.reason}`, "503 new-slots");
+    }
+    for (const s of [p.guest, p.data, again]) s.close();
+
+    await relay.restart(OPEN_WILDCARD);
+    const now = new Host(relay, fresh);
+    await now.opened;
+    now.close();
+  });
+});
+
+describe("no new slots is ignored in the single layout", () => {
+  let relay: Relay;
+  const HOST = "relay.example.workers.dev";
+  before(async () => (relay = await startRelay({ ...FAST, MODE: "owner", ADMIT_SECRET: SECRET, NO_NEW_SLOTS: "1" })));
+  after(() => relay.stop());
+
+  it("an unbound relay takes its first slot, and /version says newSlots: true", async () => {
+    const c = computer();
+    const h = new Host(relay, c, { host: HOST, origin: `https://${HOST}`, secret: SECRET });
+    await h.opened;
+    const v = JSON.parse((await get(relay, HOST, "/version")).text);
+    assert.equal(v.layout, "single");
+    assert.equal(v.slot, c.slot);
+    assert.equal(v.newSlots, true);
+    h.close();
   });
 });
