@@ -10,13 +10,13 @@ import { startHost } from "./host.mjs"
 // @ts-expect-error: plain JS modules.
 import { startRelay } from "./relay.mjs"
 
-const port = Number(process.env["RELAY_PORT"] ?? 8788)
-const origin = `http://localhost:${port}`
 const secret = randomBytes(32).toString("base64url")
 
-let relay: { stop: () => Promise<void>; output: () => string }
+let relay: { port: number; stop: () => Promise<void>; output: () => string }
+let origin: string
 test.beforeAll(async () => {
-  relay = await startRelay({ port, layout: "single", secret })
+  relay = await startRelay({ layout: "single", secret })
+  origin = `http://localhost:${relay.port}`
 })
 test.afterAll(async () => {
   await relay?.stop()
@@ -28,7 +28,6 @@ const expectApp = async (page: Page, label: string) => {
 }
 
 test("pairs with the bound computer, and is cleared when the relay is rebound", async ({ page }) => {
-  test.setTimeout(150_000)
   const first = await startHost({ relay: origin, originOf: () => origin, build: appBuild("first"), secret })
   try {
     await page.goto(first.invite().link)
@@ -36,9 +35,8 @@ test("pairs with the bound computer, and is cleared when the relay is rebound", 
   } finally {
     await first.stop()
   }
-  // A second computer of the same owner takes the relay over ("Use this relay for this computer").
-  // The relay takes a rebind only in a later minute than the binding's (relay/src/slot.ts).
-  await new Promise((resolve) => setTimeout(resolve, 61_000 - (Date.now() % 60_000)))
+  // A second computer of the same owner takes the relay over ("Use this relay for this computer"),
+  // in the same minute: a fresh admission nonce is enough (contract 1 draft 3).
   const second = await startHost({ relay: origin, originOf: () => origin, build: appBuild("second"), secret, rebind: { expected: first.slot } })
   try {
     await page.reload()
