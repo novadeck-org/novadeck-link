@@ -75,6 +75,14 @@ describe("admission", () => {
   before(async () => (relay = await startRelay(OPEN_WILDCARD)));
   after(() => relay.stop());
 
+  /** The current minute, waiting out its last 3 s first: a test that sends minutes relative to
+   *  it then can't straddle a boundary between computing a header and the relay checking it. */
+  const steadyMinute = async () => {
+    const into = Date.now() % 60_000;
+    if (into > 57_000) await sleep(60_000 - into + 50);
+    return minuteNow();
+  };
+
   const refusedWith = async (s: Sock) => {
     const r = await s.refused;
     return `${r.status} ${r.reason}`;
@@ -128,13 +136,14 @@ describe("admission", () => {
 
   it("refuses a minute off by 2 with 401 clock and gives the relay's time", async () => {
     const c = computer();
+    const m = await steadyMinute();
     for (const d of [-2, 2]) {
-      const s = new Host(relay, c, { minute: minuteNow() + d });
+      const s = new Host(relay, c, { minute: m + d });
       const r = await s.refused;
       assert.equal(`${r.status} ${r.reason}`, "401 clock");
       assert.ok(Math.abs(r.time - Date.now()) < 5000);
     }
-    const ok = new Host(relay, c, { minute: minuteNow() - 1 });
+    const ok = new Host(relay, c, { minute: m - 1 });
     await ok.opened;
     ok.close();
   });
@@ -165,9 +174,10 @@ describe("admission", () => {
 
   it("refuses an older admission from the same instance with 409 replay", async () => {
     const c = computer();
-    const first = new Host(relay, c, { minute: minuteNow() });
+    const m = await steadyMinute();
+    const first = new Host(relay, c, { minute: m });
     await first.opened;
-    assert.equal(await refusedWith(new Host(relay, c, { minute: minuteNow() - 1 })), "409 replay");
+    assert.equal(await refusedWith(new Host(relay, c, { minute: m - 1 })), "409 replay");
     first.close();
   });
 
