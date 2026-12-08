@@ -563,14 +563,14 @@ checked against them.
 ## 1.17 Running your own relay
 
 Novadeck uses its own relay unless you choose **My own** in its settings and give the relay's
-address and secret. Run your own in **owner mode**: it admits only hosts that know its secret
+address (one origin, `https` except for a local try, with no path and no slot) and secret. Run your own in **owner mode**: it admits only hosts that know its secret
 (§1.11). Pick one of three setups.
 
-| Setup | Computers | Address | You need |
+| Setup | Computers | Address for **My own** | You need |
 | --- | --- | --- | --- |
 | **A. Cloudflare, `workers.dev`** | one per relay (deploy again for another) | `https://novadeck-link-relay.<you>.workers.dev` | a Cloudflare account |
-| **B. Cloudflare, your own domain** | any number | `https://<slot>.<your domain>` | a domain on Cloudflare used for nothing else (the route takes every proxied name in it) |
-| **C. Node** | one (single layout) or any number (wildcard) | yours | a server, a TLS proxy, and a wildcard certificate for the wildcard layout |
+| **B. Cloudflare, your own domain** | any number | `https://<your domain>`: the domain, not a slot's | a domain on Cloudflare used for nothing else (the route takes every proxied name in it) |
+| **C. Node** | one (single layout) or any number (wildcard) | the TLS proxy's public address: the hostname (single) or the domain (wildcard) | a server, a TLS proxy, and a wildcard certificate for the wildcard layout |
 
 Common to all three:
 
@@ -585,6 +585,10 @@ Common to all three:
   `mode` you chose and the `layout`: `single` for A and the one-origin case of C, `wildcard` for B and
   the wildcard case of C. A wildcard relay answers only on slot-shaped names (26 of `[a-z2-7]`, §1.2),
   so check it on one: `curl https://aaaaaaaaaaaaaaaaaaaaaaaaaa.example.com/version`.
+- **In Novadeck,** paste the address into **My own**, with the secret beside it. Novadeck reads
+  `<address>/version`: `single` means the address is the computer's slot origin. A wildcard relay's
+  bare domain answers `404 not-a-slot`, so Novadeck reads `/version` on `<slot>.<domain>` instead,
+  which must say `wildcard`, and each computer uses its own slot's name.
 - **Changing the secret** closes the hosts admitted under the old one with `4003 secret` at their
   slot's next event (§1.11). Novadeck asks for the new secret. On Cloudflare a new secret reaches
   every running copy of the relay within about 15 s, and up to 5 minutes for a slot that's in use.
@@ -606,7 +610,8 @@ npx wrangler deploy --env=""             # the top level; prints https://novadec
 npx wrangler secret put ADMIT_SECRET --env=""     # paste the secret
 ```
 
-Wait a minute after setting the secret, then put the address and secret into Novadeck. For a second
+Wait a minute after setting the secret, then paste the address `wrangler deploy` printed into
+Novadeck > **My own**, with the secret. For a second
 computer, deploy a second relay: `npx wrangler deploy --env="" --name novadeck-link-relay-2`, then
 `npx wrangler secret put ADMIT_SECRET --env="" --name novadeck-link-relay-2`. Each name gets its own
 address and its own slot storage.
@@ -644,6 +649,7 @@ Then:
 3. Optional, against abuse: a rate-limiting rule on the zone for `/r1/` per IP, since the per-IP
    limit on Cloudflare is a rule, not code (§1.3).
 
+Paste `https://example.com` into Novadeck > **My own** (the domain, not a slot's), with the secret.
 Each computer then gets its own `https://<slot>.example.com`, the origin it signs (§1.2).
 
 ### C. Node
@@ -665,6 +671,15 @@ Put it behind a TLS proxy that passes WebSocket upgrades. Then pick a layout:
   certificate for `*.example.com`.
 - **Behind a proxy,** set `TRUST_PROXY=1` so the per-IP limit (`IP_RATE`) sees the client's address
   from `X-Forwarded-For`, and the host from `X-Forwarded-Host`.
+
+Paste the proxy's public address into Novadeck > **My own**, with the secret:
+`https://relay.example.com` for the single layout, `https://example.com` (the domain, not a slot's)
+for the wildcard one. To try it on one machine without a proxy, run the wildcard layout on
+`localhost` and use `http://localhost:8787`:
+
+```sh
+MODE=owner ADMIT_SECRET='…' DOMAIN=localhost ORIGIN='http://{slot}.localhost:8787' STATE_DIR=./state node node/src/main.ts
+```
 
 ---
 
