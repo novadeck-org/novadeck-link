@@ -148,33 +148,37 @@ describe("single layout (owner mode, one origin)", () => {
     for (const s of [p.guest, p.data, h]) s.close();
   });
 
+  // The minute of the move below, which the next tests count from: computed once, so a minute
+  // boundary crossed between tests can't make "a minute before" the binding's own minute.
+  let moved = 0;
+
   it("a rebind from the bound slot moves it; the old slot's sockets close 4003 rebound", async () => {
     const h = as(a);
     await h.opened;
     const p = await pair(relay, h, a, HOST);
     // a later minute than the first binding's, so the next tests can move it within one minute
     const { minuteNow } = await import("../src/r1.ts");
-    const hb = new Host(relay, b, { host: HOST, origin: ORIGIN, secret: SECRET, rebind: a.slot, minute: minuteNow() + 1 });
+    moved = minuteNow() + 1;
+    const hb = new Host(relay, b, { host: HOST, origin: ORIGIN, secret: SECRET, rebind: a.slot, minute: moved });
     await hb.opened;
     assert.deepEqual(await h.closedWithin(), { code: 4003, reason: "rebound" });
     assert.deepEqual(await p.guest.closedWithin(), { code: 4003, reason: "rebound" });
     assert.equal((await version()).slot, b.slot);
     // a retry of the same rebind is acknowledged (already bound to this slot)
-    const again = new Host(relay, b, { host: HOST, origin: ORIGIN, secret: SECRET, rebind: a.slot, minute: minuteNow() + 1 });
+    const again = new Host(relay, b, { host: HOST, origin: ORIGIN, secret: SECRET, rebind: a.slot, minute: moved });
     await again.opened;
     const q = await pair(relay, again, b, HOST);
     for (const s of [q.guest, q.data, again, hb]) s.close();
   });
 
   it("a rebind admission from a minute before the binding's last move: 409 replay", async () => {
-    const { minuteNow } = await import("../src/r1.ts");
-    const r = await new Host(relay, a, { host: HOST, origin: ORIGIN, secret: SECRET, rebind: b.slot, minute: minuteNow() }).refused;
+    const r = await new Host(relay, a, { host: HOST, origin: ORIGIN, secret: SECRET, rebind: b.slot, minute: moved - 1 }).refused;
     assert.equal(`${r.status} ${r.reason}`, "409 replay");
   });
 
   it("fresh rebinds in the binding's last-move minute pass; a replay of one doesn't, even after a restart", async () => {
-    const { admitHeader, minuteNow } = await import("../src/r1.ts");
-    const minute = minuteNow() + 1; // the last move's minute (above)
+    const { admitHeader } = await import("../src/r1.ts");
+    const minute = moved; // the last move's minute (above)
     const move = (c: Computer, from: string) =>
       admitHeader({ key: c.key, origin: ORIGIN, minute, knock: c.knock, instance: c.instance, rebind: from, secret: SECRET }).header;
     const toA = move(a, b.slot);
