@@ -1,5 +1,9 @@
 # The relay on Cloudflare
 
+`wrangler.jsonc` has three setups: the top level is a self-hoster's relay (owner mode, single
+layout, `workers.dev`; `../PROTOCOL.md` §1.17), `--env dev` is for local runs, and
+`--env novadeck-link` is ours.
+
 A stateless Worker front and one Durable Object per slot (the single layout uses one object), with
 hibernating sockets. The protocol code is `relay/`'s, unchanged: `src/worker.ts` only adapts it to
 the Workers runtime. Contract: `../PROTOCOL.md` (contract 1). Settings: §1.12 there, as Worker vars
@@ -10,7 +14,7 @@ loader.
 
 ```sh
 pnpm install && pnpm -r build        # the Worker bundles ../loader/dist/serve.js
-pnpm --filter @novadeck-link/relay-cloudflare dev   # wrangler dev on http://{slot}.localhost:8789
+pnpm --filter @novadeck-link/relay-cloudflare dev   # wrangler dev --env dev on http://{slot}.localhost:8789
 ```
 
 Run `wrangler dev` with a scratch `HOME`, so it writes nothing to the real one, the way the tests do.
