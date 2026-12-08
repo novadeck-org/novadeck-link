@@ -186,6 +186,26 @@ export const openGuest = async (options: GuestOptions): Promise<Guest> => {
   return new GuestImpl(options, origin, storage, hostKey, pin !== undefined)
 }
 
+/** The storage as the guest uses it: any failure, read or write, is `LinkError("storage")`. */
+const guarded = (storage: GuestStorage): GuestStorage => {
+  const wrap =
+    <A extends unknown[], R>(call: (...args: A) => Promise<R>) =>
+    (...args: A): Promise<R> =>
+      Promise.resolve()
+        .then(() => call(...args))
+        .catch(() => {
+          throw new LinkError("storage")
+        })
+  return {
+    getPin: wrap((slot) => storage.getPin(slot)),
+    setPin: wrap((record) => storage.setPin(record)),
+    deletePin: wrap((slot) => storage.deletePin(slot)),
+    devices: wrap((origin) => storage.devices(origin)),
+    putDevice: wrap((record) => storage.putDevice(record)),
+    deleteDevice: wrap((id) => storage.deleteDevice(id)),
+  }
+}
+
 type Connection = {
   readonly secure: SecureChannel
   readonly handshakeHash: Bytes
@@ -215,7 +235,7 @@ class GuestImpl implements Guest {
     this.origin = origin
     this.hostKey = hostKey
     this.#pinned = pinned
-    this.#storage = storage
+    this.#storage = guarded(storage)
     this.#clock = options.clock ?? realClock
     this.#relayUrl = options.relayUrl ?? `${origin.replace(/^http/, "ws")}/r1/guest`
   }
@@ -225,12 +245,7 @@ class GuestImpl implements Guest {
   }
 
   async #records(): Promise<{ active: DeviceRecord | undefined; pending: DeviceRecord | undefined }> {
-    let all: DeviceRecord[]
-    try {
-      all = await this.#storage.devices(this.origin)
-    } catch {
-      throw new LinkError("storage")
-    }
+    const all = await this.#storage.devices(this.origin)
     const newest = (state: "active" | "pending") =>
       all.filter((d) => d.state === state).sort((a, b) => b.createdAt - a.createdAt)[0]
     return { active: newest("active"), pending: newest("pending") }
@@ -424,18 +439,29 @@ class GuestImpl implements Guest {
     return connection
   }
 
+  /** This origin's active device, after settling a pending one with `hello`. Undefined when there's
+   *  none, or the computer refused the pending one (then it's dropped). A pending device whose
+   *  `hello` couldn't reach the computer is kept for later: that throws `ended` with its Ending. */
   async #pendingSettled(waits: Waits): Promise<DeviceRecord | undefined> {
     const { active, pending } = await this.#records()
     if (active) return active
     if (!pending) return undefined
     const result = await this.#hello(pending, waits)
     if (result.ok) return this.#promote(pending)
-    if (result.refused !== "ended") await this.#storage.deleteDevice(pending.id)
+    if (result.refused === "ended") throw new LinkError("ended", result.ending)
+    await this.#storage.deleteDevice(pending.id)
     return undefined
   }
 
   async settle(options: Waits = {}): Promise<Device | null> {
-    const record = await this.#pendingSettled(options)
+    let record: DeviceRecord | undefined
+    try {
+      record = await this.#pendingSettled(options)
+    } catch (error) {
+      // Not settled yet: the pending key is kept for the next try.
+      if (error instanceof LinkError && error.kind === "ended") return null
+      throw error
+    }
     return record ? publicDevice(record) : null
   }
 
@@ -504,13 +530,15 @@ class GuestImpl implements Guest {
   }
 
   async #hello(record: DeviceRecord, waits: Waits): Promise<
-    { ok: true } | { ok: false; refused: "unknown" | "refused" | "bad-proof" | "ended"; words?: string }
+    | { ok: true }
+    | { ok: false; refused: "unknown" | "refused" | "bad-proof"; words?: string }
+    | { ok: false; refused: "ended"; ending: Ending }
   > {
     let session: BootstrapSessionImpl
     try {
       session = await this.#openSession(undefined, waits)
     } catch (error) {
-      if (error instanceof LinkError && error.kind === "ended") return { ok: false, refused: "ended" }
+      if (error instanceof LinkError && error.kind === "ended") return { ok: false, refused: "ended", ending: error.ending ?? adviseClose(Close.lost, "", true) }
       throw error
     }
     const answer = await session.request({ op: "hello", device: record.id, signature: b64u(await sign(record.privateKey, bootstrapMessage(session.handshakeHash))) })
@@ -540,7 +568,7 @@ class GuestImpl implements Guest {
       // 1. A pending key for this same code: its answer may have been lost. Try it first.
       const hello = await this.#hello(pending, { signal, onState: options.onState })
       if (hello.ok) return { ok: true, device: publicDevice(await this.#promote(pending)) }
-      if (hello.refused === "ended") throw new LinkError("ended", adviseClose(Close.lost, "", true))
+      if (hello.refused === "ended") throw new LinkError("ended", hello.ending)
       if (hello.refused === "refused" || hello.refused === "bad-proof") {
         await this.#storage.deleteDevice(pending.id)
         return hello.refused === "refused" ? { ok: false, reason: "refused", words: hello.words ?? "" } : { ok: false, reason: "bad-proof" }
@@ -575,7 +603,7 @@ class GuestImpl implements Guest {
       const hello = await this.#hello(pending, { signal, onState: options.onState })
       if (hello.ok) return { ok: true, device: publicDevice(await this.#promote(pending)) }
       // `known-key` proved the computer holds this key: a lost connection keeps it for settle().
-      if (hello.refused === "ended") throw new LinkError("ended", adviseClose(Close.lost, "", true))
+      if (hello.refused === "ended") throw new LinkError("ended", hello.ending)
       await this.#storage.deleteDevice(pending.id)
       if (hello.refused === "refused") return { ok: false, reason: "refused", words: hello.words ?? "" }
       return { ok: false, reason: "known-key" }
