@@ -36,6 +36,8 @@ export interface Settings {
   /** SHA-256 of the secret, hex; null in open mode or with none. */
   secretHash: string | null;
   drained: boolean;
+  /** Wildcard layout: hosts of slots the relay hasn't admitted before are refused (§1.11). */
+  newSlots: boolean;
   rate: number;
   burst: number;
   cap: number;
@@ -121,6 +123,7 @@ export async function readSettings(env: Env): Promise<Settings> {
     secret,
     secretHash,
     drained: env.DRAIN === "1",
+    newSlots: env.NO_NEW_SLOTS !== "1",
     rate,
     burst,
     cap,

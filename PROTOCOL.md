@@ -15,7 +15,7 @@ contract: where they differ, this file wins, and the design is fixed to match.
 
 # Contract 1: the relay protocol (`r1`)
 
-Status: **draft 2, 12-07** (draft 1 plus a review's fixes; changelog at the end of this contract).
+Status: **draft 4, 12-08** (changelog at the end of this contract, §1.16).
 Changes after it's sent to the client and host agents go through the lead first.
 
 ## 1.1 Words
@@ -153,9 +153,11 @@ Size: the largest header (rebind with 26, a 256-byte secret) is 129 + 64 + 2 + 2
 | 6 | the signature verifies | `401 signature` |
 | 7 | owner mode: the secret equals `ADMIT_SECRET`, byte for byte, in constant time | `401 secret` |
 | 8 | not a replay: the nonce hasn't been seen for this slot (remembered until its minute can no longer pass check 5, ≤ 3 minutes, in memory, so lost on hibernation or restart); **and**, against the current control socket's own admission (kept in its attachment, so it survives hibernation), a header from the **same instance** with the same nonce or an earlier minute is refused | `409 replay` |
-| 9 | single layout: the binding (§1.9) admits this slot, applying the rebind if asked | `403 not-this-relay` / `409 conflict` / `409 replay` |
+| 9 | wildcard: the relay takes new slots, or this slot has had a host admitted before (`NO_NEW_SLOTS`, §1.11) | `503 new-slots` |
+| 10 | single layout: the binding (§1.9) admits this slot, applying the rebind if asked | `403 not-this-relay` / `409 conflict` / `409 replay` |
 
-Checks 0–8 change nothing. Only check 9 can change state (the binding), and only on a pass. Open mode
+Checks 0–8 change nothing. Only checks 9 and 10 can change state, and only on a pass: check 9 records
+the slot as known (once per slot), check 10 the binding. Open mode
 ignores any secret sent. Wildcard layout ignores the rebind (there is no binding).
 
 **On pass** the socket is accepted in state `admitted`, and only then installed:
@@ -421,6 +423,7 @@ Open mode is never single layout (§1.12).
   "burst": 4194304,
   "cap": 4194304,
   "drained": false,
+  "newSlots": true,
   "configured": true,
   "time": 1765123456789,
   "slot": null
@@ -431,6 +434,7 @@ Open mode is never single layout (§1.12).
 - `mode`: `open` or `owner` (`owner` when the setting is missing; the setting's raw value is never
   echoed, so an unknown mode shows `owner` with `configured: false`).
 - `layout`: `wildcard` or `single`.
+- `newSlots`: `false` while the relay refuses hosts of slots it hasn't admitted before (§1.11).
 - `slot`: in single layout, the bound slot or `null`; in wildcard, always `null`.
 - `time`: the relay's clock, ms.
 - Readers ignore fields they don't know.
@@ -458,6 +462,15 @@ secret's, or that has none in owner mode (a switch from open), is closed:
 - a control socket: **`4003 secret`**;
 - a pair: the host's data socket `4003 secret`, the guest `4000 offline`.
 
+**No new slots** (`NO_NEW_SLOTS=1`, wildcard layout; the switch for a slow build-up of slots, where
+drain is for an incident). A slot records that it's known at its first admitted host, once, in its
+own storage. While the switch is on, a host whose slot isn't known is refused **`503 new-slots`**
+(check 9, after the signature and secret, so only the slot key's holder learns anything from it).
+Known slots carry on as before: their hosts, guests and pairs see no change. Slots admitted before
+a relay version that records them aren't known yet, so turn the switch on only after the hosts that
+should keep working have been admitted once on such a version (every deploy readmits the online
+ones). `/version` says `newSlots: false`. Ignored in the single layout, where the binding decides.
+
 **Unconfigured** (§1.12): host admission `503 unconfigured`; a guest upgrade accepted and closed
 `4003 unconfigured`; a data upgrade `503 unconfigured`; `/version`, `/r1/state` and the loader's
 files answer with `configured: false`; everything else `503 unconfigured`.
@@ -473,6 +486,7 @@ The same names in both builds (Worker vars and secrets; environment variables fo
 | `DOMAIN` | e.g. `novadeck.link` | none | set: wildcard layout. Unset: single layout, which needs owner mode (open + single: unconfigured) |
 | `ORIGIN` | an origin | wildcard: `https://<slot>.<DOMAIN>`; single: `https://` + request host | single layout: the one origin (set it behind a proxy). Wildcard: a template with exactly one `{slot}`, for local runs (`http://{slot}.localhost:8787`). Not `http(s)://host[:port]`: unconfigured |
 | `DRAIN` | `1` or not | not | |
+| `NO_NEW_SLOTS` | `1` or not | not | wildcard layout: refuse hosts of slots not admitted before (§1.11) |
 | `RATE`, `BURST`, `CAP` | bytes | 8 MiB/s, 4 MiB, 4 MiB | `CAP` under 2.5 MiB, `RATE` or `BURST` under 64 KiB: unconfigured |
 | `COMMIT` | text | `dev` | set by CI |
 | `PORT`, `HOST`, `STATE_DIR` | Node only | 8787, 127.0.0.1, none | `STATE_DIR` keeps the single layout's binding across restarts |
@@ -495,6 +509,8 @@ access logs: the first carries the owner secret.
      once with a fresh nonce. That's how a replayed header loses the slot again. On an older socket
      it replaced itself: ignore it.
    - **`4004 replaced`:** another instance holds the slot; back off an hour and say so.
+   - **`503 new-slots`** at admission: the relay takes no new computers for now; back off an hour
+     and say so.
    - Any other close: readmit with backoff (0.5–3 s random first, after a 1006).
    - **Act on the close frame, not the connection's end.** Under `wrangler dev`, when the relay
      closes a socket, the close frame arrives at once but the TCP connection stays open until the
@@ -522,9 +538,6 @@ checked against them.
 
 ## 1.15 Known gaps (before open mode ships)
 
-- **The switch that refuses new slots** (design §8, "Cost control") isn't in `r1` yet: no setting, no
-  refusal, no record of known slots. It's needed before open mode ships to the public, not for the
-  thin slice.
 - **A replay of another instance's header** (seen only by TLS's far end, the relay operator) within
   its 3 minutes, on a slot that hibernated since, takes the slot with `4004` for the real host,
   which backs off an hour. The design accepts the operator's view of headers (promise A); a later
@@ -533,6 +546,11 @@ checked against them.
   platform check runs before open mode.
 
 ## 1.16 Changes
+
+**Draft 4:**
+- ⚑ Host: `503 new-slots` at admission, while a wildcard relay refuses slots it hasn't admitted
+  before (`NO_NEW_SLOTS`, §1.11, check 9): back off an hour and say so (§1.13). `/version` gains
+  `newSlots`. A slot is recorded as known at its first admitted host.
 
 **Draft 3:**
 - A rebind in the same minute as the binding's last move passes with a fresh nonce; `409 replay`
