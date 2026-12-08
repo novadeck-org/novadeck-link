@@ -7,7 +7,7 @@ import { sha256 } from "@noble/hashes/sha2.js"
 import { b64u, equal, fromB64u, fromUtf8, hex, own, utf8, type Bytes } from "../bytes.ts"
 import { decodeEnvelope, encodeEnvelope } from "../bootstrap.ts"
 import { SecureChannel, type ChannelEnd } from "../channel.ts"
-import { adviseClose, type Ending } from "../close.ts"
+import { adviseClose, parseReason, type Ending } from "../close.ts"
 import { channelVersions, Close, guest as policy, manifestMax, oldestSafeVersion } from "../constants.ts"
 import { encodeAnswer, encodeMode, type ModeName } from "../frames.ts"
 import { HandshakeError, initiate } from "../handshake.ts"
@@ -641,8 +641,10 @@ class GuestImpl implements Guest {
         const answer = await session.request({ op: "sign-out" })
         told = answer.header["ok"] === true
       } catch (error) {
-        // An end with "signed-out"/"revoked" means the computer heard it.
-        if (error instanceof LinkError && error.ending?.code === Close.unknownPhone) told = true
+        // An end with "signed-out"/"revoked" means the computer heard it. Not any 4002: the relay
+        // refuses a knock for a key the computer doesn't hold (rebound) with 4002 `unknown-phone`.
+        const ending = error instanceof LinkError ? error.ending : undefined
+        if (ending?.code === Close.unknownPhone && ["signed-out", "revoked"].includes(parseReason(ending.reason).word)) told = true
       } finally {
         session?.close()
       }

@@ -2,6 +2,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
+import { b64u } from "../src/bytes.ts"
+import { generateHostKey, knockOf } from "../src/host/index.ts"
 import { drive, pair, wire, world } from "./fixture.ts"
 
 test("pair, connect in wire mode, talk, fetch the build, sign out", async () => {
@@ -33,4 +35,16 @@ test("pair, connect in wire mode, talk, fetch the build, sign out", async () => 
   const ending = await drive(w.clock, c.ended)
   assert.equal(ending.code, 4002)
   assert.equal(ending.advice, "unpaired")
+})
+
+test("signOut against a computer rebound to a new key says it wasn't told (4002 at the knock isn't a sign-out)", async () => {
+  const w = world()
+  const { guest, storage } = await w.guest()
+  const device = await pair(w, guest)
+  w.relay.knock = b64u(knockOf(generateHostKey().publicKey))
+  const out = await drive(w.clock, guest.signOut())
+  assert.deepEqual(out, { told: false })
+  assert.deepEqual(w.runner.signOuts, [], "the computer never heard it")
+  assert.ok(w.runner.devices.has(device.id))
+  assert.equal((await storage.devices(guest.origin)).length, 0, "deleted here all the same")
 })
