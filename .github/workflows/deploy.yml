@@ -40,6 +40,12 @@ jobs:
         run: echo "::notice::No Cloudflare secrets in the novadeck-link environment, so nothing was deployed."
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.HAS_TOKEN == 'true'
+        with:
+          fetch-depth: 0
+      # Only a commit that's on main deploys, whoever pushed the tag.
+      - name: The tagged commit is on main
+        if: env.HAS_TOKEN == 'true'
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::$GITHUB_REF_NAME isn't on main"; exit 1; }
       - uses: pnpm/setup@fa36a5ef7dcdefc3a7cb25655c122e00cf6e636e # v3.1.2
         if: env.HAS_TOKEN == 'true'
         with:

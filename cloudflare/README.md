@@ -40,6 +40,16 @@ commit, then `scripts/spacing.sh` (waits until the last deployment is 10 minutes
 environment holds `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`; without them the deploy job
 stops with a notice. The token's scopes are the table below.
 
+- **Only commits on `main` deploy:** the job checks the tagged commit is on it. Who may push a
+  `relay-*` tag is the repository's settings: a tag ruleset, and a deployment-tag rule or required
+  reviewers on the `novadeck-link` environment. Keep the secrets there, not at the repository level,
+  where every workflow would see them.
+- **What it doesn't do:** the design's exemptions from the spacing, a setting-only deploy such as
+  drain and an incident's forced update or rollback, stay a manual `scripts/deploy.sh` on the
+  owner's go. A `wrangler secret put` counts as a deployment, so the next tag waits 10 minutes.
+- **Tags in quick succession:** one deploy runs at a time. A third tag while one runs and one waits
+  cancels the waiting one, and the newest deploys.
+
 ## The test deploy (only on the owner's go)
 
 Open mode, wildcard layout on `novadeck.link`: Worker `novadeck-link`, route `*.novadeck.link/*`,
