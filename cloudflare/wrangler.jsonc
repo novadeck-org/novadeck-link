@@ -1,19 +1,29 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The relay on Cloudflare. Settings (PROTOCOL.md §1.12) are vars; ADMIT_SECRET is a secret.
-// The top level is for `wrangler dev` and the contract suite; `--env novadeck-link` is ours
-// (open mode on the tunnel domain). No routes or vars at the top level reach a real zone.
+// - The top level is a self-hoster's relay (PROTOCOL.md §1.17): owner mode, the single layout, on
+//   workers.dev. It refuses every host until `wrangler secret put ADMIT_SECRET` (§1.11).
+// - `--env dev` is for local runs (`pnpm dev`); the contract suite passes every setting itself.
+// - `--env novadeck-link` is ours: open mode on the tunnel domain.
 {
   "$schema": "../node_modules/wrangler/config-schema.json",
-  "name": "novadeck-link-dev",
+  "name": "novadeck-link-relay",
   "main": "src/worker.ts",
   "compatibility_date": "2026-11-01",
-  "workers_dev": false,
+  "workers_dev": true,
   "preview_urls": false,
   "durable_objects": { "bindings": [{ "name": "SLOT", "class_name": "SlotObject" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SlotObject"] }],
-  "vars": { "MODE": "open", "DOMAIN": "localhost", "ORIGIN": "http://{slot}.localhost:8789", "COMMIT": "dev" },
+  "vars": { "MODE": "owner", "COMMIT": "dev" },
   "observability": { "enabled": false, "logs": { "enabled": false } },
   "env": {
+    "dev": {
+      "name": "novadeck-link-dev",
+      "workers_dev": false,
+      "preview_urls": false,
+      "durable_objects": { "bindings": [{ "name": "SLOT", "class_name": "SlotObject" }] },
+      "vars": { "MODE": "open", "DOMAIN": "localhost", "ORIGIN": "http://{slot}.localhost:8789", "COMMIT": "dev" },
+      "observability": { "enabled": false, "logs": { "enabled": false } }
+    },
     "novadeck-link": {
       "name": "novadeck-link",
       "workers_dev": false,
