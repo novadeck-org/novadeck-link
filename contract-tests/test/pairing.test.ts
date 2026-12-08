@@ -253,8 +253,13 @@ describe("seats", () => {
 
   it("at most 16 waiting: the oldest waiting guest is evicted with 4000", async () => {
     const c = computer();
-    const waiting = Array.from({ length: 16 }, () => new Guest(relay, hostName(c), c.knock));
-    for (const g of waiting) assert.equal(await g.text(), "waiting");
+    // One at a time: "oldest" is the order the relay admitted them, which parallel upgrades don't fix.
+    const waiting: Guest[] = [];
+    for (let i = 0; i < 16; i++) {
+      const g = new Guest(relay, hostName(c), c.knock);
+      assert.equal(await g.text(), "waiting");
+      waiting.push(g);
+    }
     const late = new Guest(relay, hostName(c), c.knock);
     assert.equal(await late.text(), "waiting");
     assert.deepEqual(await waiting[0]!.closedWithin(), { code: 4000, reason: "evicted" });
