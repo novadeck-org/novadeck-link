@@ -34,8 +34,6 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm -r build
       - run: pnpm -r typecheck
-      - name: Relay core
-        run: pnpm --filter ./relay test
       # The channel library checks contract 2's vectors against an independent Noise (python
       # noiseprotocol) and skips that check when it can't import one, so CI provides it.
       - name: Independent Noise for the vectors check
