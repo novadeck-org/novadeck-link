@@ -1,0 +1,128 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Every pull request and every push to main: install, build, typecheck, each package's tests, the
+# contract suite against both relay builds (Node, and the Worker under `wrangler dev`), and the
+# browser tests (the loader on Chromium and WebKit, the channel library's check on Chromium).
+# Three jobs side by side, each on a cached pnpm store; the browsers are cached per Playwright
+# version. It needs no secret and writes nothing outside the runner.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its older run; main's runs all finish.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  node:
+    name: Build, typecheck, tests, contract suite (Node)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/setup@fa36a5ef7dcdefc3a7cb25655c122e00cf6e636e # v3.1.2
+        with:
+          runtime: node@26
+          cache: true
+          require-lockfile: true
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm -r build
+      - run: pnpm -r typecheck
+      - name: Relay core
+        run: pnpm --filter ./relay test
+      - name: Channel library
+        run: pnpm --filter ./client test
+      - name: Loader (unit)
+        run: pnpm --filter ./loader test
+      - name: Node build tests
+        run: pnpm --filter ./node test
+      - name: Contract suite against the Node relay
+        run: pnpm --filter ./contract-tests test:node
+        timeout-minutes: 5
+      - name: Lint workflows
+        uses: docker://rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 # v1.7.12
+        with:
+          args: -color
+
+  cloudflare:
+    name: Contract suite and build tests (Cloudflare, wrangler dev)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/setup@fa36a5ef7dcdefc3a7cb25655c122e00cf6e636e # v3.1.2
+        with:
+          runtime: node@26
+          cache: true
+          require-lockfile: true
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm -r build
+      # The Worker bundles, as a deploy would (no account needed for a dry run).
+      - name: Bundle check
+        run: pnpm --filter ./cloudflare deploy:check
+      # A step limit, so a test that hangs fails the step with its name as the last line.
+      - name: Contract suite against the Worker
+        run: pnpm --filter ./contract-tests test:cloudflare
+        timeout-minutes: 12
+      - name: Cloudflare build tests
+        run: pnpm --filter ./cloudflare test
+        timeout-minutes: 4
+
+  browsers:
+    name: Browser tests (loader on Chromium and WebKit, channel library on Chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/setup@fa36a5ef7dcdefc3a7cb25655c122e00cf6e636e # v3.1.2
+        with:
+          runtime: node@26
+          cache: true
+          require-lockfile: true
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm -r build
+      # The loader and the channel library each pin their own Playwright, so the key names both.
+      - name: Playwright versions
+        id: playwright
+        run: |
+          echo "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TEMP/ms-playwright" >> "$GITHUB_ENV"
+          v() { pnpm --filter "$1" exec playwright --version | awk '$1 == "Version" { print $2 }'; }
+          echo "versions=$(v ./loader)-$(v ./client)" >> "$GITHUB_OUTPUT"
+      - name: Browser cache
+        id: browser-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.versions }}
+      # The browsers download only on a cache miss; their system packages install every run.
+      - name: Browsers
+        env:
+          CACHED: ${{ steps.browser-cache.outputs.cache-hit }}
+        run: |
+          if [ "$CACHED" = true ]; then
+            pnpm --filter ./loader exec playwright install-deps chromium webkit
+          else
+            pnpm --filter ./loader exec playwright install --with-deps chromium webkit
+            pnpm --filter ./client exec playwright install chromium
+          fi
+      - name: Loader end to end (Chromium, WebKit)
+        run: pnpm --filter ./loader exec sh -c 'node scripts/build.mjs --stub && playwright test --project=chromium --project=webkit'
+      # The real client.js through the Node relay, with a test host on the channel library.
+      - name: Loader through the Node relay (Chromium, WebKit)
+        run: pnpm --filter ./loader exec playwright test -c playwright.real.config.ts --project=chromium --project=webkit
+      - name: Channel library in a browser (Chromium)
+        run: pnpm --filter ./client test:browser
+      - name: Playwright report
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-report
+          path: loader/test-results/
+          retention-days: 7
+          if-no-files-found: ignore
