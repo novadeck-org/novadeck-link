@@ -207,6 +207,7 @@ export class Slot {
     this.woke = true;
     this.alarmAt = await this.p.getAlarm();
     if (this.s.layout === "single") this.binding = (await this.p.get<Binding | null>("binding")) ?? null;
+    const hadControl = this.control() !== null;
     for (const s of this.p.sockets()) {
       const a = att(s);
       if (!a || a.v !== V) {
@@ -223,6 +224,11 @@ export class Slot {
     for (const { s, a } of this.live()) {
       if ((a.role === "data" || (a.role === "guest" && a.state === "spliced")) && !this.peerOf(a)) this.shut(s, 4008, "lost");
     }
+    // A control socket closed here (a changed secret) went like any other: its reservations are
+    // void and its queued guests wait again (§1.4). Its own close event comes marked gone, so it
+    // won't do this.
+    // Under drain, settle() closes them all 4007 instead.
+    if (hadControl && !this.control() && !this.s.drained) this.controlGone();
   }
 
   /** Every event ends here: drain, liveness, deadlines, the queue, then the alarm. */
