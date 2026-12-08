@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# What the image builds for itself, and what never belongs in it.
+**/node_modules
+**/dist
+**/dist-stub
+**/.wrangler
+**/test-results
+**/playwright-report
+**/state
+.git
+.github
