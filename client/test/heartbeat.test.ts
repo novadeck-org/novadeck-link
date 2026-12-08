@@ -8,7 +8,7 @@ import { encodeMode, type Frame } from "../src/frames.ts"
 import { memoryStorage } from "../src/guest/index.ts"
 import { drive, pair, wire, world } from "./fixture.ts"
 import { newKey, provenRawGuest, rawGuest, type RawGuest } from "./raw.ts"
-import { ClockView } from "./sim.ts"
+import { ClockView, flush, type VirtualClock } from "./sim.ts"
 
 // Sealed sizes of control frames (plaintext + 16-byte tag).
 const NONCE_KEEPALIVE = 49
@@ -16,6 +16,24 @@ const NONCE_ANSWER = 113
 
 /** When each write of `size` bytes happened, from a socket's log of writes (by index). */
 const writesOf = (writes: (string | number)[], size: number) => writes.filter((x) => x === size).length
+
+type Stats = { readonly hostWrites: (string | number)[]; readonly guestWrites: (string | number)[] }
+
+/** Nonces the host wrote and answers the guest wrote, once the last nonce's answer is in. A
+ *  nonce can go out just before a test's window ends, and the answer is signed with WebCrypto in
+ *  real time, so it lands a few virtual milliseconds (and on a slow runner a few flushes) later.
+ *  Steps the clock 50 ms at a time, at most 2 s: no nonce is due that soon after another. */
+const settledNonces = async (clock: VirtualClock, stats: Stats) => {
+  const count = () => ({ nonces: writesOf(stats.hostWrites, NONCE_KEEPALIVE), answers: writesOf(stats.guestWrites, NONCE_ANSWER) })
+  const realEnd = Date.now() + 10_000
+  for (let virtual = 0; count().answers < count().nonces && Date.now() < realEnd; ) {
+    if (virtual < 2_000) {
+      await clock.advance(50)
+      virtual += 50
+    } else await flush()
+  }
+  return count()
+}
 
 test("a connection started just before a slot tick stays up, with a nonce every fifth tick", async () => {
   const w = world()
@@ -29,8 +47,7 @@ test("a connection started just before a slot tick stays up, with a nonce every 
   await w.clock.advance(10 * 60_000)
   assert.equal((await Promise.race([c.ended, Promise.resolve(null)])), null, "still connected after 10 idle minutes")
   // About 600 s / 100 s = 6 nonces, each answered once.
-  const nonces = writesOf(p.stats.hostWrites, NONCE_KEEPALIVE)
-  const answers = writesOf(p.stats.guestWrites, NONCE_ANSWER)
+  const { nonces, answers } = await settledNonces(w.clock, p.stats)
   assert.ok(nonces >= 5 && nonces <= 7, `nonces: ${nonces}`)
   assert.equal(answers, nonces)
   // No credit traffic while idle: nothing near a 256 KiB boundary was ever crossed.
@@ -248,9 +265,9 @@ test("a bootstrap session held open beats like a wire connection: nonces answere
   const p = w.relay.pairs.at(-1)!
   await w.clock.advance(5 * 60_000)
   assert.equal(await Promise.race([session.ended, Promise.resolve(null)]), null)
-  const nonces = writesOf(p.stats.hostWrites, NONCE_KEEPALIVE)
+  const { nonces, answers } = await settledNonces(w.clock, p.stats)
   assert.ok(nonces >= 2 && nonces <= 3, `nonces: ${nonces}`)
-  assert.equal(writesOf(p.stats.guestWrites, NONCE_ANSWER), nonces)
+  assert.equal(answers, nonces)
   session.close()
 })
 
