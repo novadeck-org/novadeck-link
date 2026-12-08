@@ -15,6 +15,8 @@ class FakeSocket implements RelaySocket {
   private attachment: unknown;
   readonly sent: string[] = [];
   closedWith: { code: number; reason: string } | null = null;
+  /** Cloudflare keeps listing a socket until its close completes: the relay's `gone` mark skips it. */
+  finished = false;
   constructor(tags: string[], attachment: unknown) {
     this.tags = tags;
     this.attachment = structuredClone(attachment);
@@ -45,7 +47,7 @@ class FakeState implements Platform {
     return this.clock;
   }
   sockets(tag?: string): RelaySocket[] {
-    return this.all.filter((s) => !s.closedWith && (tag === undefined || s.tags.includes(tag)));
+    return this.all.filter((s) => !s.finished && (tag === undefined || s.tags.includes(tag)));
   }
   /** Cloudflare answers the host's pings itself: it's always just pinged. */
   autoPing(): number | null {
@@ -65,6 +67,15 @@ class FakeState implements Platform {
   }
   async put(key: string, value: unknown): Promise<void> {
     this.storage.set(key, value);
+  }
+  /** The close events Cloudflare delivers for sockets the relay closed. */
+  async finishCloses(slot: Slot): Promise<void> {
+    for (const s of this.all) {
+      if (s.closedWith && !s.finished) {
+        await slot.closed(s, s.closedWith.code, s.closedWith.reason);
+        s.finished = true;
+      }
+    }
   }
   /** What SlotObject.fetch does with a decision. */
   accept(d: Decision): FakeSocket {
@@ -106,7 +117,7 @@ async function liveSlot() {
   const fresh = p.accept(await slot.admitGuest()); // hasn't knocked yet
   await flush();
   for (const s of [host, paired, data, reserved, fresh]) assert.equal(s.closedWith, null);
-  return { p, host, paired, data, reserved, fresh };
+  return { p, host, paired, data, reserved, fresh, token: nextOpen() };
 }
 
 describe("cloudflare build: settings changed under live sockets", () => {
@@ -121,11 +132,24 @@ describe("cloudflare build: settings changed under live sockets", () => {
     }
   });
 
-  it("a changed secret closes the old host 4003 secret and its pair (data 4003 secret, guest 4000 offline) at the next event", async () => {
+  it("drained and a changed secret at once: 4007 for every socket, and no `waiting` first", async () => {
     const { p, host, paired, data, reserved, fresh } = await liveSlot();
+    const before = reserved.sent.length;
+    const after = new Slot(p, await owner(NEW, { DRAIN: "1" }));
+    await after.alarm();
+    // The secret check closes the old host and its pair first; the rest go 4007.
+    assert.deepEqual(host.closedWith, { code: 4003, reason: "secret" });
+    for (const [name, s] of Object.entries({ reserved, fresh })) assert.deepEqual(s.closedWith, { code: 4007, reason: "drained" }, name);
+    assert.equal(reserved.sent.length, before, "no `waiting` before the drain closes it");
+    assert.ok(paired.closedWith && data.closedWith);
+  });
+
+  it("a changed secret closes the old host 4003 secret and its pair (data 4003 secret, guest 4000 offline) at the next event", async () => {
+    const { p, host, paired, data, reserved, fresh, token } = await liveSlot();
     const after = new Slot(p, await owner(NEW));
-    // Any event wakes it: here a ping on the pair's data socket.
-    await after.message(data, "ping");
+    // Any event Cloudflare delivers wakes it: here the alarm. (A `ping` isn't one: the platform
+    // answers it.)
+    await after.alarm();
     assert.deepEqual(host.closedWith, { code: 4003, reason: "secret" });
     assert.deepEqual(data.closedWith, { code: 4003, reason: "secret" });
     assert.deepEqual(paired.closedWith, { code: 4000, reason: "offline" });
@@ -133,13 +157,20 @@ describe("cloudflare build: settings changed under live sockets", () => {
     assert.equal(reserved.closedWith, null);
     assert.equal(reserved.sent.at(-1), "waiting");
     assert.equal(fresh.closedWith, null);
+    // The old host's reservation is void: a late dial with its token is refused.
+    const late = await after.claim(token);
+    assert.equal(late.kind === "refuse" && `${late.status} ${late.reason}`, "404 reservation");
+    // The close events that follow change nothing more.
+    await p.finishCloses(after);
+    assert.equal(reserved.closedWith, null);
+    assert.equal(reserved.sent.filter((m) => m === "waiting").length, 1);
   });
 
   it("the same secret under a new deploy closes nothing", async () => {
     const { p, host, paired, data, reserved, fresh } = await liveSlot();
     const after = new Slot(p, await owner(OLD, { COMMIT: "next" }));
-    await after.message(data, "ping");
+    await after.alarm();
     for (const s of [host, paired, data, reserved, fresh]) assert.equal(s.closedWith, null);
-    assert.equal(data.sent.at(-1), "pong");
+    assert.ok(!reserved.sent.includes("waiting"), "the reservation stands");
   });
 });

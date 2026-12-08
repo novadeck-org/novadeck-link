@@ -224,7 +224,8 @@ export class Slot {
     // A control socket closed here (a changed secret) went like any other: its reservations are
     // void and its queued guests wait again (§1.4). Its own close event comes marked gone, so it
     // won't do this.
-    if (hadControl && !this.control()) this.controlGone();
+    // Under drain, settle() closes them all 4007 instead.
+    if (hadControl && !this.control() && !this.s.drained) this.controlGone();
   }
 
   /** Every event ends here: drain, liveness, deadlines, the queue, then the alarm. */
