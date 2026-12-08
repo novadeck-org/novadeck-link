@@ -1,17 +1,31 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # The novadeck.link test deploy: open mode, wildcard layout. Run only on the owner's go.
-#   cloudflare/scripts/deploy.sh [env-file]     (default ~/.config/tunnel-test/cf.env)
+#   cloudflare/scripts/deploy.sh [--built] [env-file]     (default ~/.config/tunnel-test/cf.env)
+# --built: install and build are done already (CI does them before the token exists), so skip them.
 # Idempotent: a second run redeploys the Worker and leaves an existing DNS record as it is.
+BUILT=0
+if [ "${1:-}" = "--built" ]; then
+  BUILT=1
+  shift
+fi
+if [ $# -gt 1 ] || [ "${1#-}" != "${1:-}" ]; then
+  echo "error: usage: deploy.sh [--built] [env-file] (flags first)" >&2
+  exit 1
+fi
 . "$(dirname "$0")/lib.sh"
 
 cd "$ROOT"
 git diff --quiet HEAD -- . || die "uncommitted changes: commit first, so COMMIT names the code deployed"
 COMMIT=$(git rev-parse --short HEAD)
 
-echo "== build ($COMMIT)"
-pnpm install --frozen-lockfile
-pnpm -r build
+if [ "$BUILT" = 1 ]; then
+  echo "== build ($COMMIT): done before, skipped"
+else
+  echo "== build ($COMMIT)"
+  pnpm install --frozen-lockfile
+  pnpm -r build
+fi
 
 echo "== bundle check"
 W deploy --dry-run --env novadeck-link --outdir "$SCRATCH/dist"
