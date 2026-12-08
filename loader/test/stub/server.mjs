@@ -91,8 +91,16 @@ export const startStub = async () => {
       req.on("data", (d) => (text += d))
       req.on("end", () => resolve(text ? JSON.parse(text) : {}))
     })
-  const server = http.createServer(async (req, res) => {
+  // What reached the stub, for a failed test to show: each connection and request, the address it
+  // came in on, and when. A page load that hangs with none of these never reached the stub.
+  const seen = []
+  const note = (what, socket, path) => {
+    seen.push({ at: Date.now(), what, local: `${socket.localAddress}:${socket.localPort}`, ...(path && { path }) })
+    if (seen.length > 500) seen.splice(0, seen.length - 500)
+  }
+  const answer = async (req, res) => {
     const url = new URL(req.url, "http://x")
+    note("request", req.socket, `${req.method} ${url.pathname}`)
     state.requests.push(url.pathname)
     if (url.pathname === "/version") {
       if (state.versionDown) {
@@ -140,16 +148,20 @@ export const startStub = async () => {
         return res.end(file.bytes)
       }
     }
-    const answer = serveLoader(req.method, url.pathname)
-    if (!answer) {
+    const served = serveLoader(req.method, url.pathname)
+    if (!served) {
       res.writeHead(404, { "content-type": "text/plain" })
       return res.end("relay 404")
     }
-    res.writeHead(answer.status, answer.headers)
-    res.end(answer.body ? Buffer.from(answer.body) : undefined)
-  })
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
-  const port = server.address().port
+    res.writeHead(served.status, served.headers)
+    res.end(served.body ? Buffer.from(served.body) : undefined)
+  }
+  // Pages ask for `<slot>.localhost`, which resolves to ::1 before 127.0.0.1. A stub on 127.0.0.1
+  // alone may get a port another process holds on ::1, and WebKit, connecting there first, then
+  // waits on it for good (a page load that times out). So the stub answers on both loopback
+  // addresses, at one port free on both.
+  const { servers, port } = await onLoopback(answer)
+  for (const each of servers) each.on("connection", (socket) => note("connection", socket))
   return {
     state,
     port,
@@ -157,8 +169,41 @@ export const startStub = async () => {
     code,
     /** The page's address: `<slot>.localhost` per slot, `localhost` in single-origin mode. */
     origin: (slot) => (slot ? `http://${slot}.localhost:${port}` : `http://localhost:${port}`),
-    close: () => new Promise((resolve) => server.close(resolve)),
+    /** What reached the stub since `since` (ms since the epoch). */
+    seenSince: (since) => seen.filter((each) => each.at >= since),
+    close: () => Promise.all(servers.map((each) => new Promise((resolve) => each.close(resolve)))),
   }
+}
+
+// `server` listening at `port` on `host`, or the error it met.
+const listen = (server, port, host) =>
+  new Promise((resolve, reject) => {
+    server.once("error", reject)
+    server.listen(port, host, () => {
+      server.off("error", reject)
+      resolve()
+    })
+  })
+
+/** Servers of `answer` on 127.0.0.1 and ::1 (where the machine has it), at one free port. */
+const onLoopback = async (answer) => {
+  for (let tries = 0; tries < 20; tries += 1) {
+    const v4 = http.createServer(answer)
+    await listen(v4, 0, "127.0.0.1")
+    const { port } = v4.address()
+    const v6 = http.createServer(answer)
+    const met = await listen(v6, port, "::1").then(
+      () => undefined,
+      (error) => error,
+    )
+    if (met === undefined) return { servers: [v4, v6], port }
+    // A machine without IPv6 loopback has no ::1 to answer on, nor to be sent to.
+    if (met.code === "EADDRNOTAVAIL" || met.code === "EAFNOSUPPORT") return { servers: [v4], port }
+    await new Promise((resolve) => v4.close(resolve))
+    // Another process holds this port on ::1, which is the case to keep away from: another port.
+    if (met.code !== "EADDRINUSE") throw met
+  }
+  throw new Error("No port was free on both 127.0.0.1 and ::1.")
 }
 
 // Run by hand: `node test/stub/server.mjs` serves until stopped, on the port it prints.

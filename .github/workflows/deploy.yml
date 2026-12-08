@@ -1,0 +1,77 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Deploys the relay to novadeck.link from a tag, and only from a tag (design §8, "Deploys"):
+#   git tag relay-<yyyy-mm-dd>-<n> <commit> && git push origin <tag>     (the owner's go only)
+# 1. CI on the tagged commit (the same jobs as every pull request).
+# 2. At least 10 minutes since the Worker's last deployment, waited out if need be.
+# 3. cloudflare/scripts/deploy.sh: build, bundle check, the DNS record if missing, then
+#    `wrangler deploy --env novadeck-link --var COMMIT:<sha>`, with Cloudflare's default deferral.
+# 4. The smoke check against the live relay.
+# Inert until the repository has the CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets, in the
+# `novadeck-link` environment: without them the deploy job says so and stops, green.
+name: Deploy
+
+on:
+  push:
+    tags: ["relay-*"]
+
+permissions:
+  contents: read
+
+# One deploy at a time, never cancelled half-way.
+concurrency:
+  group: deploy-novadeck-link
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    name: Deploy to novadeck.link
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: novadeck-link
+    env:
+      HAS_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+    steps:
+      - name: Inert without Cloudflare secrets
+        if: env.HAS_TOKEN != 'true'
+        run: echo "::notice::No Cloudflare secrets in the novadeck-link environment, so nothing was deployed."
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.HAS_TOKEN == 'true'
+        with:
+          fetch-depth: 0
+      # Only a commit that's on main deploys, whoever pushed the tag.
+      - name: The tagged commit is on main
+        if: env.HAS_TOKEN == 'true'
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::$GITHUB_REF_NAME isn't on main"; exit 1; }
+      - uses: pnpm/setup@fa36a5ef7dcdefc3a7cb25655c122e00cf6e636e # v3.1.2
+        if: env.HAS_TOKEN == 'true'
+        with:
+          runtime: node@26
+          cache: true
+          require-lockfile: true
+      # The scripts read the token from a file (mode 600) and never print it.
+      - name: Cloudflare credentials
+        if: env.HAS_TOKEN == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          umask 077
+          printf 'CLOUDFLARE_API_TOKEN=%s\nCLOUDFLARE_ACCOUNT_ID=%s\n' "$CLOUDFLARE_API_TOKEN" "$CLOUDFLARE_ACCOUNT_ID" > "$RUNNER_TEMP/cf.env"
+      - name: Ten minutes since the last deploy
+        if: env.HAS_TOKEN == 'true'
+        run: cloudflare/scripts/spacing.sh "$RUNNER_TEMP/cf.env"
+        timeout-minutes: 12
+      - name: Deploy
+        if: env.HAS_TOKEN == 'true'
+        run: cloudflare/scripts/deploy.sh "$RUNNER_TEMP/cf.env"
+      - name: Smoke check
+        if: env.HAS_TOKEN == 'true'
+        run: pnpm --filter ./contract-tests exec node scripts/smoke.ts
+        timeout-minutes: 5
+      - name: Remove credentials
+        if: always() && env.HAS_TOKEN == 'true'
+        run: rm -f "$RUNNER_TEMP/cf.env"

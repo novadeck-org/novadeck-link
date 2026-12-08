@@ -485,7 +485,7 @@ The same names in both builds (Worker vars and secrets; environment variables fo
 | Setting | Values | Default | Notes |
 | --- | --- | --- | --- |
 | `MODE` | `open`, `owner` | `owner` | anything else: unconfigured |
-| `ADMIT_SECRET` | 32–256 bytes | none | the UTF-8 bytes of the value, exactly as set: never trimmed (mind a trailing newline from a file or `wrangler secret put`). Owner mode needs it; shorter, longer or missing: unconfigured. Ignored in open mode |
+| `ADMIT_SECRET` | 32–256 bytes | none | the UTF-8 bytes of the value, exactly as set: the relay never trims it. Mind a trailing newline from a file; `wrangler secret put` strips trailing whitespace itself, so a secret must not end in whitespace. Owner mode needs it; shorter, longer or missing: unconfigured. Ignored in open mode |
 | `DOMAIN` | e.g. `novadeck.link` | none | set: wildcard layout. Unset: single layout, which needs owner mode (open + single: unconfigured) |
 | `ORIGIN` | an origin | wildcard: `https://<slot>.<DOMAIN>`; single: `https://` + request host | single layout: the one origin (set it behind a proxy). Wildcard: a template with exactly one `{slot}`, for local runs (`http://{slot}.localhost:8787`). Not `http(s)://host[:port]`: unconfigured |
 | `DRAIN` | `1` or not | not | |
@@ -580,6 +580,127 @@ checked against them.
   unknown token is ignored. `/version` gains `loader`. Floors for `RATE`/`BURST`.
 - Known gaps listed (§1.15).
 - `ORIGIN` as a wildcard template for local runs over `http://<slot>.localhost:<port>` (§1.2).
+
+## 1.17 Running your own relay
+
+Novadeck uses its own relay unless you choose **My own** in its settings and give the relay's
+address (one origin, `https` except for a local try, with no path and no slot) and secret. Run your own in **owner mode**: it admits only hosts that know its secret
+(§1.11). Pick one of three setups.
+
+| Setup | Computers | Address for **My own** | You need |
+| --- | --- | --- | --- |
+| **A. Cloudflare, `workers.dev`** | one per relay (deploy again for another) | `https://novadeck-link-relay.<you>.workers.dev` | a Cloudflare account |
+| **B. Cloudflare, your own domain** | any number | `https://<your domain>`: the domain, not a slot's | a domain on Cloudflare used for nothing else (the route takes every proxied name in it) |
+| **C. Node** | one (single layout) or any number (wildcard) | the TLS proxy's public address: the hostname (single) or the domain (wildcard) | a server, a TLS proxy, and a wildcard certificate for the wildcard layout |
+
+Common to all three:
+
+- **To build it:** Node 26 or later, and pnpm at the version `package.json` pins
+  (`npm install -g pnpm@12.16.1`; Node 26 has no corepack).
+- **The secret** is 32 to 256 bytes, taken exactly as set, and must not end in whitespace (§1.12).
+  Make one with `openssl rand -base64 48 | tr -d '\n'`, and keep it out of your shell history (a
+  file, or your password manager). Until it's set, the relay refuses every host with
+  `503 unconfigured`. That matters because on a single-layout relay the first host admitted takes the
+  relay (§1.9).
+- **Check the relay** with `curl <address>/version`. It should show `"configured": true`, the
+  `mode` you chose and the `layout`: `single` for A and the one-origin case of C, `wildcard` for B and
+  the wildcard case of C. A wildcard relay answers only on slot-shaped names (26 of `[a-z2-7]`, §1.2),
+  so check it on one: `curl https://aaaaaaaaaaaaaaaaaaaaaaaaaa.example.com/version`.
+- **In Novadeck,** paste the address into **My own**, with the secret beside it. Novadeck reads
+  `<address>/version`: `single` means the address is the computer's slot origin. A wildcard relay's
+  bare domain answers `404 not-a-slot`, so Novadeck reads `/version` on `<slot>.<domain>` instead,
+  which must say `wildcard`, and each computer uses its own slot's name.
+- **Changing the secret** closes the hosts admitted under the old one with `4003 secret` at their
+  slot's next event (§1.11). Novadeck asks for the new secret. On Cloudflare a new secret reaches
+  every running copy of the relay within about 15 s, and up to 5 minutes for a slot that's in use.
+- **Keep `Novadeck-Tunnel-Admit` and `Novadeck-Tunnel-Pair` out of any access log** you run: the first
+  carries the secret.
+
+### A. Cloudflare, `workers.dev` (one relay per computer)
+
+The repo's top-level `cloudflare/wrangler.jsonc` is this setup: owner mode, the single layout, on
+your account's `workers.dev` subdomain. New accounts have `workers.dev` on. It runs on Cloudflare's
+SQLite-backed Durable Objects.
+
+```sh
+git clone https://github.com/novadeck-org/novadeck-link && cd novadeck-link
+pnpm install --frozen-lockfile && pnpm -r build
+cd cloudflare
+npx wrangler login
+npx wrangler deploy --env=""             # the top level; prints https://novadeck-link-relay.<you>.workers.dev
+npx wrangler secret put ADMIT_SECRET --env=""     # paste the secret
+```
+
+Wait a minute after setting the secret, then paste the address `wrangler deploy` printed into
+Novadeck > **My own**, with the secret. For a second
+computer, deploy a second relay: `npx wrangler deploy --env="" --name novadeck-link-relay-2`, then
+`npx wrangler secret put ADMIT_SECRET --env="" --name novadeck-link-relay-2`. Each name gets its own
+address and its own slot storage.
+
+A `workers.dev` relay has no zone, so no per-IP rate rule (§1.3): the secret keeps out other hosts,
+but anyone who knows the address can still open guest sockets, which wake the relay's one Durable
+Object on your account. Setup B can add the rule.
+
+### B. Cloudflare, your own domain (one relay for many computers)
+
+Owner mode with the wildcard layout: every computer gets its own `<slot>.<your domain>`. Use a
+domain (a Cloudflare zone) that serves nothing else: the route `*.example.com/*` sends every proxied
+name in the zone to the relay, which answers `404 not-a-slot` for anything that isn't a slot, so a
+`www` or `api` there would stop working. Universal SSL covers one wildcard level, so
+`*.relay.example.com` would need Cloudflare's Advanced Certificate Manager. Add an
+environment to `cloudflare/wrangler.jsonc` beside `novadeck-link`, with your domain in place of
+`example.com`:
+
+```jsonc
+"mine": {
+  "name": "novadeck-link-mine",
+  "workers_dev": false,
+  "routes": [{ "pattern": "*.example.com/*", "zone_name": "example.com" }],
+  "durable_objects": { "bindings": [{ "name": "SLOT", "class_name": "SlotObject" }] },
+  "vars": { "MODE": "owner", "DOMAIN": "example.com", "COMMIT": "dev" },
+  "observability": { "enabled": false, "logs": { "enabled": false } }
+}
+```
+
+Then:
+
+1. In the zone's DNS, add `*` as an `AAAA` record to `100::`, proxied (orange cloud). The address
+   is never reached: the route answers first. Cloudflare's Universal SSL covers `*.example.com`.
+2. `npx wrangler deploy --env mine`, then `npx wrangler secret put ADMIT_SECRET --env mine`.
+3. Optional, against abuse: a rate-limiting rule on the zone for `/r1/` per IP, since the per-IP
+   limit on Cloudflare is a rule, not code (§1.3).
+
+Paste `https://example.com` into Novadeck > **My own** (the domain, not a slot's), with the secret.
+Each computer then gets its own `https://<slot>.example.com`, the origin it signs (§1.2).
+
+### C. Node
+
+The Node relay is the same protocol in one process: `ws` and Node 26, with every setting from the
+environment (§1.12).
+
+```sh
+pnpm install --frozen-lockfile && pnpm -r build
+MODE=owner ADMIT_SECRET='…' STATE_DIR=./state node node/src/main.ts   # listens on 127.0.0.1:8787
+```
+
+Put it behind a TLS proxy that passes WebSocket upgrades. Then pick a layout:
+
+- **Single layout** (one computer): one hostname, for example `relay.example.com`. Leave `DOMAIN`
+  unset, and set `ORIGIN=https://relay.example.com` if the proxy doesn't pass the original host.
+  `STATE_DIR` keeps the binding across restarts.
+- **Wildcard layout** (any number): `DOMAIN=example.com`, with a wildcard DNS record and a
+  certificate for `*.example.com`.
+- **Behind a proxy,** set `TRUST_PROXY=1` so the per-IP limit (`IP_RATE`) sees the client's address
+  from `X-Forwarded-For`, and the host from `X-Forwarded-Host`.
+
+Paste the proxy's public address into Novadeck > **My own**, with the secret:
+`https://relay.example.com` for the single layout, `https://example.com` (the domain, not a slot's)
+for the wildcard one. To try it on one machine without a proxy, run the wildcard layout on
+`localhost` and use `http://localhost:8787`:
+
+```sh
+MODE=owner ADMIT_SECRET='…' DOMAIN=localhost ORIGIN='http://{slot}.localhost:8787' STATE_DIR=./state node node/src/main.ts
+```
 
 ---
 

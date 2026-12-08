@@ -9,7 +9,7 @@
     "#loader": "./src/loader.ts"
   },
   "scripts": {
-    "dev": "wrangler dev",
+    "dev": "wrangler dev --env dev --port 8789",
     "typecheck": "tsc -p . && tsc -p platform-check",
     "test": "RELAY_TARGET=cloudflare node --test --test-concurrency=1 --test-timeout=60000 'test/*.test.ts'",
     "deploy:check": "wrangler deploy --dry-run --env novadeck-link --outdir dist"
