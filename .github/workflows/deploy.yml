@@ -52,7 +52,13 @@ jobs:
           runtime: node@26
           cache: true
           require-lockfile: true
-      # The scripts read the token from a file (mode 600) and never print it.
+      # Before any credential exists on the runner: no dependency's install or build script can read
+      # the token. deploy.sh --built then skips both.
+      - name: Install and build (no secrets)
+        if: env.HAS_TOKEN == 'true'
+        run: pnpm install --frozen-lockfile && pnpm -r build
+      # The scripts read the token from a file (mode 600) and never print it. It exists only for the
+      # two steps after this one.
       - name: Cloudflare credentials
         if: env.HAS_TOKEN == 'true'
         env:
@@ -67,11 +73,12 @@ jobs:
         timeout-minutes: 12
       - name: Deploy
         if: env.HAS_TOKEN == 'true'
-        run: cloudflare/scripts/deploy.sh "$RUNNER_TEMP/cf.env"
+        run: cloudflare/scripts/deploy.sh --built "$RUNNER_TEMP/cf.env"
+      # Gone before the smoke check, which needs no token; always(), so a failed step removes it too.
+      - name: Remove credentials
+        if: always() && env.HAS_TOKEN == 'true'
+        run: rm -f "$RUNNER_TEMP/cf.env"
       - name: Smoke check
         if: env.HAS_TOKEN == 'true'
         run: pnpm --filter ./contract-tests exec node scripts/smoke.ts
         timeout-minutes: 5
-      - name: Remove credentials
-        if: always() && env.HAS_TOKEN == 'true'
-        run: rm -f "$RUNNER_TEMP/cf.env"

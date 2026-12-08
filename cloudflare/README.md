@@ -35,8 +35,9 @@ Found under `wrangler dev`:
 ## Deploys from CI (only on the owner's go)
 
 `.github/workflows/deploy.yml` deploys from a `relay-*` tag, and only from a tag: CI on the tagged
-commit, then `scripts/spacing.sh` (waits until the last deployment is 10 minutes old), then
-`scripts/deploy.sh` and the smoke check. It's inert until the repository's `novadeck-link`
+commit, install and build with no secrets on the runner, then the token written to a file for
+`scripts/spacing.sh` (waits until the last deployment is 10 minutes old) and `scripts/deploy.sh
+--built`, removed again before the smoke check. It's inert until the repository's `novadeck-link`
 environment holds `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`; without them the deploy job
 stops with a notice. The token's scopes are the table below.
 
