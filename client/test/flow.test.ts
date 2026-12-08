@@ -48,3 +48,19 @@ test("signOut against a computer rebound to a new key says it wasn't told (4002 
   assert.ok(w.runner.devices.has(device.id))
   assert.equal((await storage.devices(guest.origin)).length, 0, "deleted here all the same")
 })
+
+test("signOut that meets the computer revoking the device: the 4002 revoked close says told", async () => {
+  const w = world()
+  const { guest } = await w.guest()
+  await pair(w, guest)
+  const known = w.runner.bootstrap.device
+  // The computer lets the hello through, then (once the session is bound) revokes the device
+  // before the sign-out arrives.
+  w.runner.bootstrap.device = (id) => {
+    w.clock.setTimeout(() => w.host.closeDevice(id), 0)
+    return known(id)
+  }
+  const out = await drive(w.clock, guest.signOut())
+  assert.deepEqual(out, { told: true })
+  assert.deepEqual(w.runner.signOuts, [], "the sign-out itself never reached the runner")
+})
