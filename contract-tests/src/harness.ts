@@ -166,10 +166,14 @@ export class Sock {
       this.waiters.push(done);
     });
   }
-  /** Next text message, skipping `pong`. */
+  /** Next text message, skipping `pong`, within one deadline: a host's own pings (every second)
+   *  must not keep restarting the wait, or a missing message would hang the test. */
   async text(timeoutMs = 5000): Promise<string> {
+    const end = Date.now() + timeoutMs;
     for (;;) {
-      const m = await this.next(timeoutMs);
+      const left = end - Date.now();
+      if (left <= 0) throw new Error("no text message within " + timeoutMs + " ms");
+      const m = await this.next(left);
       if (typeof m === "string" && m !== "pong") return m;
       if (typeof m !== "string") throw new Error("expected text, got binary");
     }
