@@ -7,6 +7,7 @@ import { appBuild, hostKeyA, hostKeyB, slotA, slotB, startStub } from "../stub/s
 
 type Stub = {
   state: Record<string, unknown> & { requests: string[] }
+  seenSince: (since: number) => { at: number; what: string; local: string; path?: string }[]
   port: number
   loader: { viewerFrames: string[] }
   code: () => string
@@ -21,7 +22,17 @@ test.beforeAll(async () => {
 test.afterAll(async () => {
   await stub.close()
 })
+// A failed test shows what reached the stub while it ran: a page load that hangs with nothing here
+// never reached it.
+let started = 0
+test.afterEach(async ({}, testInfo) => {
+  if (testInfo.status === testInfo.expectedStatus) return
+  const seen = stub.seenSince(started).map((each) => ({ ...each, at: each.at - started }))
+  console.log(`stub saw, ms from the test's start (${testInfo.title}):\n${JSON.stringify(seen, null, 1)}`)
+  await testInfo.attach("stub-seen", { body: JSON.stringify(seen, null, 2), contentType: "application/json" })
+})
 test.beforeEach(() => {
+  started = Date.now()
   Object.assign(stub.state, {
     layout: "wildcard",
     slot: null,
