@@ -2,15 +2,16 @@
 
 ## Reporting a finding
 
-Report it privately: on this repository's **Security** tab, **Report a vulnerability**. If that
-isn't offered, open an issue asking for a private contact, with no details in it. Don't put exploit
-details, secrets or slot keys in public issues or pull requests.
+Report it privately: on this repository's **Security** tab, **Report a vulnerability**, once the
+repository is public. Until then, or if that form isn't offered, open an issue on Novadeck's public
+repository (`novadeck-org/novadeck`) asking for a private contact, with no details in it. Don't put
+exploit details, secrets or slot keys in public issues or pull requests.
 
 Say which part it's in (`relay/`, `node/`, `cloudflare/`, `client/`, `loader/` or `PROTOCOL.md`),
 what an attacker gains, and how to reproduce it. Say what you saw happen and what you only suspect.
 
 **In scope:** this repository's code and `PROTOCOL.md`, and the relay we run at `novadeck.link`.
-Test against a relay of your own (`PROTOCOL.md` §1.17) where you can. On ours, keep to your own
+Test against a relay of your own (`PROTOCOL.md`, "Running your own relay") where you can. On ours, keep to your own
 slots and stay under the rate limits. **Not in scope:** Cloudflare's own platform, and Novadeck's
 app (report those to Novadeck's own repository).
 
@@ -19,16 +20,18 @@ app (report those to Novadeck's own repository).
 The relay only forwards end-to-end-encrypted bytes (contract 2's Noise NK channel). But the page a
 phone runs comes from the relay, so **whoever runs a relay could change that page and see what that
 phone sees.** That's the promise Novadeck shows at pairing, and the reason anyone can run their own
-relay. Ours is deployed only from this repository's CI, from tagged commits. Findings that need the
-operator to serve a modified page are known and accepted. A way to read or change content
+relay. Ours runs this repository's code and is deployed only on the owner's go; deploys move to this
+repository's CI, from tagged commits on `main`, once its deploy workflow is live. Findings that need
+the operator to serve a modified page are known and accepted. A way to read or change content
 **without** serving a modified page is a vulnerability.
 
 | Who | Can | Must not be able to |
 | --- | --- | --- |
-| The relay operator | see IPs, slots, timing and sizes; drop or delay traffic; serve the phone's page | read or change content without serving a modified page |
+| The relay operator | see IPs, slots, timing and sizes; drop or delay traffic; serve the phone's page, and so read that phone's sessions or change its pairing | read or change content without serving a modified page |
 | A computer a phone paired with | run anything in its own app on the phone | touch the phone's data for any other computer, or act as that phone toward another computer |
+| A bug or XSS in a computer's build | everything that device can do on that computer, terminals included: an endpoint compromise of that computer | copy the device key off the phone through the browser's API; keep a tunnel connection alive once nothing in the browser can use the key |
 | The network | see TLS to the relay, and the slot in DNS and SNI | anything more |
-| A stranger who knows a slot | open guest connections, which wait at the relay and are checked against the knock | make the host do any work; run up costs beyond the rate limits (`PROTOCOL.md` §1.5) |
+| A stranger who knows a slot | learn when its computer is online (`PRIVACY.md`); open guest connections, which wait at the relay and are checked against the knock, and so, while the host is offline, push out guests waiting for it (the guest pool, `PROTOCOL.md` §1.5) | make the host do any work; stop a guest from pairing while the host is online; run up costs beyond the per-IP and per-slot limits (§1.3, §1.5) |
 
 So these are vulnerabilities, too:
 - a guest pairing with a host without its knock;
@@ -47,7 +50,9 @@ from the relay.
   `Novadeck-Tunnel-Pair` a live pair token (`PROTOCOL.md` §1.4, §1.7).
 - **Keep `ADMIT_SECRET` out of shell history and the repository.** `wrangler secret put` reads it
   from standard input.
-- **If the secret leaks, change it** (§1.11). The relay then closes the old hosts `4003 secret`.
-  Removing a leaked secret from a file doesn't revoke it.
-- **Run the latest commit on `main`.** Only the latest relay version (`r1`, `PROTOCOL.md` §1.16)
-  gets fixes.
+- **If the secret leaks, change it** (`PROTOCOL.md` §1.11): on Node, restart with the new one; on
+  Cloudflare, `wrangler secret put` reaches a busy slot within about 5 minutes, unless the update is
+  forced. The relay then closes hosts admitted under the old one `4003 secret`. Removing a leaked
+  secret from a file doesn't revoke it.
+- **Keep your relay current with `main`:** fixes land there, not on older commits, and Novadeck
+  speaks only the current and the previous relay protocol version.
