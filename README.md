@@ -12,3 +12,6 @@ only forwards end-to-end-encrypted bytes. Design: Novadeck's `architecture/tunne
 | `contract-tests/` | One black-box suite run against both relay builds. | AGPL-3.0-or-later |
 
 `PROTOCOL.md` holds contracts 1 (relay) and 2 (channel). The relay imports nothing from `client/`.
+
+`SECURITY.md`: how to report a finding, and what the relay is trusted with. `PRIVACY.md`: what
+anyone can learn from the relay.
