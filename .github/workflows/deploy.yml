@@ -4,8 +4,9 @@
 # 1. CI on the tagged commit (the same jobs as every pull request).
 # 2. The loader built on its own runner, which never holds a credential.
 # 3. On a fresh runner: install with no scripts and no cache, the token for two steps only, at
-#    least 10 minutes since the last deployment, then cloudflare/scripts/deploy.sh --built: bundle check, the DNS record if missing, then
-#    `wrangler deploy --env novadeck-link --var COMMIT:<sha>`, with Cloudflare's default deferral.
+#    least 10 minutes since the last deployment, then cloudflare/scripts/deploy.sh --built: bundle
+#    check, the DNS record if missing, then `wrangler deploy --env novadeck-link --var COMMIT:<sha>`,
+#    with Cloudflare's default deferral.
 # 4. The token removed, then the smoke check against the live relay.
 # Inert until the repository has the CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets, in the
 # `novadeck-link` environment: without them the deploy job says so and stops, green.
