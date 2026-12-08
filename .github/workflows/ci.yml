@@ -167,6 +167,8 @@ jobs:
           # Listening once it answers at all (a non-slot host gets 404 not-a-slot).
           for _ in $(seq 1 30); do curl -s -o /dev/null http://127.0.0.1:8787/ && break; sleep 1; done
           pnpm --filter ./contract-tests exec node scripts/smoke.ts --origin 'http://{slot}.localhost:8787' --connect 127.0.0.1:8787
+          # The admitted slot was recorded as known in the volume, written as the image's user.
+          docker exec relay sh -c 'ls -l /data && ls /data | grep -q "^[a-z2-7]\{26\}\.json$"'
         timeout-minutes: 5
       - name: Relay log
         if: always()
