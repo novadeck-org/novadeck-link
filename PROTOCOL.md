@@ -574,7 +574,8 @@ address and secret. Run your own in **owner mode**: it admits only hosts that kn
 
 Common to all three:
 
-- **To build it:** Node 26 or later, and pnpm (`corepack enable` gives the version the repo pins).
+- **To build it:** Node 26 or later, and pnpm at the version `package.json` pins
+  (`npm install -g pnpm@12.16.1`; Node 26 has no corepack).
 - **The secret** is 32 to 256 bytes, taken exactly as set, and must not end in whitespace (§1.12).
   Make one with `openssl rand -base64 48 | tr -d '\n'`, and keep it out of your shell history (a
   file, or your password manager). Until it's set, the relay refuses every host with
