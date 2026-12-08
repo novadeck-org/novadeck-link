@@ -173,7 +173,7 @@ export class Sock {
     for (;;) {
       const left = end - Date.now();
       if (left <= 0) throw new Error("no text message within " + timeoutMs + " ms");
-      const m = await this.next(left);
+      const m = await this.next(left).catch(() => Promise.reject(new Error("no text message within " + timeoutMs + " ms")));
       if (typeof m === "string" && m !== "pong") return m;
       if (typeof m !== "string") throw new Error("expected text, got binary");
     }
