@@ -204,15 +204,20 @@ What each `LinkError` kind means, and which calls throw it:
 | --- | --- | --- |
 | `bad-link` | `origin` or `hostKey` is malformed | `openGuest` |
 | `pin-mismatch` | the slot has a pin and the link's `hostKey` differs | `openGuest` |
-| `unpaired` | no pin (`openGuest`), or no device here, or the computer doesn't know it | `openGuest`, `connect`, `bootstrap`, `fetchBuild` |
+| `unpaired` | no pin (`openGuest`); no device here; or the computer refused the pending device's `hello` (the pending key is dropped). Pair again. | `openGuest`, `connect`, `bootstrap`, `fetchBuild` |
 | `storage` | IndexedDB failed, on open or on any read or write | every call but `prepare` |
-| `aborted` | the call's `signal` fired | every call that waits at the relay |
-| `ended` | the socket or connection ended first; `.ending` says why and what to do | every call that waits at the relay |
+| `aborted` | the call's `signal` fired | `prepare`, `connect`, `signIn`, `settle`, `bootstrap`, `fetchBuild` |
+| `ended` | the socket or connection ended first; `.ending` says why and what to do. A pending device whose `hello` couldn't reach the computer is kept, and `connect`/`bootstrap` throw this with that Ending. | `prepare`, `connect`, `signIn`, `settle`, `bootstrap`, `fetchBuild` |
 | `handshake` | the Noise handshake failed: the relay paired this knock with a host that doesn't hold the key | `connect`, `signIn`, `settle`, `bootstrap`, `fetchBuild` |
-| `protocol` | the computer answered something malformed (a manifest, a file whose SHA-256 differs) | `bootstrap`, `fetchBuild` |
+| `protocol` | the computer's answer broke contract 2: a `hello` refused other than `unknown`/`refused` (`bootstrap`), or a manifest or file that doesn't check out (`fetchBuild`). A malformed envelope closes the connection 4006 instead (`ended`). | `bootstrap`, `fetchBuild` |
 
-A computer that was rebound to a new host key doesn't show up as `handshake`. The relay refuses the
-old key's knock with 4002, so the call throws `ended` with advice `unpaired`.
+`settle` returns null rather than throwing `ended` when the computer can't be reached. `signOut`
+throws only `storage`: it deletes the device here whatever happens, and `told` says whether the
+computer heard. `device` and `forget` throw only `storage`.
+
+A computer that was rebound to a new host key doesn't show up as `handshake`. While it's online,
+the relay refuses the old key's knock with 4002 at once (`ended`, advice `unpaired`). While it's
+offline, the relay can't tell: `waiting`, then 4000 `offline` after 10 minutes.
 
 **`signIn` does the design's whole lost-answer order itself** (§2):
 1. A pending key from an earlier try with the **same code** is tried with `hello` first (the same
@@ -257,8 +262,9 @@ export type WireChannel = {
 - `channel.send` never throws for size. A message over 256 KiB (the host's receive limit) ends
   the connection with 4006.
 - `channel.close()` sends an authenticated close (1000) and closes the socket.
-- `connect` throws `LinkError` kinds: `unpaired` (no device, or the pending one didn't settle),
-  `aborted`, `ended` (with `.ending`), `handshake`, `storage`.
+- `connect` throws `LinkError` kinds: `unpaired` (no device, or the computer refused the pending
+  one), `aborted`, `ended` (with `.ending`, also when a pending device couldn't reach the computer:
+  it's kept), `handshake`, `storage`.
 - The host's verdicts on a connection come **after** `connect` resolves, on `ended`: 4002
   `revoked`/`signed-out` (advice `unpaired`), 4001 `device-limit` (`too-many-tabs`, a fifth tab),
   4008 `heartbeat`/`replaced`, and the rest. Read `ended`, not only `channel.closed`.
