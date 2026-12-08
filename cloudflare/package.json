@@ -10,7 +10,7 @@
   },
   "scripts": {
     "dev": "wrangler dev --env dev --port 8789",
-    "typecheck": "tsc -p .",
+    "typecheck": "tsc -p . && tsc -p platform-check",
     "test": "RELAY_TARGET=cloudflare node --test --test-concurrency=1 --test-timeout=60000 'test/*.test.ts'",
     "deploy:check": "wrangler deploy --dry-run --env novadeck-link --outdir dist"
   },
@@ -21,6 +21,8 @@
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261121.1",
     "@types/node": "24.19.4",
-    "wrangler": "4.166.0"
+    "@types/ws": "8.18.2",
+    "wrangler": "4.166.0",
+    "ws": "8.23.0"
   }
 }
