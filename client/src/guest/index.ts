@@ -28,7 +28,8 @@ import { indexedDbStorage, type DeviceRecord, type GuestStorage } from "./store.
 
 export { adviseClose, type Advice, type Ending } from "../close.ts"
 export { Close } from "../constants.ts"
-export { deleteStorage, memoryStorage, type GuestStorage } from "./store.ts"
+export { deleteStorage, memoryStorage, type DeviceRecord, type GuestStorage, type PinRecord } from "./store.ts"
+export type { Clock, WebSocketLike } from "../relay.ts"
 
 export const apiVersion = 1
 
