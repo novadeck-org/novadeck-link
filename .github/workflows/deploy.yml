@@ -3,8 +3,8 @@
 #   git tag relay-<yyyy-mm-dd>-<n> <commit> && git push origin <tag>     (the owner's go only)
 # 1. CI on the tagged commit (the same jobs as every pull request).
 # 2. The loader built on its own runner, which never holds a credential.
-# 3. On a fresh runner: install with no scripts, the token for two steps only, at least 10 minutes
-#    since the Worker's last deployment (waited out), then cloudflare/scripts/deploy.sh --built: bundle check, the DNS record if missing, then
+# 3. On a fresh runner: install with no scripts and no cache, the token for two steps only, at
+#    least 10 minutes since the last deployment, then cloudflare/scripts/deploy.sh --built: bundle check, the DNS record if missing, then
 #    `wrangler deploy --env novadeck-link --var COMMIT:<sha>`, with Cloudflare's default deferral.
 # 4. The token removed, then the smoke check against the live relay.
 # Inert until the repository has the CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets, in the
@@ -48,6 +48,7 @@ jobs:
           name: loader-dist
           path: loader/dist
           if-no-files-found: error
+          # Kept a day: re-running only a failed deploy job later than that needs the whole run again.
           retention-days: 1
 
   deploy:
@@ -70,11 +71,14 @@ jobs:
       - name: The tagged commit is on main
         if: env.HAS_TOKEN == 'true'
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::$GITHUB_REF_NAME isn't on main"; exit 1; }
+      # Its own install (on by default) would run install scripts here, and a store restored from a
+      # cache other runners saved could carry their changes: neither, on this runner.
       - uses: pnpm/setup@fa36a5ef7dcdefc3a7cb25655c122e00cf6e636e # v3.1.2
         if: env.HAS_TOKEN == 'true'
         with:
           runtime: node@26
-          cache: true
+          install: false
+          cache: false
           require-lockfile: true
       # No install script runs on this runner, so none can leave anything behind for the steps that
       # hold the token. The build happened on the build job's runner.
