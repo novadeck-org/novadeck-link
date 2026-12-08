@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# What the Durable Objects were billed for in a window, per slot (P5's q-bill.gql). Read it against
+# what the traffic predicts: handler duration and WebSocket message counts, nothing more.
+query($acct: String!, $since: Time!, $until: Time!) {
+  viewer {
+    accounts(filter: {accountTag: $acct}) {
+      periodic: durableObjectsPeriodicGroups(limit: 200, filter: {datetime_geq: $since, datetime_lt: $until}) {
+        dimensions { name }
+        sum { activeTime cpuTime duration inboundWebsocketMsgCount outboundWebsocketMsgCount storageWriteUnits exceededMemoryErrors }
+      }
+      invocations: durableObjectsInvocationsAdaptiveGroups(limit: 200, filter: {datetime_geq: $since, datetime_lt: $until}) {
+        dimensions { name type }
+        sum { requests wallTime }
+      }
+    }
+  }
+}
