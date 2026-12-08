@@ -24,8 +24,10 @@ jobs:
     name: Publish @novadeck/link-client
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # Only whether a token exists is visible to the build and test steps. The token itself goes
+    # to the Publish step alone, so no dependency's install script or test ever sees it.
     env:
-      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      HAS_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,12 +62,14 @@ jobs:
       - name: Pack, and test the package as a consumer gets it
         run: LINK_PACK_OUT="$RUNNER_TEMP/pack" pnpm --filter ./client test:pack
       - name: Publish
-        if: env.NODE_AUTH_TOKEN != ''
+        if: env.HAS_TOKEN == 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           # npm reads the token from the environment; it's never written to a file.
           # shellcheck disable=SC2016
           printf '%s\n' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' > "$RUNNER_TEMP/.npmrc"
           NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/.npmrc" npm publish "$RUNNER_TEMP"/pack/*.tgz --access public
       - name: No token, nothing published
-        if: env.NODE_AUTH_TOKEN == ''
+        if: env.HAS_TOKEN != 'true'
         run: echo "::notice::NPM_TOKEN isn't set, so nothing was published. The checks and the pack test ran."

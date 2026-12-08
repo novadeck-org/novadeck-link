@@ -15,12 +15,13 @@ npm install @novadeck/link-client
 | `@novadeck/link-client/guest` | browsers (bundle it) | the page: pairing, sign-in, wire connections, bootstrap |
 | `@novadeck/link-client` | both | constants, close codes and their advice, byte helpers |
 
-The full interface is in [API.md](API.md), which ships with the package. The wire contract it
-implements (contract 2) is in the repository's `PROTOCOL.md`.
+The full interface is in `API.md`, which ships in this package (`node_modules/@novadeck/link-client/API.md`).
+The wire contract it implements (contract 2) is `PROTOCOL.md` in the novadeck-link repository.
 
-ES modules only, with TypeScript types. The only dependencies are `@noble/ciphers`,
-`@noble/curves` and `@noble/hashes`, pinned to exact versions.
+ES modules only. The types need TypeScript 5.7 or later (they use `Uint8Array<ArrayBuffer>`). The
+only dependencies are `@noble/ciphers`, `@noble/curves` and `@noble/hashes`, pinned to exact
+versions.
 
 ## Licence
 
-GPL-3.0-or-later. The full text is in [LICENSE](LICENSE).
+GPL-3.0-or-later. The full text is in `LICENSE`, in this package.

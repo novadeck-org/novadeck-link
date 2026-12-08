@@ -6,7 +6,8 @@
 //  3. Node imports each entry by its package name: the exports map, nothing else reachable.
 //  4. TypeScript resolves each entry's types, under `nodenext` and under `bundler`, with lib checks on.
 //  5. The client suite runs with the public entries taken from the installed package (hooks.ts).
-//  6. The browser check runs the same way: the guest bundled from the package, in Chromium.
+//  6. The browser check runs the same way, in Chromium: host and guest bundled from the package.
+//     Its IndexedDB store is still src's (entry.ts passes it in; the store isn't a public entry).
 // Opens no port. The scratch folder is removed unless a step fails. With LINK_PACK_OUT set to a
 // folder, the tested tarball is copied there (the publish workflow publishes that file).
 import assert from "node:assert/strict"
@@ -14,7 +15,7 @@ import { execFileSync, spawnSync } from "node:child_process"
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 
 const client = fileURLToPath(new URL("../..", import.meta.url))
 const scratch = mkdtempSync(join(tmpdir(), "link-client-pack-"))
@@ -35,8 +36,8 @@ const tgz = join(packs, tarball)
 const files = execFileSync("tar", ["-tzf", tgz], { encoding: "utf8" }).trim().split("\n").map((f) => f.replace(/^package\//, "")).sort()
 
 const meta = ["API.md", "LICENSE", "README.md", "package.json"]
-const strays = files.filter((f) => !meta.includes(f) && !/^dist\/.+\.(js|d\.ts)$/.test(f))
-assert.deepEqual(strays, [], "only dist's .js and .d.ts, API.md, LICENSE, README.md and package.json")
+const strays = files.filter((f) => !meta.includes(f) && (!/^dist\/.+\.(js|d\.ts)$/.test(f) || /(^|\/)test|\.test\./.test(f)))
+assert.deepEqual(strays, [], "only dist's .js and .d.ts (no tests), API.md, LICENSE, README.md and package.json")
 for (const f of meta) assert.ok(files.includes(f), `${f} is in the tarball`)
 const scripts = files.filter((f) => f.endsWith(".js"))
 for (const js of scripts) assert.ok(files.includes(js.replace(/\.js$/, ".d.ts")), `${js} has its declarations`)
@@ -58,9 +59,11 @@ assert.deepEqual(Object.keys(manifest.exports), [".", "./host", "./guest"])
 for (const [entry, target] of Object.entries(manifest.exports)) {
   assert.ok(files.includes(target.types.slice(2)) && files.includes(target.default.slice(2)), `${entry}'s files are in the tarball`)
 }
+const source = JSON.parse(readFileSync(join(client, "package.json"), "utf8")) as { dependencies: Record<string, string> }
+assert.deepEqual(manifest.dependencies, source.dependencies, "the dependencies as in client/package.json")
 for (const [name, version] of Object.entries(manifest.dependencies)) {
   assert.match(name, /^@noble\//, `${name}: only @noble dependencies`)
-  assert.equal(version, "2.4.0", `${name} pinned exactly`)
+  assert.match(version, /^\d+\.\d+\.\d+$/, `${name} pinned to an exact version`)
 }
 console.log(`ok tarball: ${tarball}, ${files.length} files, licence lines, exports and pinned dependencies`)
 
@@ -126,7 +129,7 @@ console.log("ok types: every entry's declarations check (nodenext and bundler, l
 const packedEnv = { ...process.env, LINK_PACKED: project }
 const probe = spawnSync("node", ["--import", "./test/pack/hooks.ts", "--input-type=module", "-e",
   `console.log(import.meta.resolve(${JSON.stringify(join(client, "src/host/index.ts"))}))`], { cwd: client, env: packedEnv, encoding: "utf8" })
-assert.equal(probe.stdout.trim(), `file://${join(project, "node_modules/@novadeck/link-client/dist/host/index.js")}`, "the hook redirects src/host")
+assert.equal(probe.stdout.trim(), pathToFileURL(join(project, "node_modules/@novadeck/link-client/dist/host/index.js")).href, "the hook redirects src/host")
 rmSync(join(project, "redirects.log"))
 run("node", ["--import", "./test/pack/hooks.ts", "--test", "--test-concurrency=4", "test/**/*.test.ts"], { cwd: client, env: packedEnv })
 const redirects = readFileSync(join(project, "redirects.log"), "utf8").trim().split("\n")
