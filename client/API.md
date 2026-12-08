@@ -111,6 +111,7 @@ pin. **Throws** `LinkError`:
 - `pin-mismatch`: the slot has a pin and `hostKey` differs. The link is refused.
 - `unpaired`: no `hostKey` and no pin.
 - `storage`: IndexedDB can't be opened (private mode, blocked).
+- `bad-link`: `origin` isn't an origin, or `hostKey` isn't a 32-byte key.
 
 The pin is written by the library only after a Noise handshake with the candidate key succeeds
 against this slot and origin. A failed knock or handshake leaves the pin as it was.
@@ -197,6 +198,22 @@ export type SignInResult =
   | { readonly ok: false; readonly reason: "bad-proof" }  // only a bug would cause it
 ```
 
+What each `LinkError` kind means, and which calls throw it:
+
+| Kind | Means | Thrown by |
+| --- | --- | --- |
+| `bad-link` | `origin` or `hostKey` is malformed | `openGuest` |
+| `pin-mismatch` | the slot has a pin and the link's `hostKey` differs | `openGuest` |
+| `unpaired` | no pin (`openGuest`), or no device here, or the computer doesn't know it | `openGuest`, `connect`, `bootstrap`, `fetchBuild` |
+| `storage` | IndexedDB failed, on open or on any read or write | every call but `prepare` |
+| `aborted` | the call's `signal` fired | every call that waits at the relay |
+| `ended` | the socket or connection ended first; `.ending` says why and what to do | every call that waits at the relay |
+| `handshake` | the Noise handshake failed: the relay paired this knock with a host that doesn't hold the key | `connect`, `signIn`, `settle`, `bootstrap`, `fetchBuild` |
+| `protocol` | the computer answered something malformed (a manifest, a file whose SHA-256 differs) | `bootstrap`, `fetchBuild` |
+
+A computer that was rebound to a new host key doesn't show up as `handshake`. The relay refuses the
+old key's knock with 4002, so the call throws `ended` with advice `unpaired`.
+
 **`signIn` does the design's whole lost-answer order itself** (§2):
 1. A pending key from an earlier try with the **same code** is tried with `hello` first (the same
    `verify` as `wire`); signed in → done; refused → the key is dropped. *Departs from the design,
@@ -208,7 +225,7 @@ export type SignInResult =
 
 A **different** code always gets a fresh key. If this origin already has an active device,
 `signIn` sends `replaces` with it, and deletes the old one here once the new one is signed in.
-Throws `LinkError` kinds: `aborted`, `ended` (with `.ending: Ending`), `pin-mismatch`, `storage`.
+Throws `LinkError` kinds: `aborted`, `ended` (with `.ending: Ending`), `handshake`, `storage`.
 
 ```ts
 export interface WireConnection {
@@ -241,7 +258,10 @@ export type WireChannel = {
   the connection with 4006.
 - `channel.close()` sends an authenticated close (1000) and closes the socket.
 - `connect` throws `LinkError` kinds: `unpaired` (no device, or the pending one didn't settle),
-  `aborted`, `ended` (with `.ending`), `pin-mismatch`.
+  `aborted`, `ended` (with `.ending`), `handshake`, `storage`.
+- The host's verdicts on a connection come **after** `connect` resolves, on `ended`: 4002
+  `revoked`/`signed-out` (advice `unpaired`), 4001 `device-limit` (`too-many-tabs`, a fifth tab),
+  4008 `heartbeat`/`replaced`, and the rest. Read `ended`, not only `channel.closed`.
 
 ```ts
 export interface BootstrapSession {

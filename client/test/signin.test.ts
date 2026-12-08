@@ -227,3 +227,23 @@ test("M3: the runner's own replaces refusal comes before the code: bad-proof, no
   assert.deepEqual(w.runner.spent.filter((c) => c === "again"), ["again"])
   assert.ok(w.runner.devices.has(first.id), "the unreplaceable row stays on the computer")
 })
+
+test("storage that fails, on a write or a read, is LinkError `storage` from signIn and connect", async () => {
+  const w = world()
+  const broken = memoryStorage()
+  broken.putDevice = () => Promise.reject(new DOMException("quota", "QuotaExceededError"))
+  const { guest } = await w.guest({ storage: broken })
+  w.runner.codes.add("c")
+  const write = await drive(w.clock, guest.signIn({ code: "c", name: "n" }).catch((e: unknown) => e))
+  assert.ok(write instanceof LinkError && write.kind === "storage", String(write))
+  assert.equal(w.runner.codes.has("c"), true, "nothing was sent: no code spent")
+
+  const storage = memoryStorage()
+  const paired = await w.guest({ storage })
+  await pair(w, paired.guest)
+  storage.devices = () => {
+    throw new Error("IndexedDB went away")
+  }
+  const read = await drive(w.clock, paired.guest.connect().catch((e: unknown) => e))
+  assert.ok(read instanceof LinkError && read.kind === "storage", String(read))
+})

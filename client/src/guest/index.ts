@@ -186,6 +186,26 @@ export const openGuest = async (options: GuestOptions): Promise<Guest> => {
   return new GuestImpl(options, origin, storage, hostKey, pin !== undefined)
 }
 
+/** The storage as the guest uses it: any failure, read or write, is `LinkError("storage")`. */
+const guarded = (storage: GuestStorage): GuestStorage => {
+  const wrap =
+    <A extends unknown[], R>(call: (...args: A) => Promise<R>) =>
+    (...args: A): Promise<R> =>
+      Promise.resolve()
+        .then(() => call(...args))
+        .catch(() => {
+          throw new LinkError("storage")
+        })
+  return {
+    getPin: wrap((slot) => storage.getPin(slot)),
+    setPin: wrap((record) => storage.setPin(record)),
+    deletePin: wrap((slot) => storage.deletePin(slot)),
+    devices: wrap((origin) => storage.devices(origin)),
+    putDevice: wrap((record) => storage.putDevice(record)),
+    deleteDevice: wrap((id) => storage.deleteDevice(id)),
+  }
+}
+
 type Connection = {
   readonly secure: SecureChannel
   readonly handshakeHash: Bytes
@@ -215,7 +235,7 @@ class GuestImpl implements Guest {
     this.origin = origin
     this.hostKey = hostKey
     this.#pinned = pinned
-    this.#storage = storage
+    this.#storage = guarded(storage)
     this.#clock = options.clock ?? realClock
     this.#relayUrl = options.relayUrl ?? `${origin.replace(/^http/, "ws")}/r1/guest`
   }
@@ -225,12 +245,7 @@ class GuestImpl implements Guest {
   }
 
   async #records(): Promise<{ active: DeviceRecord | undefined; pending: DeviceRecord | undefined }> {
-    let all: DeviceRecord[]
-    try {
-      all = await this.#storage.devices(this.origin)
-    } catch {
-      throw new LinkError("storage")
-    }
+    const all = await this.#storage.devices(this.origin)
     const newest = (state: "active" | "pending") =>
       all.filter((d) => d.state === state).sort((a, b) => b.createdAt - a.createdAt)[0]
     return { active: newest("active"), pending: newest("pending") }
