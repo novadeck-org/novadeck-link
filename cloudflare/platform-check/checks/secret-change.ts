@@ -9,7 +9,7 @@
 //     within 300 s (we allow 360); the host's readmission may be refused with the correct new
 //     secret until then;
 //   - each host then readmits with the new secret and pairs again, and the old secret stays refused.
-import { Live, Slot, b64uKnock, expect, mustDeployer, platform, randomCommit, sleep, until, type Ctx, type Sock } from "../lib.ts";
+import { Live, Slot, b64uKnock, expect, hibernateWaitMs, mustDeployer, platform, randomCommit, sleep, until, type Ctx, type Sock } from "../lib.ts";
 import { randomBytes } from "node:crypto";
 
 async function admits(slot: Slot, secret: string): Promise<string> {
@@ -65,8 +65,9 @@ export async function secretChange(ctx: Ctx): Promise<void> {
   const busy = await Live.open(bSlot);
   busy.busy(250);
   try {
-    await sleep(ctx.flags.num("hibernate-wait", 20) * 1000);
+    // Probe now, then leave it idle: a probe right before the change would wake the object.
     expect((await hib.rtt()) >= 0, "the hibernated pair does not echo before the change");
+    await sleep(hibernateWaitMs(ctx));
     const t0 = await ctx.step("change the secret to B", async () => {
       const r = await d.run("secret", [], B);
       const fresh = new Slot(ctx.target, B);

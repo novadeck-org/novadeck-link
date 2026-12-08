@@ -35,8 +35,8 @@ reads it: `run.ts` runs `scripts/deploy.sh <env-file> <action>`, which sources i
 deploy.sh <env-file> up [--commit X] [--mode open|owner] [--drain 0|1] [--forced]
 deploy.sh <env-file> rollback [--forced] [--to <version-id>]
 deploy.sh <env-file> secret          # new ADMIT_SECRET on stdin
-deploy.sh <env-file> bill <since> <until>
-deploy.sh <env-file> down            # Worker, route and DNS record
+deploy.sh <env-file> bill <since> <until> <slot,slot,..>   # only those objects
+deploy.sh <env-file> down            # Worker, route and the DNS record if `up` made it
 ```
 
 `up` creates the proxied `*.<zone> AAAA 100::` record if it's missing and runs
@@ -52,8 +52,10 @@ Objects don't report their build, so the checks see a deploy through the front's
 
 ## The checks
 
-Times are from when the deploy command returns. "Hibernated" means idle for `--hibernate-wait`
-(20 s; Cloudflare needs about 10). Unrelated pairs echo a round trip every 500 ms to 1 s.
+Drop times are from when the deploy command starts. "Hibernated" means probed once, then idle for
+`--hibernate-wait` (20 s, at least 15 off `--local`) with nothing sent until the deploy. The unrelated
+pairs of `ack-without-reading` echo a round trip every 500 ms; `slow-receiver` leaves its slot idle
+for the pause.
 
 | Check | Deploy | What it proves, and how it passes |
 | --- | --- | --- |
@@ -62,13 +64,13 @@ Times are from when the deploy command returns. "Hibernated" means idle for `--h
 | `rollback` | yes | Deploys A then B, then rolls back (`--forced` to force it): the front shows A again and the same sockets behave as in `deploy-deferred`. |
 | `drain` | yes | Sets up a busy pair with a pending guest in its slot (the host's control socket closed, so the guest waits), a hibernated pair, a lone waiting guest and a control-only host; deploys `DRAIN=1` (`--forced` for a forced one). Passes when: new guest, host and data upgrades get 4007 and `/version`, `/r1/state` say drained; the hibernated pair gets 4007 on both sides at its next message; the busy pair drops with 1006 in the deploy window and the pending guest ends 4007 or 1006; the waiter gets 4007 (not 4000) at its 10-minute alarm (the step lasts about 11 minutes: `--waiter-wait 660`); the control-only host is never closed and its slot refuses new guests with 4007. Then `DRAIN=0` and a fresh pair works within 3 minutes. |
 | `half-open` | no | Guest or data socket vanishes with no close frame (1006), slot busy and hibernated: the other half gets `4008 lost` within 20 s and an unrelated pair in the slot and the control socket are untouched. A guest frozen through a TCP valve (no FIN, no answer): reports whether and when the relay tells the host side (a fact: P5 saw 9-16 minutes, hence the endpoints' heartbeat; `--frozen-wait 90`, raise to 1200 to measure it); fails only on a close code other than 4008 or on harm to the unrelated pair. A host silent past the 45 s live window, then pinging on the same socket: a guest knocking in between is told `waiting`, and is served within 15 s of the first ping (the relay's own 10 s re-evaluation, since Cloudflare answers pings without waking the slot). |
-| `slow-receiver` | no | Phone paused (guest stops reading) and host paused (data socket stops), each twice. Overrun: 3 MiB into the paused receiver, the pause (`--pause 30`, so the object hibernates), then 2 MiB more: the pair must close `4006 backlog`, which it can only do if the receipt counters survived hibernation. Resume: after the pause the receiver reads on, acking per 256 KiB; it must get every byte, the pair stays up, and 3 MiB more pass. An unrelated pair in the same slot answers every probe throughout. |
-| `ack-without-reading` | no | Before open mode. Pushes `--mib 2048` at `--rate 6` MiB/s (about 6 minutes) into a guest that never reads and acks what the sender has sent (never above what the relay forwarded). Passes when the lying pair isn't closed, and two unrelated pairs (same object, another slot) answer every probe with a median within 3x their 10 s baseline plus 100 ms. The other half of the pass is the bill, read by hand: the report gives `since`, `until` and the slots; `deploy.sh <env-file> bill <since> <until>` prints the Durable Objects' duration and WebSocket message counts to set against what that traffic predicts (design §3: nothing beyond messages and duration; anything else blocks open mode). |
+| `slow-receiver` | no | Phone paused (guest stops reading) and host paused (data socket stops), each twice. Overrun: 3 MiB into the paused receiver, the pause (`--pause 30`, so the object hibernates), then 2 MiB more: the pair must close `4006 backlog`, which it can only do if the receipt counters survived hibernation. Resume: after the pause the receiver reads on, acking per 256 KiB; it must get every byte, the pair stays up, and 3 MiB more pass. An unrelated pair in the same slot is probed before and after only (the slot is idle during the pause, so it can hibernate). |
+| `ack-without-reading` | no | Before open mode. Pushes `--mib 2048` at `--rate 6` MiB/s (about 6 minutes) into a guest that never reads and acks what has left the sender's socket less a margin for what is in flight (twice `--rate` times the baseline round trip, at least 1 MiB, at most 3 under the relay's 4 MiB cap; `--ack-margin` sets it, and a longer round trip stops the check as inconclusive: lower `--rate`); a `4006 ack` close is reported as inconclusive (possible ack overshoot), not as a finding. Passes when the lying pair isn't closed, and two unrelated pairs (same object, another slot) answer every probe with a median within 3x their 10 s baseline plus 100 ms. The other half of the pass is the bill, read by hand: the report says `billPending: true` and gives the exact `deploy.sh <env-file> bill <since> <until> <slots>` command, which prints the Durable Objects' duration and WebSocket message counts to set against what that traffic predicts (design §3: nothing beyond messages and duration; anything else blocks open mode). |
 | `secret-change` | yes | Deploys owner mode with secret A, puts hosts on a hibernated slot (control + pair), a control-only hibernated slot and a busy slot, then changes the secret to B. Passes when: the front admits B and refuses A (401 `secret`); at the next event (the check knocks as a guest) the hibernated slot's control closes 4003 `secret`, its data socket 4003 `secret` and its guest 4000; the control-only host gets 4003 `secret`; each readmits with B and pairs, and A stays refused; the busy slot is dropped by the reset within 360 s and its host is admitted with B once the object runs the new build (a refusal of the correct B before then is expected and counted). |
 
 Flags: `--hibernate-wait`, `--settle` (60 s after a deploy before sockets are set up), `--deferred-limit`
 (360), `--deferred-min` (60), `--forced-limit` (90), `--waiter-wait`, `--event-wait` (120),
-`--lost-within`, `--frozen-wait`, `--silent` (50), `--pause`, `--mib`, `--rate`, `--rtt-factor`.
+`--lost-within`, `--frozen-wait`, `--silent` (50), `--pause`, `--mib`, `--rate`, `--ack-margin`, `--rtt-factor`.
 
 Which checks stand in for which line of the design: deferred and forced deploys, rollback:
 `deploy-deferred`, `deploy-forced`, `rollback`; drain per class: `drain`; half-open pairs:

@@ -453,3 +453,13 @@ export function mustDeployer(ctx: Ctx): Deployer {
 
 /** A slot's knock as the guest sends it: base64url of its 32 bytes. */
 export const b64uKnock = (s: Slot): string => b64u(s.knock);
+
+/**
+ * How long to leave a pair idle so its object really hibernates (about 15 s with no events).
+ * Probe a pair BEFORE this wait, never after it: a probe is an event and wakes the object.
+ */
+export function hibernateWaitMs(ctx: Ctx): number {
+  const s = ctx.flags.num("hibernate-wait", 20);
+  expect(ctx.local || s >= 15, `--hibernate-wait ${s}: an object needs about 15 s idle to hibernate; use 15 or more`);
+  return s * 1000;
+}

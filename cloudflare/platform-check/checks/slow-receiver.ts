@@ -7,7 +7,9 @@
 //     The relay must close the pair `4006 backlog` - which it can only do if the counters survived.
 //   resume: the same 3 MiB, the pause, then the receiver resumes and reads on, acking per 256 KiB.
 //     It must get every byte, the pair must stay up, and 3 MiB more must pass after.
-// An unrelated pair in the same slot keeps echoing throughout, and must still work at the end.
+// An unrelated pair in the same slot is probed before the traffic and after the pause, never during
+// it: the object is idle for the whole pause (no events, so it can hibernate), which is what makes
+// "the counters survive hibernation" a real test.
 import { Live, MiB, Slot, expect, push, sleep, until, stats, type Ctx, type Sock } from "../lib.ts";
 
 type Way = "phone" | "host";
@@ -22,13 +24,15 @@ async function scenario(ctx: Ctx, way: Way, resume: boolean): Promise<Record<str
   const receiver: Sock = way === "phone" ? a.guest : a.data;
   // The pair under test isn't an echo: take the echo handler off its data side.
   a.data.binary.clear();
+  expect(ctx.local || pauseS >= 15, `--pause ${pauseS}: an object needs about 15 s idle to hibernate; use 15 or more`);
   const probe: number[] = [];
-  const iv = setInterval(() => b.rtt(10_000).then((ms) => probe.push(ms), () => probe.push(-1)), 1000);
   try {
+    for (let i = 0; i < 3; i++) probe.push(await b.rtt(10_000).catch(() => -1));
     receiver.pause();
     const first = 48 * 65535; // 3 MiB less 48 bytes
     await push(sender, first, 4);
     expect(await until(() => sender.ws.bufferedAmount === 0, 15_000), "the sender's own buffer never drained");
+    // The whole slot is idle now: nothing is sent or probed until the pause is over.
     await sleep(pauseS * 1000);
     if (!resume) {
       expect(sender.open, `the pair closed during the pause: ${JSON.stringify(a.ends())}`);
@@ -40,7 +44,7 @@ async function scenario(ctx: Ctx, way: Way, resume: boolean): Promise<Record<str
       receiver.resume();
       const r = await receiver.closedWithin(10_000);
       expect(r && r.code === 4006, `the paused receiver then saw ${r ? r.code + " " + r.reason : "nothing"}, want 4006`);
-      return { closedAfterMs: c.at - t0, reason: c.reason, unrelated: await unrelated(probe, b), receiverGot: receiver.received };
+      return { closedAfterMs: c.at - t0, reason: c.reason, unrelated: await unrelated(probe, b), receiverGot: receiver.received, slotIdleDuringPauseS: pauseS };
     }
     receiver.resume();
     const ok = await until(() => receiver.received >= first, 30_000);
@@ -50,9 +54,8 @@ async function scenario(ctx: Ctx, way: Way, resume: boolean): Promise<Record<str
     await push(sender, more, 4);
     expect(await until(() => receiver.received >= first + more, 30_000), `after resuming, the receiver got ${receiver.received} of ${first + more}`);
     expect(a.alive, `the pair closed after resume: ${JSON.stringify(a.ends())}`);
-    return { gotBytes: receiver.received, unrelated: await unrelated(probe, b) };
+    return { gotBytes: receiver.received, slotIdleDuringPauseS: pauseS, unrelated: await unrelated(probe, b) };
   } finally {
-    clearInterval(iv);
     a.stop();
     b.stop();
     host.vanish();
@@ -63,7 +66,7 @@ async function unrelated(probe: number[], b: Live): Promise<Record<string, unkno
   const last = await b.rtt().catch(() => -1);
   expect(last >= 0, "the unrelated pair no longer answers");
   const bad = probe.filter((x) => x < 0).length;
-  expect(bad === 0, `${bad} of ${probe.length} echo probes on the unrelated pair timed out`);
+  expect(bad === 0, `${bad} of ${probe.length} echo probes on the unrelated pair (before the traffic) timed out`);
   return stats(probe);
 }
 

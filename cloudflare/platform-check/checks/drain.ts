@@ -14,7 +14,7 @@
 //   control-only host          never closed (auto-answered pings don't wake the object); new
 //                              guests on its slot are refused at the front with 4007
 // Then DRAIN=0 is deployed and a fresh pair must work within 3 minutes.
-import { Live, Slot, b64uKnock, expect, firstEnd, frontShows, mustDeployer, platform, randomCommit, sleep, until, type Ctx, type Sock } from "../lib.ts";
+import { Live, Slot, b64uKnock, expect, firstEnd, frontShows, hibernateWaitMs, mustDeployer, platform, randomCommit, sleep, until, type Ctx, type Sock } from "../lib.ts";
 
 async function newConnections(ctx: Ctx): Promise<Record<string, unknown>> {
   const s = new Slot(ctx.target);
@@ -71,8 +71,9 @@ export async function drain(ctx: Ctx): Promise<void> {
     const ctlSlot = new Slot(ctx.target);
     const ctl = await ctlSlot.hostUp();
     const ping = setInterval(() => ctl.open && ctl.send("ping"), 30_000);
-    await sleep(ctx.flags.num("hibernate-wait", 20) * 1000);
+    // Probe now, then leave it idle: a probe right before the deploy would wake the object.
     expect((await hib.rtt()) >= 0, "the hibernated pair does not echo before the drain");
+    await sleep(hibernateWaitMs(ctx));
     return { busy, pending, hib, waiter, ctl, ctlSlot, ping };
   });
 

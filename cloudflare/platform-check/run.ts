@@ -60,8 +60,25 @@ if (!template || !template.includes("{slot}")) {
   console.error("--origin 'https://{slot}.<domain>' is required");
   process.exit(2);
 }
-if (/(^|\.)novadeck\.link$/i.test(new URL(template.replace("{slot}", "x")).hostname)) {
+/** A host as the guards compare it: trimmed, lowercased, no trailing dots. */
+const normHost = (h: string): string => h.trim().toLowerCase().replace(/\.+$/, "");
+const isProd = (h: string): boolean => /(^|\.)novadeck\.link$/.test(normHost(h));
+const isLoopback = (h: string): boolean => ["localhost", "127.0.0.1", "[::1]", "::1"].includes(normHost(h)) || normHost(h).endsWith(".localhost");
+let originHost: string;
+try {
+  originHost = new URL(template.replace("{slot}", "x")).hostname;
+} catch {
+  console.error("--origin is not a URL");
+  process.exit(2);
+}
+const connectArg = flags.get("connect");
+const connectHost = connectArg ? connectArg.trim().replace(/:\d+$/, "") : null;
+if (isProd(originHost) || (connectHost !== null && isProd(connectHost))) {
   console.error("refusing: this check runs only on a disposable deployment, never on novadeck.link");
+  process.exit(2);
+}
+if (flags.has("local") && (!isLoopback(originHost) || (connectHost !== null && !isLoopback(connectHost)))) {
+  console.error("refusing --local: the origin and --connect must be localhost or 127.0.0.1 (a run under wrangler dev)");
   process.exit(2);
 }
 
@@ -123,6 +140,11 @@ for (const check of selected) {
   }
   (report.checks as Record<string, unknown>)[check.name] = { ok, steps, notes };
   if (!ok) failed = true;
+}
+const pending = Object.values(report.checks as Record<string, { notes: Record<string, unknown> }>).flatMap((c) => (c.notes.billPending ? [String(c.notes.billCommand)] : []));
+if (pending.length) {
+  report.billPending = true;
+  report.billCommands = pending;
 }
 report.ok = !failed;
 console.log(JSON.stringify(report, null, 2));

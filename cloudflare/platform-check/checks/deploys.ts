@@ -13,7 +13,7 @@
 //   - a fresh slot pairs on the new build.
 // Objects don't report their own build: the front's /version commit and the sockets' behaviour are
 // what is observed.
-import { Live, Slot, expect, firstEnd, frontShows, mustDeployer, platform, randomCommit, sleep, until, type Ctx } from "../lib.ts";
+import { Live, Slot, expect, firstEnd, frontShows, hibernateWaitMs, mustDeployer, platform, randomCommit, sleep, until, type Ctx } from "../lib.ts";
 
 interface Kit {
   hib: Live;
@@ -27,8 +27,9 @@ async function setup(ctx: Ctx): Promise<Kit> {
   const ctlSlot = new Slot(ctx.target);
   const ctl = { slot: ctlSlot, host: await ctlSlot.hostUp() };
   busy.busy(250);
-  await sleep(ctx.flags.num("hibernate-wait", 20) * 1000);
+  // Probe now, then leave it idle: a probe right before the deploy would wake the object.
   expect((await hib.rtt()) >= 0, "the hibernated pair does not echo before the deploy");
+  await sleep(hibernateWaitMs(ctx));
   return { hib, busy, ctl };
 }
 
@@ -39,20 +40,22 @@ function stopAll(k: Kit): void {
 }
 
 /** Watch a kit through one deploy that has just returned at `deployedAt`. */
-async function observe(ctx: Ctx, kit: Kit, commit: string, deployedAt: number, forced: boolean, label: string): Promise<Record<string, unknown>> {
+async function observe(ctx: Ctx, kit: Kit, commit: string, deployStart: number, deployedAt: number, forced: boolean, label: string): Promise<Record<string, unknown>> {
   const probe = new Slot(ctx.target);
   const front = await frontShows(probe, commit, deployedAt, 180_000);
   expect(front !== null, `the front did not serve ${commit} within 180 s`);
   const limitS = forced ? ctx.flags.num("forced-limit", 90) : ctx.flags.num("deferred-limit", 360);
   const minS = forced ? 0 : ctx.flags.num("deferred-min", 60);
-  const ended = await until(() => !kit.busy.alive, limitS * 1000, 500);
+  // Times run from the deploy command's start, not from when the front showed the commit.
+  const ended = await until(() => !kit.busy.alive, Math.max(0, deployStart + limitS * 1000 - Date.now()), 500);
   const busyEnd = firstEnd(kit.busy.guest, kit.busy.data);
-  const at = busyEnd ? (busyEnd - deployedAt) / 1000 : null;
-  platform(ctx, ended, `${label}: the busy pair was still up ${limitS} s after the deploy`);
+  const at = busyEnd ? (busyEnd - deployStart) / 1000 : null;
+  platform(ctx, ended, `${label}: the busy pair was still up ${limitS} s after the deploy started`);
   if (ended) {
+    platform(ctx, at !== null && at <= limitS, `${label}: the busy pair dropped ${at} s after the deploy started, later than the ${limitS} s limit`);
     const c = kit.busy.guest.info ?? kit.busy.data.info;
     platform(ctx, c && (c.code === 1006 || c.code === 4008), `${label}: the busy pair ended with ${c?.code} ${c?.reason}, want a reset (1006)`);
-    platform(ctx, at !== null && at >= minS, `${label}: the busy pair dropped ${at} s after the deploy, earlier than a deferred deploy allows (${minS} s)`);
+    platform(ctx, at !== null && at >= minS, `${label}: the busy pair dropped ${at} s after the deploy started, earlier than a deferred deploy allows (${minS} s)`);
   }
   // Hibernated pair and control-only host: untouched.
   platform(ctx, kit.hib.alive, `${label}: the hibernated pair closed: ${JSON.stringify(kit.hib.ends())}`);
@@ -91,7 +94,7 @@ async function routine(ctx: Ctx, forced: boolean): Promise<void> {
     const next = randomCommit("b");
     await ctx.step(forced ? "deploy a new build, forced" : "deploy a new build, deferred (the default)", async () => {
       const r = await d.run("up", ["--commit", next, ...(forced ? ["--forced"] : [])]);
-      return { commit: next, deployMs: r.endedAt - r.startedAt, ...(await observe(ctx, kit, next, r.endedAt, forced, forced ? "forced" : "deferred")) };
+      return { commit: next, deployMs: r.endedAt - r.startedAt, ...(await observe(ctx, kit, next, r.startedAt, r.endedAt, forced, forced ? "forced" : "deferred")) };
     });
   } finally {
     stopAll(kit);
@@ -119,7 +122,7 @@ export async function rollback(ctx: Ctx): Promise<void> {
   try {
     await ctx.step(`roll back to A${forced ? " (forced)" : ""}`, async () => {
       const r = await d.run("rollback", forced ? ["--forced"] : []);
-      return { deployMs: r.endedAt - r.startedAt, ...(await observe(ctx, kit, a, r.endedAt, forced, "rollback")) };
+      return { deployMs: r.endedAt - r.startedAt, ...(await observe(ctx, kit, a, r.startedAt, r.endedAt, forced, "rollback")) };
     });
   } finally {
     stopAll(kit);
