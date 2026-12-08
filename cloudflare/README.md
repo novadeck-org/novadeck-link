@@ -32,6 +32,14 @@ Found under `wrangler dev`:
 - `wrangler dev` restarts drop every socket, as deploys do on Cloudflare. So settings changed under
   live sockets can't be reached locally; the Node build tests that path.
 
+## Deploys from CI (only on the owner's go)
+
+`.github/workflows/deploy.yml` deploys from a `relay-*` tag, and only from a tag: CI on the tagged
+commit, then `scripts/spacing.sh` (waits until the last deployment is 10 minutes old), then
+`scripts/deploy.sh` and the smoke check. It's inert until the repository's `novadeck-link`
+environment holds `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`; without them the deploy job
+stops with a notice. The token's scopes are the table below.
+
 ## The test deploy (only on the owner's go)
 
 Open mode, wildcard layout on `novadeck.link`: Worker `novadeck-link`, route `*.novadeck.link/*`,

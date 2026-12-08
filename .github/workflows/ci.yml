@@ -10,13 +10,15 @@ on:
   pull_request:
   push:
     branches: [main]
+  # The deploy workflow runs it first on the tagged commit.
+  workflow_call:
 
 permissions:
   contents: read
 
-# A new push to a pull request cancels its older run; main's runs all finish.
+# A new push to a pull request cancels its older run; main's runs, and a tag's, all finish.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
+  group: ci-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || format('{0}-{1}', github.ref, github.sha) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
