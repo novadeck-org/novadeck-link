@@ -1,18 +1,45 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The browser check (Playwright Chromium, headless): bundles entry.ts and serves it through
-// request routing, so no port is opened. `pnpm test:browser`.
+// request routing, so no port is opened. `pnpm test:browser`. With LINK_PACKED set, the public
+// entries come from the packed package installed there (test/pack/entries.ts).
 import assert from "node:assert/strict"
+import { resolve as resolvePath } from "node:path"
 import { fileURLToPath } from "node:url"
 
-import { build } from "esbuild"
+import { build, type Plugin } from "esbuild"
 import { chromium } from "playwright"
 
+import { entries, packed } from "../pack/entries.ts"
+
+const project = packed()
+let redirected = 0
+const fromPackage: Plugin = {
+  name: "packed-entries",
+  setup(b) {
+    b.onResolve({ filter: /^\.{1,2}\// }, async (args) => {
+      const target = entries[resolvePath(args.resolveDir, args.path)]
+      if (project === null || target === undefined) return undefined
+      redirected++
+      const found = await b.resolve(target, { kind: args.kind, resolveDir: project })
+      return found.errors.length > 0 ? { errors: found.errors } : { path: found.path }
+    })
+  },
+}
+
 const entry = fileURLToPath(new URL("./entry.ts", import.meta.url))
-const bundle = await build({ entryPoints: [entry], bundle: true, format: "esm", platform: "browser", target: "chrome120", write: false,
+const bundle = await build({ entryPoints: [entry], bundle: true, format: "esm", platform: "browser", target: "chrome120", write: false, metafile: true, plugins: [fromPackage],
   // The simulator yields with setImmediate; a browser gets the same macrotask from a MessageChannel.
   banner: { js: "if (!globalThis.setImmediate) { const c = new MessageChannel(); const q = []; c.port1.onmessage = () => q.shift()?.(); globalThis.setImmediate = (f) => { q.push(f); c.port2.postMessage(0) } }" },
 })
 const script = bundle.outputFiles[0]!.text
+if (project !== null) {
+  assert.ok(redirected > 0, "no import of a public entry was redirected to the package")
+  const inputs = Object.keys(bundle.metafile.inputs)
+  const sources = inputs.filter((i) => /(^|\/)src\/(index|host\/index|guest\/index)\.ts$/.test(i))
+  assert.deepEqual(sources, [], "the bundle still holds a public entry's source")
+  assert.ok(inputs.some((i) => i.includes("node_modules/@novadeck/link-client/dist/guest/index.js")), "the bundle has the packed guest")
+  console.log(`ok bundle: ${redirected} imports of the public entries come from ${project}`)
+}
 const page = "https://link.test/"
 const html = `<!doctype html><meta charset="utf-8"><title>link check</title><script type="module" src="/entry.js"></script>`
 

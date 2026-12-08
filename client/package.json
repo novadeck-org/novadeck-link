@@ -3,6 +3,11 @@
   "version": "0.1.0",
   "description": "The tunnel's channel library: negotiation, Noise NK, framing, credit, heartbeat and proof, device key, bootstrap, relay receipts.",
   "license": "GPL-3.0-or-later",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/novadeck-org/novadeck-link.git",
+    "directory": "client"
+  },
   "type": "module",
   "exports": {
     ".": {
@@ -21,15 +26,21 @@
   "files": [
     "dist",
     "API.md",
-    "LICENSE"
+    "LICENSE",
+    "README.md"
   ],
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json && node scripts/fix-dts.ts dist",
+    "prepack": "node --run build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --test --test-concurrency=4 'test/**/*.test.ts'",
     "test:browser": "node test/browser/run.ts",
+    "test:pack": "node test/pack/run.ts",
     "bench:build": "node bench/build.ts",
     "bench": "node bench/run.ts"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "dependencies": {
     "@noble/ciphers": "2.4.0",

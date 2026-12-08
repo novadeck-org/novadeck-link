@@ -111,6 +111,7 @@ pin. **Throws** `LinkError`:
 - `pin-mismatch`: the slot has a pin and `hostKey` differs. The link is refused.
 - `unpaired`: no `hostKey` and no pin.
 - `storage`: IndexedDB can't be opened (private mode, blocked).
+- `bad-link`: `origin` isn't an origin, or `hostKey` isn't a 32-byte key.
 
 The pin is written by the library only after a Noise handshake with the candidate key succeeds
 against this slot and origin. A failed knock or handshake leaves the pin as it was.
@@ -197,6 +198,27 @@ export type SignInResult =
   | { readonly ok: false; readonly reason: "bad-proof" }  // only a bug would cause it
 ```
 
+What each `LinkError` kind means, and which calls throw it:
+
+| Kind | Means | Thrown by |
+| --- | --- | --- |
+| `bad-link` | `origin` or `hostKey` is malformed | `openGuest` |
+| `pin-mismatch` | the slot has a pin and the link's `hostKey` differs | `openGuest` |
+| `unpaired` | no pin (`openGuest`); no device here; or the computer refused the pending device's `hello` (the pending key is dropped). Pair again. | `openGuest`, `connect`, `bootstrap`, `fetchBuild` |
+| `storage` | IndexedDB failed, on open or on any read or write | every call but `prepare` |
+| `aborted` | the call's `signal` fired | `prepare`, `connect`, `signIn`, `settle`, `bootstrap`, `fetchBuild` |
+| `ended` | the socket or connection ended first; `.ending` says why and what to do. A pending device whose `hello` couldn't reach the computer is kept, and `connect`/`bootstrap` throw this with that Ending. | `prepare`, `connect`, `signIn`, `settle`, `bootstrap`, `fetchBuild` |
+| `handshake` | the Noise handshake failed: the relay paired this knock with a host that doesn't hold the key | `connect`, `signIn`, `settle`, `bootstrap`, `fetchBuild` |
+| `protocol` | the computer's answer broke contract 2: a `hello` refused other than `unknown`/`refused` (`bootstrap`), or a manifest or file that doesn't check out (`fetchBuild`). A malformed envelope closes the connection 4006 instead (`ended`). | `bootstrap`, `fetchBuild` |
+
+`settle` returns null rather than throwing `ended` when the computer can't be reached. `signOut`
+throws only `storage`: it deletes the device here whatever happens, and `told` says whether the
+computer heard. `device` and `forget` throw only `storage`.
+
+A computer that was rebound to a new host key doesn't show up as `handshake`. While it's online,
+the relay refuses the old key's knock with 4002 at once (`ended`, advice `unpaired`). While it's
+offline, the relay can't tell: `waiting`, then 4000 `offline` after 10 minutes.
+
 **`signIn` does the design's whole lost-answer order itself** (§2):
 1. A pending key from an earlier try with the **same code** is tried with `hello` first (the same
    `verify` as `wire`); signed in → done; refused → the key is dropped. *Departs from the design,
@@ -208,7 +230,7 @@ export type SignInResult =
 
 A **different** code always gets a fresh key. If this origin already has an active device,
 `signIn` sends `replaces` with it, and deletes the old one here once the new one is signed in.
-Throws `LinkError` kinds: `aborted`, `ended` (with `.ending: Ending`), `pin-mismatch`, `storage`.
+Throws `LinkError` kinds: `aborted`, `ended` (with `.ending: Ending`), `handshake`, `storage`.
 
 ```ts
 export interface WireConnection {
@@ -240,8 +262,12 @@ export type WireChannel = {
 - `channel.send` never throws for size. A message over 256 KiB (the host's receive limit) ends
   the connection with 4006.
 - `channel.close()` sends an authenticated close (1000) and closes the socket.
-- `connect` throws `LinkError` kinds: `unpaired` (no device, or the pending one didn't settle),
-  `aborted`, `ended` (with `.ending`), `pin-mismatch`.
+- `connect` throws `LinkError` kinds: `unpaired` (no device, or the computer refused the pending
+  one), `aborted`, `ended` (with `.ending`, also when a pending device couldn't reach the computer:
+  it's kept), `handshake`, `storage`.
+- The host's verdicts on a connection come **after** `connect` resolves, on `ended`: 4002
+  `revoked`/`signed-out` (advice `unpaired`), 4001 `device-limit` (`too-many-tabs`, a fifth tab),
+  4008 `heartbeat`/`replaced`, and the rest. Read `ended`, not only `channel.closed`.
 
 ```ts
 export interface BootstrapSession {
@@ -546,3 +572,7 @@ export type WebSocketLike = {                         // what the browser's and 
 
 `apiVersion` (guest) changes only on a breaking change to this file. Additions keep it.
 The channel's own version (`channelVersions`) is negotiated on the wire (contract 2), separately.
+
+The package's own version (`package.json`) is semver, and a release is a `client-v<version>` tag on
+main: the "Publish client" workflow tests the packed tarball and publishes that file to npm, once
+the repository has an `NPM_TOKEN` secret.
