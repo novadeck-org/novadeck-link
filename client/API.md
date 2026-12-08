@@ -546,3 +546,7 @@ export type WebSocketLike = {                         // what the browser's and 
 
 `apiVersion` (guest) changes only on a breaking change to this file. Additions keep it.
 The channel's own version (`channelVersions`) is negotiated on the wire (contract 2), separately.
+
+The package's own version (`package.json`) is semver, and a release is a `client-v<version>` tag on
+main: the "Publish client" workflow tests the packed tarball and publishes that file to npm, once
+the repository has an `NPM_TOKEN` secret.

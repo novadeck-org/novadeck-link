@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Publishes @novadeck/link-client to npm, and runs only when a `client-v<version>` tag is pushed.
+# The tag must name client/package.json's version, and the commit must be on main. The job then
+# builds, runs the client's tests, and packs and tests the package as a consumer gets it
+# (`test:pack`). Only after that does it publish, and it publishes the very tarball that was tested.
+# It does nothing until the owner adds an NPM_TOKEN secret (an npm automation token for the
+# @novadeck scope). Without one, it runs the checks, publishes nothing and says so.
+# No provenance: npm's provenance needs a public repository.
+name: Publish client
+
+on:
+  push:
+    tags: ["client-v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-client
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish @novadeck/link-client
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: The tag names the package's version, on a commit in main
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(node -p 'require("./client/package.json").version')
+          if [ "$TAG" != "client-v$version" ]; then
+            echo "::error::The tag $TAG doesn't match client/package.json's version $version."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::The tag $TAG points at a commit that isn't on main."
+            exit 1
+          fi
+      - uses: pnpm/setup@fa36a5ef7dcdefc3a7cb25655c122e00cf6e636e # v3.1.2
+        with:
+          runtime: node@26
+          cache: true
+          require-lockfile: true
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm -r build
+      - run: pnpm --filter ./client typecheck
+      - name: Channel library
+        run: pnpm --filter ./client test
+      - name: Chromium
+        run: |
+          echo "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TEMP/ms-playwright" >> "$GITHUB_ENV"
+          PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/ms-playwright" pnpm --filter ./client exec playwright install --with-deps chromium
+      - name: Pack, and test the package as a consumer gets it
+        run: LINK_PACK_OUT="$RUNNER_TEMP/pack" pnpm --filter ./client test:pack
+      - name: Publish
+        if: env.NODE_AUTH_TOKEN != ''
+        run: |
+          # npm reads the token from the environment; it's never written to a file.
+          # shellcheck disable=SC2016
+          printf '%s\n' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' > "$RUNNER_TEMP/.npmrc"
+          NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/.npmrc" npm publish "$RUNNER_TEMP"/pack/*.tgz --access public
+      - name: No token, nothing published
+        if: env.NODE_AUTH_TOKEN == ''
+        run: echo "::notice::NPM_TOKEN isn't set, so nothing was published. The checks and the pack test ran."
