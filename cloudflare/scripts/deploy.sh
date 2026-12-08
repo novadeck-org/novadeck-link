@@ -9,6 +9,10 @@ if [ "${1:-}" = "--built" ]; then
   BUILT=1
   shift
 fi
+if [ $# -gt 1 ] || [ "${1#-}" != "${1:-}" ]; then
+  echo "error: usage: deploy.sh [--built] [env-file] (flags first)" >&2
+  exit 1
+fi
 . "$(dirname "$0")/lib.sh"
 
 cd "$ROOT"

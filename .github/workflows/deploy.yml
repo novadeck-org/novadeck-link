@@ -2,10 +2,11 @@
 # Deploys the relay to novadeck.link from a tag, and only from a tag (design §8, "Deploys"):
 #   git tag relay-<yyyy-mm-dd>-<n> <commit> && git push origin <tag>     (the owner's go only)
 # 1. CI on the tagged commit (the same jobs as every pull request).
-# 2. At least 10 minutes since the Worker's last deployment, waited out if need be.
-# 3. cloudflare/scripts/deploy.sh: build, bundle check, the DNS record if missing, then
+# 2. The loader built on its own runner, which never holds a credential.
+# 3. On a fresh runner: install with no scripts, the token for two steps only, at least 10 minutes
+#    since the Worker's last deployment (waited out), then cloudflare/scripts/deploy.sh --built: bundle check, the DNS record if missing, then
 #    `wrangler deploy --env novadeck-link --var COMMIT:<sha>`, with Cloudflare's default deferral.
-# 4. The smoke check against the live relay.
+# 4. The token removed, then the smoke check against the live relay.
 # Inert until the repository has the CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets, in the
 # `novadeck-link` environment: without them the deploy job says so and stops, green.
 name: Deploy
@@ -26,9 +27,32 @@ jobs:
   ci:
     uses: ./.github/workflows/ci.yml
 
+  # The loader the Worker bundles, built on a runner that never holds a credential: what its
+  # dependencies' install and build scripts run there (a process, a PATH entry, an env line) can't
+  # reach the deploy job, which runs on a fresh runner.
+  build:
+    name: Build the loader (no secrets)
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/setup@fa36a5ef7dcdefc3a7cb25655c122e00cf6e636e # v3.1.2
+        with:
+          runtime: node@26
+          cache: true
+          require-lockfile: true
+      - run: pnpm install --frozen-lockfile && pnpm --filter @novadeck-link/loader... build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: loader-dist
+          path: loader/dist
+          if-no-files-found: error
+          retention-days: 1
+
   deploy:
     name: Deploy to novadeck.link
-    needs: ci
+    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: novadeck-link
@@ -52,13 +76,18 @@ jobs:
           runtime: node@26
           cache: true
           require-lockfile: true
-      # Before any credential exists on the runner: no dependency's install or build script can read
-      # the token. deploy.sh --built then skips both.
-      - name: Install and build (no secrets)
+      # No install script runs on this runner, so none can leave anything behind for the steps that
+      # hold the token. The build happened on the build job's runner.
+      - name: Install (no scripts)
         if: env.HAS_TOKEN == 'true'
-        run: pnpm install --frozen-lockfile && pnpm -r build
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: env.HAS_TOKEN == 'true'
+        with:
+          name: loader-dist
+          path: loader/dist
       # The scripts read the token from a file (mode 600) and never print it. It exists only for the
-      # two steps after this one.
+      # two steps after this one. Wrangler, which deploys, still runs with it, as any deploy must.
       - name: Cloudflare credentials
         if: env.HAS_TOKEN == 'true'
         env:
