@@ -290,9 +290,7 @@ export class Slot {
         this.shut(s, 4001, "pairs");
         continue;
       }
-      // Refills and spends leave the bucket a hair under a whole token (0.9999999999999976):
-      // that counts as one, or the next turn would come a fraction of a millisecond away.
-      if (this.openTokens < 1 - 1e-9) return now + ((1 - this.openTokens) / this.s.openRate) * 1000;
+      if (this.openTokens < 1) return now + ((1 - this.openTokens) / this.s.openRate) * 1000;
       this.openTokens -= 1;
       const token = randomToken();
       this.save(s, { ...a, state: "pairing", token, tokenAt: now });
@@ -314,9 +312,6 @@ export class Slot {
       }
       return;
     }
-    // Whole milliseconds, and never at or before now: an alarm set from inside the alarm handler
-    // for the millisecond that handler runs for never fired (workerd), and the queue stalled.
-    next = Math.max(Math.ceil(next), Math.floor(this.p.now()) + 1);
     // Keep an earlier alarm: firing early only reschedules. Saves a storage write per event.
     if (this.alarmAt !== null && this.alarmAt <= next && this.alarmAt > this.p.now()) return;
     this.alarmAt = next;
