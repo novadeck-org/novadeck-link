@@ -450,9 +450,12 @@ export type BootstrapHandlers = {
   device(deviceId: string): DeviceAnswer | Promise<DeviceAnswer>
   /** The proof is checked before this is called, and so is `replaces`' signature: the library
    *  looks the old device up with `device()` and refuses `bad-proof` (spending nothing) when it's
-   *  unknown, refused or didn't sign. The runner checks, in order: its own `replaces` conditions
-   *  (no `via`, this slot's origin; else `bad-proof`), `known-key`, then the code (`code`). No
-   *  refusal may spend the code. */
+   *  unknown, refused or didn't sign. The runner checks, in order: `known-key` (a device with this
+   *  id already exists, revoked or not), its own `replaces` conditions (no `via`, this slot's
+   *  origin; else `bad-proof`), the code (`code`), then whether it has room (`refused` with its
+   *  words). `known-key` comes first so that a retried sign-in whose first answer was lost, and
+   *  whose old device that sign-in has since revoked, is told `known-key` and not `bad-proof`.
+   *  No refusal may spend the code. */
   signIn(request: SignInRequest): SignInAnswer | Promise<SignInAnswer>
   manifest(deviceId: string): Manifest | Promise<Manifest>
   /** Real paths, no hidden files: the runner's own file serving. Undefined → not found. */
