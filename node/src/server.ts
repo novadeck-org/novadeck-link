@@ -149,6 +149,9 @@ export async function startRelay(o: RelayOptions): Promise<RunningRelay> {
   const settings = await readSettings(o.env);
   const trustProxy = o.env.TRUST_PROXY === "1";
   const stateDir = o.stateDir ?? o.env.STATE_DIR ?? null;
+  // Which slots are known lives in STATE_DIR: without it a restart (the only way to turn the switch
+  // on) forgets them all, and every host would be refused.
+  if (!settings.newSlots && !stateDir) throw new Error("NO_NEW_SLOTS=1 needs STATE_DIR on Node: without it a restart forgets which slots are known");
   if (stateDir) mkdirSync(stateDir, { recursive: true });
   const wss = new WebSocketServer({ noServer: true, maxPayload: 128 * 1024, perMessageDeflate: false });
   const slots = new Map<string, NodePlatform>();

@@ -469,7 +469,10 @@ own storage. While the switch is on, a host whose slot isn't known is refused **
 Known slots carry on as before: their hosts, guests and pairs see no change. Slots admitted before
 a relay version that records them aren't known yet, so turn the switch on only after the hosts that
 should keep working have been admitted once on such a version (every deploy readmits the online
-ones). `/version` says `newSlots: false`. Ignored in the single layout, where the binding decides.
+ones). `/version` says `newSlots: false`. Ignored in the single layout, where the binding decides
+(`newSlots` stays `true` there). On Node, "known" lives in `STATE_DIR`, so the switch needs it: a
+relay with the switch on and no `STATE_DIR` refuses to start. It keeps one small file per slot ever
+admitted, which an open relay's operator may prune of slots long unseen (a pruned slot is new again).
 
 **Unconfigured** (§1.12): host admission `503 unconfigured`; a guest upgrade accepted and closed
 `4003 unconfigured`; a data upgrade `503 unconfigured`; `/version`, `/r1/state` and the loader's
@@ -489,7 +492,7 @@ The same names in both builds (Worker vars and secrets; environment variables fo
 | `NO_NEW_SLOTS` | `1` or not | not | wildcard layout: refuse hosts of slots not admitted before (§1.11) |
 | `RATE`, `BURST`, `CAP` | bytes | 8 MiB/s, 4 MiB, 4 MiB | `CAP` under 2.5 MiB, `RATE` or `BURST` under 64 KiB: unconfigured |
 | `COMMIT` | text | `dev` | set by CI |
-| `PORT`, `HOST`, `STATE_DIR` | Node only | 8787, 127.0.0.1, none | `STATE_DIR` keeps the single layout's binding across restarts |
+| `PORT`, `HOST`, `STATE_DIR` | Node only | 8787, 127.0.0.1, none | `STATE_DIR` keeps what slots store across restarts: the single layout's binding, and which wildcard slots are known (one file per slot; `NO_NEW_SLOTS` needs it) |
 | `TRUST_PROXY` | Node only | off | `1`: the client IP from `X-Forwarded-For`'s last hop, the host from `X-Forwarded-Host` |
 | `IP_RATE` | Node only | 50 | requests under `/r1/` per IP per 10 s |
 | `LOADER_MODULE` | Node only | none | a path to a built `serve.js` to serve instead of the workspace's `@novadeck-link/loader/serve` |

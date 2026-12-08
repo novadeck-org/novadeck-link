@@ -127,8 +127,9 @@ export class Slot {
   private openTokens: number;
   private openAt: number;
   private binding: Binding | null | undefined = undefined;
-  /** Whether a host was ever admitted on this slot: kept, and written once (§1.11, new slots). */
-  private known = false;
+  /** Whether a host was ever admitted on this slot: kept, and written once (§1.11, new slots). Read
+   *  only when a host comes, so the slot's other wakes cost no storage read. */
+  private known: boolean | undefined = undefined;
 
   constructor(platform: Platform, settings: Settings) {
     this.p = platform;
@@ -205,7 +206,6 @@ export class Slot {
     if (this.woke) return;
     this.woke = true;
     this.alarmAt = await this.p.getAlarm();
-    if (this.s.layout === "wildcard") this.known = (await this.p.get<boolean>("known")) === true;
     if (this.s.layout === "single") this.binding = (await this.p.get<Binding | null>("binding")) ?? null;
     for (const s of this.p.sockets()) {
       const a = att(s);
@@ -357,6 +357,7 @@ export class Slot {
     }
 
     // Check 9: the switch that refuses new slots (wildcard only, §1.11). Known slots carry on.
+    if (this.s.layout === "wildcard" && this.known === undefined) this.known = (await this.p.get<boolean>("known")) === true;
     if (this.s.layout === "wildcard" && !this.known) {
       if (!this.s.newSlots) return { kind: "refuse", status: 503, reason: "new-slots" };
       this.known = true;

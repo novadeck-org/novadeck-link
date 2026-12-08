@@ -123,7 +123,8 @@ export async function readSettings(env: Env): Promise<Settings> {
     secret,
     secretHash,
     drained: env.DRAIN === "1",
-    newSlots: env.NO_NEW_SLOTS !== "1",
+    // The switch means nothing in the single layout, where the binding decides (§1.11).
+    newSlots: env.NO_NEW_SLOTS !== "1" || layout === "single",
     rate,
     burst,
     cap,

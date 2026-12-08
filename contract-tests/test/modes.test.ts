@@ -242,13 +242,34 @@ describe("no new slots (NO_NEW_SLOTS=1, wildcard)", () => {
     const again = new Host(relay, known);
     await again.opened;
     const p = await pair(relay, again, known);
-    const r = await new Host(relay, fresh).refused;
-    assert.equal(`${r.status} ${r.reason}`, "503 new-slots");
+    // Refused, and the refusal doesn't make it known: a second try is refused too.
+    for (const _ of [1, 2]) {
+      const r = await new Host(relay, fresh).refused;
+      assert.equal(`${r.status} ${r.reason}`, "503 new-slots");
+    }
     for (const s of [p.guest, p.data, again]) s.close();
 
     await relay.restart(OPEN_WILDCARD);
     const now = new Host(relay, fresh);
     await now.opened;
     now.close();
+  });
+});
+
+describe("no new slots is ignored in the single layout", () => {
+  let relay: Relay;
+  const HOST = "relay.example.workers.dev";
+  before(async () => (relay = await startRelay({ ...FAST, MODE: "owner", ADMIT_SECRET: SECRET, NO_NEW_SLOTS: "1" })));
+  after(() => relay.stop());
+
+  it("an unbound relay takes its first slot, and /version says newSlots: true", async () => {
+    const c = computer();
+    const h = new Host(relay, c, { host: HOST, origin: `https://${HOST}`, secret: SECRET });
+    await h.opened;
+    const v = JSON.parse((await get(relay, HOST, "/version")).text);
+    assert.equal(v.layout, "single");
+    assert.equal(v.slot, c.slot);
+    assert.equal(v.newSlots, true);
+    h.close();
   });
 });
