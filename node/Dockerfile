@@ -5,9 +5,13 @@
 
 # The loader's dist/serve.js, which the relay serves, is built from the loader and the channel
 # library's guest role, with their dev dependencies; only its output goes on.
+# Node 26 images have no corepack: pnpm comes from npm, at the version package.json pins.
+ARG PNPM=12.16.1
+
 FROM node:26-slim AS build
+ARG PNPM
 WORKDIR /app
-RUN corepack enable
+RUN npm install -g pnpm@$PNPM
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY client ./client
 COPY loader ./loader
@@ -15,8 +19,9 @@ RUN pnpm install --frozen-lockfile --filter @novadeck-link/loader... \
  && pnpm --filter @novadeck-link/loader... build
 
 FROM node:26-slim
+ARG PNPM
 WORKDIR /app
-RUN corepack enable
+RUN npm install -g pnpm@$PNPM
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY relay ./relay
 COPY node ./node
