@@ -133,6 +133,10 @@ jobs:
         run: pnpm --filter ./loader exec playwright test -c playwright.real.config.ts --project=chromium --project=webkit
       - name: Channel library in a browser (Chromium)
         run: pnpm --filter ./client test:browser
+      # The packed @novadeck/link-client installed in a scratch project: its files, imports and
+      # types, then the client suite and the browser check with the package's entries.
+      - name: Channel library as packed (Node, Chromium)
+        run: pnpm --filter ./client test:pack
       - name: Playwright report
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
