@@ -14,6 +14,8 @@ import {
   route,
   Slot,
   versionAnswer,
+  withHsts,
+  hstsFor,
   type Answer,
   type Decision,
   type Env,
@@ -177,6 +179,14 @@ function writeRaw(socket: Duplex, a: Answer): void {
 export async function startRelay(o: RelayOptions): Promise<RunningRelay> {
   const settings = await readSettings(o.env);
   const trustProxy = o.env.TRUST_PROXY === "1";
+  const hostOf = (req: http.IncomingMessage): string => {
+    const fwdHost = trustProxy ? (req.headers["x-forwarded-host"] as string | undefined)?.split(",").pop()?.trim() : undefined;
+    return fwdHost || req.headers.host || "";
+  };
+  if (settings.hsts && !trustProxy) process.stderr.write("relay: HSTS=1 sends nothing without TRUST_PROXY=1 (Node serves no TLS itself)\n");
+  // HSTS=1 means something only to a browser on https, which Node never serves itself: it sends
+  // the header only behind a trusted proxy, which ends TLS (a plain-http localhost isn't locked out).
+  const sealed = (req: http.IncomingMessage, a: Answer): Answer => (trustProxy && hstsFor(settings, hostOf(req)) ? withHsts(a) : a);
   const stateDir = o.stateDir ?? o.env.STATE_DIR ?? null;
   // Which slots are known lives in STATE_DIR: without it a restart (the only way to turn the switch
   // on) forgets them all, and every host would be refused.
@@ -225,10 +235,9 @@ export async function startRelay(o: RelayOptions): Promise<RunningRelay> {
     } catch {
       return null;
     }
-    const fwdHost = trustProxy ? (req.headers["x-forwarded-host"] as string | undefined)?.split(",").pop()?.trim() : undefined;
     return {
       method: req.method ?? "GET",
-      host: fwdHost || req.headers.host || "",
+      host: hostOf(req),
       pathname: url.pathname,
       upgrade,
       header: (name) => {
@@ -267,13 +276,14 @@ export async function startRelay(o: RelayOptions): Promise<RunningRelay> {
   const server = http.createServer((req, res) => {
     answer(req)
       .then((a) => {
-        res.writeHead(a.status, a.headers);
-        res.end(req.method === "HEAD" || a.body === null ? undefined : a.body);
+        const out = sealed(req, a);
+        res.writeHead(out.status, out.headers);
+        res.end(req.method === "HEAD" || out.body === null ? undefined : out.body);
       })
       .catch((e: unknown) => {
         failed("a request", e);
         if (res.headersSent) return void res.destroy();
-        const a = refusal(500, "internal", Date.now());
+        const a = sealed(req, refusal(500, "internal", Date.now()));
         res.writeHead(a.status, a.headers);
         res.end(a.body);
       });
@@ -284,7 +294,7 @@ export async function startRelay(o: RelayOptions): Promise<RunningRelay> {
     let handed = false;
     upgrade(req, socket, head, () => (handed = true)).catch((e: unknown) => {
       failed("an upgrade", e);
-      if (!handed && socket.writable) writeRaw(socket, refusal(500, "internal", Date.now()));
+      if (!handed && socket.writable) writeRaw(socket, sealed(req, refusal(500, "internal", Date.now())));
       else socket.destroy();
     });
   });
@@ -293,12 +303,12 @@ export async function startRelay(o: RelayOptions): Promise<RunningRelay> {
   const upgrade = async (req: http.IncomingMessage, socket: Duplex, head: Buffer, handing: () => void): Promise<void> => {
     const now = Date.now();
     const f = front(req, true);
-    if (!f) return writeRaw(socket, refusal(400, "malformed", now));
+    if (!f) return writeRaw(socket, sealed(req, refusal(400, "malformed", now)));
     const limited = rateRefused(req, f, now);
-    if (limited) return writeRaw(socket, limited);
+    if (limited) return writeRaw(socket, sealed(req, limited));
     const r = await route(f, settings, o.loader, now);
-    if (r.kind === "answer") return writeRaw(socket, r.answer);
-    if (r.kind === "version") return writeRaw(socket, refusal(400, "not-an-upgrade", now));
+    if (r.kind === "answer") return writeRaw(socket, sealed(req, r.answer));
+    if (r.kind === "version") return writeRaw(socket, sealed(req, refusal(400, "not-an-upgrade", now)));
     if (r.kind === "accept-close") {
       handing();
       return wss.handleUpgrade(req, socket, head, (ws) => ws.close(r.code, r.reason));
@@ -328,7 +338,7 @@ export async function startRelay(o: RelayOptions): Promise<RunningRelay> {
     if (r.kind === "host") d = await p.slot.admitHost(r.admission);
     else if (r.kind === "guest") d = await p.slot.admitGuest();
     else d = await p.slot.claim(r.token);
-    if (d.kind === "refuse") return writeRaw(socket, refusal(d.status, d.reason, Date.now()));
+    if (d.kind === "refuse") return writeRaw(socket, sealed(req, refusal(d.status, d.reason, Date.now())));
     const decision = d;
     let accepted: NodeSocket | null = null;
     handing();
