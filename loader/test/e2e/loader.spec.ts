@@ -123,9 +123,10 @@ test("a link with another host key for a pinned slot is refused, and the pin hol
   await expectApp(page)
 })
 
-test("a failed handshake leaves a new slot unpinned", async ({ page }) => {
+test("a failed handshake leaves a new slot unpinned, and asks for a new QR code rather than retry the link", async ({ page }) => {
   await page.goto(linkFor(stub.origin(slotB), hostKeyB, stub.code()))
-  await expect(screen(page)).toHaveAttribute("data-screen", "unknown-phone")
+  await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+  await expect(screen(page)).toContainText("doesn't match your computer")
   await page.goto(linkFor(stub.origin(slotB), hostKeyA, stub.code()))
   await expectApp(page)
 })
@@ -145,12 +146,25 @@ test("a handshake a paired phone can't check changes nothing: no pair-again, the
   const before = await clientRecords(page)
   stub.state.unreadable = true
   await page.goto(`${stub.origin(slotA)}/`)
-  await expect(screen(page)).toHaveAttribute("data-screen", "not-your-computer")
+  await expect(screen(page)).toHaveAttribute("data-screen", "not-checked")
   await expect(page.getByRole("button", { name: "Pair again" })).toHaveCount(0)
   expect(await clientRecords(page)).toEqual(before)
   stub.state.unreadable = false
   await page.getByRole("button", { name: "Try again" }).click()
   await expectApp(page)
+})
+
+test("a new QR code starts from the relay's /version again, keeping the key and pin", async ({ page }) => {
+  await pairA(page)
+  stub.state.unreadable = true
+  await page.goto(`${stub.origin(slotA)}/`)
+  await expect(screen(page)).toHaveAttribute("data-screen", "not-checked")
+  stub.state.unreadable = false
+  stub.state.requests = []
+  await page.getByRole("button", { name: "Pair with a new QR code" }).click()
+  await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+  expect(stub.state.requests).toContain("/version")
+  expect(await clientRecords(page)).toEqual(expect.arrayContaining(["device", `pin:${slotA}`]))
 })
 
 test("a relay's unknown-phone close deletes nothing: Try again asks the computer, which still knows the phone", async ({ page }) => {

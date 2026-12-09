@@ -28,6 +28,9 @@ const visit = (() => {
 })()
 
 const again = (label = "Try again"): Action => ({ label, run: () => void start(), primary: true })
+// Scanning starts over from the relay's `/version`, so a single-origin relay that now serves
+// another computer is seen (and cleaned up after) before the new QR code is read.
+const scanAnew: Action = { label: "Pair with a new QR code", run: () => void start({ scan: true }) }
 
 const deviceName = (): string => {
   const agent = navigator.userAgent
@@ -106,7 +109,7 @@ const showEndingScreen = (ending: Ending | undefined, retry: Action, more: reado
       return show({
         id: "unknown-phone",
         title: "Your computer doesn't know this phone",
-        lines: ["If you signed it out there, make a new QR code on your computer and scan it. Nothing was deleted on this phone."],
+        lines: ["Make a new QR code on your computer and scan it. Nothing was deleted on this phone."],
         actions: [retry, ...more],
       })
     case "paused":
@@ -233,9 +236,10 @@ const pair = async (where: Where, client: GuestModule, worker: ServiceWorker, st
     const { kind, ending } = linkErrorOf(error)
     if (kind === "aborted") return scan(where, client, worker, state)
     if (kind === "pin-mismatch") return show({ id: "wrong-computer", title: "This link is for a different computer", lines: ["Nothing was changed."] })
-    // The computer at this address couldn't read the handshake: the QR code came from an earlier
-    // setup of it. Nothing was pinned.
-    if (kind === "handshake")
+    // The handshake with the link's key didn't check out, or the computer refused the link's knock:
+    // most likely a QR code from an earlier setup of the computer. Nothing was deleted; a pin is
+    // only written once a handshake succeeds.
+    if (kind === "handshake" || ending?.advice === "unpaired")
       return scan(where, client, worker, state, "This QR code doesn't match your computer any more. Make a new QR code on your computer.")
     return showEnding(ending, { label: "Try again", primary: true, run: () => void pair(where, client, worker, state, pairing) })
   }
@@ -307,18 +311,19 @@ const refresh = async (where: Where, client: GuestModule, guest: Guest, worker: 
     // comes with a new slot, so this slot's key never changes.
     if (kind === "unpaired") return start()
     if (ending?.advice === "unpaired")
-      return showEnding(ending, again(), [{ label: "Pair with a new QR code", run: () => scan(where, client, worker, state) }])
-    // The answer didn't come from the key this phone pinned for the slot. A computer set up again,
-    // or another one, has another slot, so this is never a reason to pair again: nothing changes.
+      return showEnding(ending, again(), [scanAnew])
+    // The handshake with the key this phone pinned for the slot didn't check out: a relay changed
+    // a byte, or the computer couldn't read it. A computer set up again, or another one, has
+    // another slot, so this is never a reason to drop the pin: nothing changes.
     if (kind === "handshake")
       return show({
-        id: "not-your-computer",
-        title: "This isn't your computer answering",
+        id: "not-checked",
+        title: "Couldn't check the connection to your computer",
         lines: [
-          "The answer didn't match the key this phone paired with, so nothing was opened and nothing was changed.",
-          "If it keeps happening, the relay may be faulty, or changing what it passes along.",
+          "Nothing was opened, and nothing on this phone was changed.",
+          "If it keeps happening, the relay may be faulty or changing what it passes along. You can also make a new QR code on your computer.",
         ],
-        actions: [again()],
+        actions: [again(), scanAnew],
       })
     if (!fresh && state.current && (away || kind === "aborted" || kind === "network" || ["offline", "reconnect", "backoff", "paused"].includes(ending?.advice ?? "")))
       return goApp()
@@ -340,7 +345,7 @@ const storageTrouble = (kind: string): void =>
 
 let started = 0
 
-export const start = async (): Promise<void> => {
+export const start = async (options: { readonly scan?: boolean } = {}): Promise<void> => {
   const run = ++started
   show({ id: "checking", title: "Connecting to the relay…", busy: true })
   let version: RelayVersion | undefined
@@ -395,7 +400,7 @@ export const start = async (): Promise<void> => {
   if (!version.channelVersions.some((v) => client.channelVersions.includes(v)) && version.channelVersions.length > 0)
     return show({ id: "relay-update", title: "This relay needs an update", lines: ["Its parts don't speak the same version."] })
 
-  if (visit.pairing) {
+  if (visit.pairing && !options.scan) {
     const pairing = visit.pairing
     return pair(where, client, worker, state, pairing)
   }
@@ -410,7 +415,7 @@ export const start = async (): Promise<void> => {
   }
   let device = await guest.device().catch(() => null)
   if (device?.state === "pending") device = await guest.settle().catch(() => null)
-  if (!device) return scan(where, client, worker, state)
+  if (!device || options.scan) return scan(where, client, worker, state)
   return refresh(where, client, guest, worker, state, false)
 }
 
