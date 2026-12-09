@@ -603,5 +603,5 @@ export type WebSocketLike = {                         // what the browser's and 
 The channel's own version (`channelVersions`) is negotiated on the wire (contract 2), separately.
 
 The package's own version (`package.json`) is semver, and a release is a `client-v<version>` tag on
-main: the "Publish client" workflow tests the packed tarball and publishes that file to npm, once
-the repository has an `NPM_TOKEN` secret.
+main: the "Publish client" workflow tests the packed tarball and attaches that file, with a
+`SHA256SUMS` file, to the tag's GitHub Release. It isn't published to npm (README.md, install).

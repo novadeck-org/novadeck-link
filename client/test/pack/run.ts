@@ -9,7 +9,7 @@
 //  6. The browser check runs the same way, in Chromium: host and guest bundled from the package.
 //     Its IndexedDB store is still src's (entry.ts passes it in; the store isn't a public entry).
 // Opens no port. The scratch folder is removed unless a step fails. With LINK_PACK_OUT set to a
-// folder, the tested tarball is copied there (the publish workflow publishes that file).
+// folder, the tested tarball is copied there (the publish workflow attaches that file to the release).
 import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
