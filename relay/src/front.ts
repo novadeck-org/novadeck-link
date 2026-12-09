@@ -124,7 +124,8 @@ export async function route(req: FrontRequest, settings: Settings, loader: Loade
     return answer(json({ commit: settings.commit, drained: settings.drained, configured: settings.configured, time: now }, now));
   }
 
-  // Clears the origin, tabs still running an old build included. Only a same-origin fetch can send
+  // Wipes the origin (`executionContexts` would end its other tabs too, but no browser acts on it
+  // yet; §1.3). Only a same-origin fetch can send
   // the header: a navigation can't, and another site's fetch would need a preflight the relay never
   // grants. So no link or form can make a phone forget its pairings. Configured or not.
   if (path === CLEAR_PATH) {
