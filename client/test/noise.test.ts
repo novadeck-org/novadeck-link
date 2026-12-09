@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
 import { fromHex, hex } from "../src/bytes.ts"
-import { Initiator, keyPairFrom, NoiseError, Responder } from "../src/noise.ts"
+import { CipherState, Initiator, keyPairFrom, NoiseError, Responder } from "../src/noise.ts"
 
 type Vector = {
   init_prologue: string
@@ -74,4 +74,15 @@ test("a different prologue fails the handshake", () => {
   const i = new Initiator(new Uint8Array([1, 2]), host.publicKey)
   const r = new Responder(new Uint8Array([1, 3]), host)
   assert.throws(() => r.readMessage1(i.writeMessage1()), NoiseError)
+})
+
+test("the last counter is used neither to seal nor to open (security review 12-09, finding 7)", () => {
+  const key = new Uint8Array(32).fill(7)
+  const last = 0xffffffffffffffffn
+  const sender = new CipherState(key, last - 1n)
+  const receiver = new CipherState(key, last - 1n)
+  assert.deepEqual(receiver.open(sender.seal(new Uint8Array([1]))), new Uint8Array([1]))
+  assert.throws(() => sender.seal(new Uint8Array([2])), /nonce exhausted/)
+  // A message sealed under the last counter elsewhere is refused before decrypting.
+  assert.throws(() => receiver.open(new Uint8Array(17)), /nonce exhausted/)
 })
