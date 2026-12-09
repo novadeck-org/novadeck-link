@@ -10,6 +10,7 @@
 // changed slot sends the page to the loader for cleanup, and an unreachable `/version` gets the
 // offline screen, since a rebind may have finished meanwhile (design §1).
 import { buildIdOf, checkFiles, headersFor, readManifest, sha256Hex, type Manifest, type ManifestFile } from "../shared/manifest.ts"
+import { slotOfHost } from "../shared/link.ts"
 import { boundSlotOf } from "../shared/version.ts"
 import type { ToWorker, FromWorker, WorkerState } from "../shared/worker-messages.ts"
 
@@ -166,7 +167,9 @@ const pathOf = (url: URL): string | undefined => {
 
 const navigate = async (event: FetchEvent, url: URL): Promise<Response> => {
   let state = await load(true)
-  if (state.mode === "single") {
+  // Single-origin by the kept state, or by the address itself: a slot's own origin is named for it.
+  // The kept state is writable by the app's pages, so it alone can't turn the check off.
+  if (state.mode === "single" || slotOfHost(self.location.hostname) === undefined) {
     const bound = await boundSlotNow()
     if (bound === undefined) return offline()
     if (bound !== state.boundSlot) return redirect("/?from=rebind")

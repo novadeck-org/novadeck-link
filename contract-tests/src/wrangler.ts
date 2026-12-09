@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const CLOUDFLARE = fileURLToPath(new URL("../../cloudflare/", import.meta.url));
-const KEYS = ["MODE", "ADMIT_SECRET", "DOMAIN", "ORIGIN", "DRAIN", "RATE", "BURST", "CAP", "COMMIT", "TEST_TIMESCALE", "IP_RATE", "NO_NEW_SLOTS", "DENY_SLOTS"];
+const KEYS = ["MODE", "ADMIT_SECRET", "DOMAIN", "ORIGIN", "DRAIN", "RATE", "BURST", "CAP", "COMMIT", "TEST_TIMESCALE", "IP_RATE", "NO_NEW_SLOTS", "HSTS", "DENY_SLOTS"];
 
 async function freePort(): Promise<number> {
   return new Promise((resolve) => {

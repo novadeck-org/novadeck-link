@@ -497,11 +497,12 @@ The same names in both builds (Worker vars and secrets; environment variables fo
 | `ORIGIN` | an origin | wildcard: `https://<slot>.<DOMAIN>`; single: `https://` + request host | single layout: the one origin (set it behind a proxy). Wildcard: a template with exactly one `{slot}`, for local runs (`http://{slot}.localhost:8787`). Not `http(s)://host[:port]`: unconfigured |
 | `DRAIN` | `1` or not | not | |
 | `NO_NEW_SLOTS` | `1` or not | not | wildcard layout: refuse hosts of slots not admitted before (§1.11) |
+| `HSTS` | `1` or not | not | every answer the relay makes carries `Strict-Transport-Security: max-age=31536000; includeSubDomains` (no `preload`). In the wildcard layout only answers for slot names do, never the bare domain's or another name's, so it pins each slot's name and the names under it, nothing else of the domain. Set it only where those names are https for good: a browser then refuses plain http to them for a year. Node sends it only with `TRUST_PROXY=1`, as it serves no TLS itself. On Cloudflare, answers the platform makes (its rate rule's `429`, its error pages) don't carry it |
 | `RATE`, `BURST`, `CAP` | bytes | 8 MiB/s, 4 MiB, 4 MiB | `CAP` under 2.5 MiB, `RATE` or `BURST` under 64 KiB: unconfigured |
 | `COMMIT` | text | `dev` | set by CI |
 | `DENY_SLOTS` | slots, separated by commas or whitespace, each as a slot, its hostname or its URL | none | wildcard layout (the single layout ignores it): each answers `403 denied` on every path, a guest's upgrade `4003 denied` (§1.3). Its live sockets close `4003 denied` at the slot's next event that names it (a control socket's), or when a request to the slot under `/r1/` reaches the front, which tells the slot's object; from then on it admits nothing, even from a front on older settings. An entry that is none of these: unconfigured. For a slot serving abuse; on Cloudflare a change is a new deploy of settings, no code |
 | `PORT`, `HOST`, `STATE_DIR` | Node only | 8787, 127.0.0.1, none | `STATE_DIR` keeps what slots store across restarts: the single layout's binding, and which wildcard slots are known (one file per slot; `NO_NEW_SLOTS` needs it) |
-| `TRUST_PROXY` | Node only | off | `1`: the client IP from `X-Forwarded-For`'s last hop, the host from `X-Forwarded-Host` |
+| `TRUST_PROXY` | Node only | off | `1`: the client IP from `X-Forwarded-For`'s last hop, the host from `X-Forwarded-Host`; `HSTS` takes effect |
 | `IP_RATE` | Node only | 50 | requests under `/r1/` per IP per 10 s |
 | `LOADER_MODULE` | Node only | none | a path to a built `serve.js` to serve instead of the workspace's `@novadeck-link/loader/serve` |
 | `TEST_TIMESCALE` | tests only | 1 | divides every relay deadline; never set in a deployment |
@@ -570,6 +571,8 @@ checked against them.
   `newSlots`. A slot is recorded as known at its first admitted host.
 - Node: a request target its URL parser refuses gets `400 malformed`, and a request the relay
   fails on gets `500 internal`, each ending only that request (§1.3). The Node relay exited on both.
+- `HSTS=1`: `Strict-Transport-Security` on every answer the relay makes for a slot's name (§1.12).
+  `novadeck.link` sets it.
 
 **Draft 3:**
 - A rebind in the same minute as the binding's last move passes with a fresh nonce; `409 replay`
@@ -949,7 +952,9 @@ message), a path empty, over 1024 characters or listed twice, or a `sha256` that
   A successful `replaces` retires the named device. A guest refused `bad-proof` with `replaces`
   drops its old key and signs in once more without it, with the same code.
 - **Bootstrap connections are short:** an end closes one when the call that opened it is done
-  (a sign-in, a `hello`, a build fetched, a sign-out). They count against the relay's pairs.
+  (a sign-in, a `hello`, a build fetched, a sign-out). They count against the relay's pairs, so a
+  host keeps at most 4 bound to one device (as many as wire, one per tab): binding a fifth closes
+  that device's oldest `4008 replaced` (host policy).
 - **One attempt before binding:** on a connection not yet bound, any answer but `hello`'s or
   `sign-in`'s `ok` (a refused `hello` or `sign-in`, `unbound`, `unknown-op`, `error`, or a second
   `hello` or `sign-in` while one is pending) is written, and then the host closes the connection
@@ -980,6 +985,10 @@ fail; and the bytes each proof signs. Checked by the reference implementation an
 by Python `noiseprotocol` (`client/test/interop/noise_vectors.py`).
 
 ## 2.13 Changes
+
+**12-09, from the security review's finding 7:** a host keeps at most 4 bootstrap connections bound
+to one device, closing the oldest `4008 replaced` for a fifth (§2.10), so one device can't hold
+every pair with them.
 
 **12-09, from the security review's finding 6 (memory before checks):** both Noise messages are
 exactly 48 bytes (an ephemeral key and the empty payload's tag), checked before any cryptography

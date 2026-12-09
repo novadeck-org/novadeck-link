@@ -166,6 +166,7 @@ class HostImpl implements Host {
   readonly clock: Clock
   readonly connections = new Set<Connection>()
   readonly wireByDevice = new Map<string, Set<Connection>>()
+  readonly bootstrapByDevice = new Map<string, Set<Connection>>()
   #nextId = 1
   #beat: Timer | null = null
 
@@ -230,9 +231,11 @@ class HostImpl implements Host {
   forget(connection: Connection): void {
     this.connections.delete(connection)
     if (connection.deviceId !== null) {
-      const set = this.wireByDevice.get(connection.deviceId)
-      set?.delete(connection)
-      if (set?.size === 0) this.wireByDevice.delete(connection.deviceId)
+      for (const byDevice of [this.wireByDevice, this.bootstrapByDevice]) {
+        const set = byDevice.get(connection.deviceId)
+        set?.delete(connection)
+        if (set?.size === 0) byDevice.delete(connection.deviceId)
+      }
     }
     if (this.connections.size === 0 && this.#beat !== null) {
       this.clock.clearTimeout(this.#beat)
@@ -485,6 +488,13 @@ class Connection {
       }
       set.add(this)
       this.host.wireByDevice.set(proof.deviceId, set)
+    } else {
+      // Bootstrap connections are short (contract 2 §2.10), but a device could hold many and keep
+      // every pair (security review 12-09, finding 7): past the cap its oldest goes.
+      const set = this.host.bootstrapByDevice.get(proof.deviceId) ?? new Set<Connection>()
+      for (const old of [...set].slice(0, Math.max(0, set.size - policy.bootstrapPerDevice + 1))) old.close(Close.lost, "replaced")
+      set.add(this)
+      this.host.bootstrapByDevice.set(proof.deviceId, set)
     }
     this.deviceId = proof.deviceId
     this.publicKey = proof.publicKey

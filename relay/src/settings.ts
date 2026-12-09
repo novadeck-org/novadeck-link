@@ -38,6 +38,8 @@ export interface Settings {
   drained: boolean;
   /** Wildcard layout: hosts of slots the relay hasn't admitted before are refused (§1.11). */
   newSlots: boolean;
+  /** `Strict-Transport-Security` on every HTTP answer (§1.12; Node only behind a trusted proxy). */
+  hsts: boolean;
   rate: number;
   burst: number;
   cap: number;
@@ -141,6 +143,7 @@ export async function readSettings(env: Env): Promise<Settings> {
     drained: env.DRAIN === "1",
     // The switch means nothing in the single layout, where the binding decides (§1.11).
     newSlots: env.NO_NEW_SLOTS !== "1" || layout === "single",
+    hsts: env.HSTS === "1",
     rate,
     burst,
     cap,

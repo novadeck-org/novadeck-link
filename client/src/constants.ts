@@ -33,6 +33,10 @@ export const host = {
   /** Connections not yet authenticated, at most: past it the oldest is closed for the new one. */
   maxPending: 8,
   wirePerDevice: 4,
+  /** Bound bootstrap connections per device: past it, binding another closes the device's oldest
+   *  (4008 `replaced`). As many as wire's, for as many tabs fetching a build at once; a device
+   *  then holds at most 8 of a slot's 32 pairs. */
+  bootstrapPerDevice: 4,
   aggregateBudget: 256 * MiB,
   /** The host's receive limit for one data message: what the runner receives today. */
   maxReceive: 256 * KiB,
