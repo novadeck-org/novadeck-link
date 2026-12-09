@@ -192,11 +192,53 @@ test("a kept file changed after its check isn't served, and the loader fetches i
   await pairA(page)
   await overwrite(page, "asset.txt", "poisoned")
   await page.reload()
-  await expect(page.locator("#app")).toHaveText("App running This file changed after it was checked.")
+  await expect(page.locator("#app")).toHaveText("App running This build changed after it was checked.")
   stub.state.requests = []
   await page.goto(`${stub.origin(slotA)}/`)
   await expectApp(page, "build-1")
   expect(stub.state.requests).toContain("/__stub/file")
+})
+
+test("a kept file changed to the same size is caught by its hash", async ({ page }) => {
+  await pairA(page)
+  await overwrite(page, "asset.txt", "build-X")
+  await page.reload()
+  await expect(page.locator("#app")).toHaveText("App running This build changed after it was checked.")
+})
+
+test("a build that lost a kept file isn't offered with the computer away: the loader waits for it", async ({ page }) => {
+  await pairA(page)
+  await page.evaluate(async () => {
+    const name = (await caches.keys()).find((each) => each.startsWith("nd-build-"))!
+    await (await caches.open(name)).delete("/app/asset.txt")
+  })
+  await page.reload()
+  await expect(page.locator("#app")).toHaveText("App running This build changed after it was checked.")
+  stub.state.hostHere = false
+  await page.goto(`${stub.origin(slotA)}/`)
+  await page.waitForTimeout(9000)
+  await expect(screen(page)).toHaveAttribute("data-screen", "loading")
+  stub.state.hostHere = true
+  await expectApp(page, "build-1")
+})
+
+test("a kept manifest changed after activation sends the app to the loader", async ({ page, browserName }) => {
+  test.skip(browserName !== "chromium", "stopping the service worker needs Chromium's DevTools protocol")
+  await pairA(page)
+  await page.evaluate(async () => {
+    const cache = await caches.open("nd-loader-state")
+    const kept = (await (await cache.match("/__nd/state"))!.json()) as { current: string; builds: Record<string, { files: { headers: Record<string, string> }[] }> }
+    for (const file of kept.builds[kept.current]!.files) delete file.headers["content-security-policy"]
+    await cache.put("/__nd/state", new Response(JSON.stringify(kept), { headers: { "content-type": "application/json" } }))
+  })
+  // The worker remembers a manifest it checked; a fresh one reads the kept state again.
+  const devtools = await page.context().newCDPSession(page)
+  await devtools.send("ServiceWorker.enable")
+  await devtools.send("ServiceWorker.stopAllWorkers")
+  stub.state.requests = []
+  await page.goto(`${stub.origin(slotA)}/app/`)
+  await expectApp(page, "build-1")
+  expect(stub.state.requests).toContain("/__stub/manifest")
 })
 
 test("a changed page sends the app to the loader, which repairs the build", async ({ page }) => {

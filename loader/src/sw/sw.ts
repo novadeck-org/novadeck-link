@@ -58,16 +58,22 @@ const save = async (state: Kept): Promise<void> => {
 }
 
 // A build's id is the hash of its manifest, so a kept manifest that no longer gives its id was
-// changed after activation (the app's pages can write Cache Storage): none of its files is served.
+// changed after activation (the app's pages can write Cache Storage): "changed", and none of its
+// files is served.
+const filesOf = async (state: Kept, id: string): Promise<Map<string, ManifestFile> | undefined | "changed"> => {
+  const known = files.get(id)
+  if (known) return known
+  const manifest = state.builds[id]
+  if (!manifest) return undefined
+  if ((await buildIdOf(manifest)) !== id) return "changed"
+  const byPath = new Map(manifest.files.map((file) => [file.path, file]))
+  files.set(id, byPath)
+  return byPath
+}
+
 const fileIn = async (state: Kept, id: string, path: string): Promise<ManifestFile | undefined> => {
-  let byPath = files.get(id)
-  if (!byPath) {
-    const manifest = state.builds[id]
-    if (!manifest || (await buildIdOf(manifest)) !== id) return undefined
-    byPath = new Map(manifest.files.map((file) => [file.path, file]))
-    files.set(id, byPath)
-  }
-  return byPath.get(path)
+  const byPath = await filesOf(state, id)
+  return byPath === "changed" ? undefined : byPath?.get(path)
 }
 
 // Drops builds no open page runs and that aren't current, and pages that have closed.
@@ -116,21 +122,29 @@ const boundSlotNow = async (): Promise<string | null | undefined> => {
   }
 }
 
-// A kept file that no longer has its manifest's size and hash was changed after activation: it's
-// never served. Its entry goes, and a current build stops being current, so the loader fetches the
-// computer's files again rather than offer this build as the last that worked.
-const changed = async (id: string, path: string): Promise<void> => {
-  await (await caches.open(buildCache(id))).delete(`/app/${path}`)
+// A build whose kept files or manifest changed after activation, or lost a file, is never served
+// from again. A changed file's entry goes, and a current build stops being current, so the loader
+// fetches the computer's files again rather than offer this build as the last that worked.
+const changed = async (id: string, path?: string): Promise<void> => {
+  if (path !== undefined) await (await caches.open(buildCache(id))).delete(`/app/${path}`)
   const state = await load(true)
   if (state.current === id) await save({ ...state, current: null })
 }
 
-/** The file's response, or "changed" when the kept bytes aren't the ones that were checked. */
+/** The file's response, or "changed" when the kept build isn't the one that was checked. */
 const serve = async (state: Kept, id: string, path: string, head: boolean): Promise<Response | "changed"> => {
-  const file = await fileIn(state, id, path)
+  const byPath = await filesOf(state, id)
+  if (byPath === "changed") {
+    await changed(id)
+    return "changed"
+  }
+  const file = byPath?.get(path)
   if (!file) return plain(404, "Not in this build.")
   const kept = await (await caches.open(buildCache(id))).match(`/app/${path}`)
-  if (!kept) return plain(404, "Not in this build.")
+  if (!kept) {
+    await changed(id)
+    return "changed"
+  }
   const body = new Uint8Array(await kept.arrayBuffer())
   if (body.byteLength !== file.size || (await sha256Hex(body)) !== file.sha256) {
     await changed(id, path)
@@ -186,7 +200,7 @@ const subresource = async (event: FetchEvent, url: URL): Promise<Response> => {
   const path = pathOf(url)
   if (path === undefined) return plain(404, "Not in this build.")
   const served = await serve(state, id, path, event.request.method === "HEAD")
-  return served === "changed" ? plain(500, "This file changed after it was checked.") : served
+  return served === "changed" ? plain(500, "This build changed after it was checked.") : served
 }
 
 self.addEventListener("install", (event) => {
