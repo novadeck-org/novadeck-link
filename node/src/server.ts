@@ -122,11 +122,24 @@ class NodePlatform implements Platform {
    *  Today each decision runs to its socket without yielding to I/O, so none overlap; this keeps a
    *  future await in one (a store that reads asynchronously) from splitting a slot in two. */
   inFlight = 0;
+  private idleTimer: NodeJS.Timeout | null = null;
+  /** Lets an unused object go: at once, or, while it remembers an admission's nonce, once that
+   *  can't be replayed any more (§1.4, check 8), so dropping it opens no replay window. */
   idleCheck(): void {
-    if (this.all.size === 0 && this.alarmAt === null && this.inFlight === 0) this.onIdle();
+    if (this.all.size !== 0 || this.alarmAt !== null || this.inFlight !== 0) return;
+    const until = this.slot.replayMemoryUntil();
+    const wait = until === null ? 0 : until - Date.now();
+    if (wait <= 0) return this.onIdle();
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      this.idleCheck();
+    }, wait);
+    this.idleTimer.unref();
   }
   stop(): void {
     if (this.timer) clearTimeout(this.timer);
+    if (this.idleTimer) clearTimeout(this.idleTimer);
   }
 }
 
