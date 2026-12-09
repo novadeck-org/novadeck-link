@@ -101,7 +101,7 @@ test("pairs from the link and opens the app through the service worker", async (
 test("the footer says what whoever runs the relay could do, not only that it can't read", async ({ page }) => {
   stub.state.hostHere = false
   await page.goto(`${stub.origin(slotA)}/`)
-  await expect(page.locator("footer")).toContainText("it serves this page: whoever runs it could change the page and use this phone's access to your computer.")
+  await expect(page.locator("footer")).toContainText("But it serves this page, so whoever runs it could change the page and use this phone's access to your computer, terminals included.")
 })
 
 test("clears the fragment at once", async ({ page }) => {

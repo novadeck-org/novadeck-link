@@ -19,11 +19,11 @@ app (report those to Novadeck's own repository).
 
 The relay only forwards end-to-end-encrypted bytes (contract 2's Noise NK channel). But the page a
 phone runs comes from the relay, so **whoever runs a relay could change that page and use that
-phone's access to its computer, terminals included.** That's the promise Novadeck shows at pairing, and the reason anyone can run their own
-relay. Ours runs this repository's code and is deployed only on the owner's go; deploys move to this
-repository's CI, from tagged commits on `main`, once its deploy workflow is live. Findings that need
-the operator to serve a modified page are known and accepted. A way to read or change content
-**without** serving a modified page is a vulnerability.
+phone's access to its computer, terminals included.** That's the promise Novadeck shows at pairing,
+and the reason anyone can run their own relay. Ours runs this repository's code and is deployed only
+on the owner's go; deploys move to this repository's CI, from tagged commits on `main`, once its
+deploy workflow is live. Findings that need the operator to serve a modified page are known and
+accepted. A way to read or change content **without** serving a modified page is a vulnerability.
 
 | Who | Can | Must not be able to |
 | --- | --- | --- |
