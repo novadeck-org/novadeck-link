@@ -85,8 +85,9 @@ Every path below is on a slot's origin (wildcard) or the relay's origin (single)
 | `/`, `/client.js`, `/sw.js`, `/loader/*` | GET | browser | the loader's files, as the loader package lists them, with the headers it lists (contract 3). Not part of contract 1 beyond being served on every slot origin, configured or not |
 
 Anything else: `404 not-found`. A non-upgrade request to an upgrade path: `426 upgrade`. A slot the
-operator denied (`DENY_SLOTS`, §1.12): `403 denied` on every path, the loader's included, before
-anything else but the per-IP rate.
+operator denied (`DENY_SLOTS`, §1.12): `403 denied` on every path, the loader's and `/version`
+included, before anything else but the per-IP rate (drain included); a guest's upgrade is accepted
+and closed `4003 denied` instead, as under drain (§1.6).
 
 **Per-IP rate.** Every request under `/r1/` (upgrade or not, `/r1/state` included) counts against
 its IP: 50 per 10 s by default. Past it, the answer is `429 rate`, on every path and every role,
@@ -146,6 +147,7 @@ Size: the largest header (rebind with 26, a 256-byte secret) is 129 + 64 + 2 + 2
 
 | # | Check | Refusal |
 | --- | --- | --- |
+| −1 | wildcard: the slot isn't denied (`DENY_SLOTS`, §1.12) | `403 denied` |
 | 0 | not drained (§1.11) | accepted, then closed `4007 drained` |
 | 1 | per-IP rate (§1.3) | `429 rate` |
 | 2 | the relay is configured (§1.12) | `503 unconfigured` |
@@ -176,7 +178,7 @@ Every refusal leaves the current control socket, its reservations and its pairs 
 
 **Spliced pairs are independent of the control socket.** No control-socket close, replacement
 (1000 or 4004), heartbeat close or readmission touches them. A pair ends only by §1.7 (either side,
-a limit), §1.9 (`rebound`) or §1.11 (drain, a changed secret).
+a limit), §1.9 (`rebound`), §1.11 (drain, a changed secret) or a denied slot (§1.12, `4003 denied`).
 
 ### Control socket messages (text only; binary closes it with `4006 binary`)
 
@@ -242,8 +244,8 @@ maximum-size message always fits. A relay configured below a floor is `unconfigu
 
 ## 1.6 The guest, `/r1/guest`
 
-No request headers beyond a browser's. On drain or an unconfigured relay the upgrade is accepted and
-closed at once (`4007 drained`, `4003 unconfigured`). Otherwise it's accepted and takes a seat in
+No request headers beyond a browser's. On drain, an unconfigured relay or a denied slot the upgrade
+is accepted and closed at once (`4007 drained`, `4003 unconfigured`, `4003 denied`). Otherwise it's accepted and takes a seat in
 the guest pool (§1.5).
 
 **Its first message is the knock,** text, within 5 s (`ping` is answered at any time, and is never
@@ -285,7 +287,8 @@ The host dials `/r1/data` with **`Novadeck-Tunnel-Pair: <token>`** (never in the
 claims the token's live reservation in one step, before the socket is accepted:
 - **No live reservation** (unknown, used, expired, voided, guest gone): `404 reservation`. Other
   reservations are untouched.
-- **Drained / unconfigured:** accepted and closed `4007 drained` / refused `503 unconfigured`.
+- **Drained / unconfigured / denied slot:** accepted and closed `4007 drained` / refused `503
+  unconfigured` / refused `403 denied`.
 - **Claimed:** the relay accepts the socket, maps the two to each other, then sends, in this order:
   1. to the guest: `ready`
   2. to the data socket: `ready rate=<bytes/s> burst=<bytes> cap=<bytes>`
@@ -453,7 +456,7 @@ Both answer when unconfigured or drained.
 ## 1.11 Owner mode, a changed secret, drain
 
 **Drained** (`DRAIN=1`): every upgrade (`/r1/host`, `/r1/guest`, `/r1/data`) is accepted and closed
-at once **`4007 drained`**, before any other check. `/version`, `/r1/state` and the loader's files
+at once **`4007 drained`**, before any other check but a denied slot's (§1.12). `/version`, `/r1/state` and the loader's files
 answer, with `drained: true`. Existing sockets are closed `4007 drained` at the slot's next event or
 alarm on a drained build (a spliced pair: both sides; waiting, checked and pairing guests: 4007, not
 4000). Drain takes precedence over ordinary pairing and expiry.
@@ -494,7 +497,7 @@ The same names in both builds (Worker vars and secrets; environment variables fo
 | `NO_NEW_SLOTS` | `1` or not | not | wildcard layout: refuse hosts of slots not admitted before (§1.11) |
 | `RATE`, `BURST`, `CAP` | bytes | 8 MiB/s, 4 MiB, 4 MiB | `CAP` under 2.5 MiB, `RATE` or `BURST` under 64 KiB: unconfigured |
 | `COMMIT` | text | `dev` | set by CI |
-| `DENY_SLOTS` | slot names, separated by commas or whitespace | none | wildcard layout: each answers `403 denied` on every path (§1.3), and its live sockets close `4003 denied` at the slot's next event, as a changed secret does (§1.11). An entry that isn't slot-shaped: unconfigured. For a slot serving abuse; on Cloudflare a change is a new deploy of settings, no code |
+| `DENY_SLOTS` | slots, separated by commas or whitespace, each as a slot, its hostname or its URL | none | wildcard layout (the single layout ignores it): each answers `403 denied` on every path, a guest's upgrade `4003 denied` (§1.3). Its live sockets close `4003 denied` at the slot's next event that names it (a control socket's), or when a request to the slot under `/r1/` reaches the front, which tells the slot's object; from then on it admits nothing, even from a front on older settings. An entry that is none of these: unconfigured. For a slot serving abuse; on Cloudflare a change is a new deploy of settings, no code |
 | `PORT`, `HOST`, `STATE_DIR` | Node only | 8787, 127.0.0.1, none | `STATE_DIR` keeps what slots store across restarts: the single layout's binding, and which wildcard slots are known (one file per slot; `NO_NEW_SLOTS` needs it) |
 | `TRUST_PROXY` | Node only | off | `1`: the client IP from `X-Forwarded-For`'s last hop, the host from `X-Forwarded-Host` |
 | `IP_RATE` | Node only | 50 | requests under `/r1/` per IP per 10 s |
@@ -517,8 +520,9 @@ access logs: the first carries the owner secret.
    - **`4004 replaced`:** another instance holds the slot; back off an hour and say so.
    - **`503 new-slots`** at admission: the relay takes no new computers for now; back off an hour
      and say so.
-   - **`403 denied`** at admission, or **`4003 denied`**: the relay's operator turned this slot
-     away; back off an hour and say so (another relay, or a new slot, is the way on).
+   - **`403 denied`** on any request (`/version`, `/r1/state`, admission), or **`4003 denied`**:
+     the relay's operator turned this slot away; back off an hour and say so (another relay, or a
+     new slot, is the way on).
    - Any other close: readmit with backoff (0.5–3 s random first, after a 1006).
    - **Act on the close frame, not the connection's end.** Under `wrangler dev`, when the relay
      closes a socket, the close frame arrives at once but the TCP connection stays open until the
@@ -556,9 +560,9 @@ checked against them.
 ## 1.16 Changes
 
 **Draft 4:**
-- ⚑ Host: `403 denied` at admission and `4003 denied`: the operator turned the slot away
+- ⚑ Host: `403 denied` on any request and `4003 denied`: the operator turned the slot away
   (`DENY_SLOTS`, §1.12): back off an hour and say so (§1.13). Every path on the slot answers
-  `403 denied` (§1.3).
+  `403 denied`, a guest's upgrade `4003 denied` (§1.3).
 - ⚑ Host: `503 new-slots` at admission, while a wildcard relay refuses slots it hasn't admitted
   before (`NO_NEW_SLOTS`, §1.11, check 9): back off an hour and say so (§1.13). `/version` gains
   `newSlots`. A slot is recorded as known at its first admitted host.

@@ -99,15 +99,19 @@ export async function readSettings(env: Env): Promise<Settings> {
   // One maximum-size message must always fit the rate window.
   if (rate < 64 * KiB || burst < 64 * KiB) problems.push("rate");
 
-  // DENY_SLOTS: slot names, separated by commas or whitespace. One that isn't slot-shaped is a typo
-  // that would deny nothing: unconfigured, so it shows.
-  const deniedSlots = new Set(
-    (env.DENY_SLOTS ?? "")
-      .toLowerCase()
-      .split(/[\s,]+/)
-      .filter((s) => s !== ""),
-  );
-  if ([...deniedSlots].some((s) => !SLOT_RE.test(s))) problems.push("deny-slots");
+  // DENY_SLOTS (wildcard only): slots, separated by commas or whitespace, each as a bare slot, its
+  // hostname or its URL, as an operator pastes it in a hurry. One that still isn't slot-shaped is a
+  // typo that would deny nothing: unconfigured, so it shows. The single layout ignores it.
+  const deniedSlots = new Set<string>();
+  if (layout === "wildcard") {
+    for (const raw of (env.DENY_SLOTS ?? "").toLowerCase().split(/[\s,]+/)) {
+      if (raw === "") continue;
+      let s = raw.replace(/^[a-z][a-z0-9+.-]*:\/\//, "").replace(/[/?#].*$/, "").replace(/:\d+$/, "").replace(/\.$/, "");
+      if (s.endsWith("." + domain)) s = s.slice(0, -(domain!.length + 1));
+      if (SLOT_RE.test(s)) deniedSlots.add(s);
+      else problems.push("deny-slots");
+    }
+  }
 
   // Test-only: divides every relay deadline, so the suite can check them in seconds. Never set in a deployment.
   const scale = num(env.TEST_TIMESCALE, 1) || 1;
