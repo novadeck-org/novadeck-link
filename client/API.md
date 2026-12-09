@@ -63,7 +63,8 @@ Reasons follow contract 1 §1.8: a detail word, then `key=value` words; `retry=<
 `retryAfterMs`. The library's own closes:
 - `4008 heartbeat` (silence, or a nonce unanswered at 120 s), `4008 proof` (the host: a nonce
   answered with a bad signature; the guest: its key failed to sign an answer), `4008 no-progress`, `4008 timeout` (no `ready` within 10 s of the dial, or no Noise, mode or proof within its 5 s), `4008 evicted` (a newer unauthenticated connection took its place), `1000 refused` (a refused attempt before binding),
-  `4008 replaced` (an older connection named by `replaces`);
+  `4008 replaced` (an older connection named by `replaces`, or a device's oldest bootstrap
+  connection past 4);
 - `4001 device-limit`;
 - `4005 update-page` / `4005 update-host` (said from the guest's side), `4005 relay-limits` (the
   host refused the relay's `ready` limits, contract 1 §1.7: advice `not-this-relay`);
@@ -407,8 +408,9 @@ fifth tick counted from the last one sent, with one outstanding at a time: a fif
 before the answer sends a plain keepalive, and the next nonce waits for the next fifth tick after
 the answer. A bootstrap session held open beats the same way. At most 4 wire
 connections per device (4001 `device-limit`, never displacing a live one); bootstrap connections
-don't count. `replaces` closes only the named connection of the same device (4008 `replaced`), and
-a name the host doesn't know closes nothing. Credit, the window, pacing below the relay's `ready` rate and burst, the
+don't count toward that. At most 4 bound bootstrap connections per device: binding a fifth closes
+that device's oldest (4008 `replaced`). `replaces` closes only the named connection of the same
+device (4008 `replaced`), and a name the host doesn't know closes nothing. Credit, the window, pacing below the relay's `ready` rate and burst, the
 no-progress deadline, and receipts. A relay whose `ready` names an unacked cap under 2.5 MiB is
 refused with `4005 relay-limits`, as is one whose `ready` lacks `cap`, `rate` or `burst`
 (event `relay-limits`; contract 1 draft 2, §1.7).

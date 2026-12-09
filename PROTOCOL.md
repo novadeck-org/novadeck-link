@@ -940,7 +940,9 @@ message), a path empty, over 1024 characters or listed twice, or a `sha256` that
   A successful `replaces` retires the named device. A guest refused `bad-proof` with `replaces`
   drops its old key and signs in once more without it, with the same code.
 - **Bootstrap connections are short:** an end closes one when the call that opened it is done
-  (a sign-in, a `hello`, a build fetched, a sign-out). They count against the relay's pairs.
+  (a sign-in, a `hello`, a build fetched, a sign-out). They count against the relay's pairs, so a
+  host keeps at most 4 bound to one device (as many as wire, one per tab): binding a fifth closes
+  that device's oldest `4008 replaced` (host policy).
 - **One attempt before binding:** on a connection not yet bound, any answer but `hello`'s or
   `sign-in`'s `ok` (a refused `hello` or `sign-in`, `unbound`, `unknown-op`, `error`, or a second
   `hello` or `sign-in` while one is pending) is written, and then the host closes the connection
@@ -971,6 +973,10 @@ fail; and the bytes each proof signs. Checked by the reference implementation an
 by Python `noiseprotocol` (`client/test/interop/noise_vectors.py`).
 
 ## 2.13 Changes
+
+**12-09, from the security review's finding 7:** a host keeps at most 4 bootstrap connections bound
+to one device, closing the oldest `4008 replaced` for a fifth (§2.10), so one device can't hold
+every pair with them.
 
 **12-09, from the security review's finding 6 (memory before checks):** both Noise messages are
 exactly 48 bytes (an ephemeral key and the empty payload's tag), checked before any cryptography
