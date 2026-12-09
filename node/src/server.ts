@@ -84,7 +84,10 @@ class NodePlatform implements Platform {
       () => {
         this.timer = null;
         this.alarmAt = null;
-        void this.slot.alarm().then(() => this.idleCheck());
+        this.slot.alarm().then(
+          () => this.idleCheck(),
+          (e: unknown) => failed("a slot's alarm", e),
+        );
       },
       Math.max(0, at - Date.now()),
     );
@@ -137,6 +140,12 @@ export interface RunningRelay {
   close(): Promise<void>;
 }
 
+/** Something failed where nothing else catches it: log it, so one request or slot can't end the
+ *  process (Node exits on an unhandled rejection) and take every other slot down with it. */
+function failed(what: string, e: unknown): void {
+  process.stderr.write(`relay: ${what} failed: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}\n`);
+}
+
 function writeRaw(socket: Duplex, a: Answer): void {
   const body = a.body === null ? Buffer.alloc(0) : Buffer.from(a.body);
   const lines = [`HTTP/1.1 ${a.status} ${http.STATUS_CODES[a.status] ?? ""}`];
@@ -187,8 +196,15 @@ export async function startRelay(o: RelayOptions): Promise<RunningRelay> {
   }, 30_000);
   sweep.unref();
 
-  const front = (req: http.IncomingMessage, upgrade: boolean): FrontRequest => {
-    const url = new URL(req.url ?? "/", "http://x");
+  /** The request as the shared core reads it, or null when its target isn't a URL (`400 malformed`):
+   *  Node's parser lets through targets such as `http://[` that the URL parser throws on. */
+  const front = (req: http.IncomingMessage, upgrade: boolean): FrontRequest | null => {
+    let url: URL;
+    try {
+      url = new URL(req.url ?? "/", "http://x");
+    } catch {
+      return null;
+    }
     const fwdHost = trustProxy ? (req.headers["x-forwarded-host"] as string | undefined)?.split(",").pop()?.trim() : undefined;
     return {
       method: req.method ?? "GET",
@@ -215,30 +231,57 @@ export async function startRelay(o: RelayOptions): Promise<RunningRelay> {
     return overRate(ipOf(req), now) ? refusal(429, "rate", now) : null;
   };
 
-  const server = http.createServer(async (req, res) => {
+  const answer = async (req: http.IncomingMessage): Promise<Answer> => {
     const now = Date.now();
     const f = front(req, false);
-    let a = rateRefused(req, f, now);
-    if (!a) {
-      const r = await route(f, settings, o.loader, now);
-      if (r.kind === "answer") a = r.answer;
-      else if (r.kind === "version") a = versionAnswer(settings, o.loader.loader, now, await platformFor(r.object).slot.bound());
-      else a = refusal(426, "upgrade", now);
-    }
-    res.writeHead(a.status, a.headers);
-    res.end(req.method === "HEAD" || a.body === null ? undefined : a.body);
+    if (!f) return refusal(400, "malformed", now);
+    const limited = rateRefused(req, f, now);
+    if (limited) return limited;
+    const r = await route(f, settings, o.loader, now);
+    if (r.kind === "answer") return r.answer;
+    if (r.kind === "version") return versionAnswer(settings, o.loader.loader, now, await platformFor(r.object).slot.bound());
+    return refusal(426, "upgrade", now);
+  };
+
+  // Each listener contains its own failures: a request that fails ends only its own connection.
+  const server = http.createServer((req, res) => {
+    answer(req).then(
+      (a) => {
+        res.writeHead(a.status, a.headers);
+        res.end(req.method === "HEAD" || a.body === null ? undefined : a.body);
+      },
+      (e: unknown) => {
+        failed("a request", e);
+        if (res.headersSent) return void res.destroy();
+        const a = refusal(500, "internal", Date.now());
+        res.writeHead(a.status, a.headers);
+        res.end(a.body);
+      },
+    );
   });
 
-  server.on("upgrade", async (req: http.IncomingMessage, socket: Duplex, head: Buffer) => {
+  server.on("upgrade", (req: http.IncomingMessage, socket: Duplex, head: Buffer) => {
     socket.on("error", () => socket.destroy());
+    let handed = false;
+    upgrade(req, socket, head, () => (handed = true)).catch((e: unknown) => {
+      failed("an upgrade", e);
+      if (!handed && socket.writable) writeRaw(socket, refusal(500, "internal", Date.now()));
+      else socket.destroy();
+    });
+  });
+
+  /** `handing` is called once the socket is ws's, so a later failure doesn't write HTTP on it. */
+  const upgrade = async (req: http.IncomingMessage, socket: Duplex, head: Buffer, handing: () => void): Promise<void> => {
     const now = Date.now();
     const f = front(req, true);
+    if (!f) return writeRaw(socket, refusal(400, "malformed", now));
     const limited = rateRefused(req, f, now);
     if (limited) return writeRaw(socket, limited);
     const r = await route(f, settings, o.loader, now);
     if (r.kind === "answer") return writeRaw(socket, r.answer);
     if (r.kind === "version") return writeRaw(socket, refusal(400, "not-an-upgrade", now));
     if (r.kind === "accept-close") {
+      handing();
       return wss.handleUpgrade(req, socket, head, (ws) => ws.close(r.code, r.reason));
     }
     const p = platformFor(r.object);
@@ -249,22 +292,29 @@ export async function startRelay(o: RelayOptions): Promise<RunningRelay> {
     if (d.kind === "refuse") return writeRaw(socket, refusal(d.status, d.reason, Date.now()));
     const decision = d;
     let accepted: NodeSocket | null = null;
+    handing();
     wss.handleUpgrade(req, socket, head, (ws) => {
       const s = new NodeSocket(ws, decision.tags);
       s.serializeAttachment(decision.attachment);
       p.all.add(s);
       accepted = s;
       ws.on("message", (data: Buffer, isBinary: boolean) => {
-        void p.slot.message(s, isBinary ? data : data.toString("utf8"));
+        p.slot.message(s, isBinary ? data : data.toString("utf8")).catch((e: unknown) => {
+          failed("a message", e);
+          ws.terminate();
+        });
       });
       ws.on("error", () => {
         // the close event follows with 1006
       });
       ws.on("close", (code: number, reason: Buffer) => {
-        void p.slot.closed(s, code, reason.toString("utf8")).then(() => {
-          p.all.delete(s);
-          p.idleCheck();
-        });
+        p.slot
+          .closed(s, code, reason.toString("utf8"))
+          .catch((e: unknown) => failed("a close", e))
+          .then(() => {
+            p.all.delete(s);
+            p.idleCheck();
+          });
       });
       decision.after(s);
     });
@@ -275,10 +325,13 @@ export async function startRelay(o: RelayOptions): Promise<RunningRelay> {
       ghost.close = () => {};
       ghost.send = () => {};
       p.all.add(ghost);
-      await p.slot.closed(ghost, 1006, "");
-      p.all.delete(ghost);
+      try {
+        await p.slot.closed(ghost, 1006, "");
+      } finally {
+        p.all.delete(ghost);
+      }
     }
-  });
+  };
 
   await new Promise<void>((resolve) => server.listen(o.port ?? 8787, o.host ?? "127.0.0.1", resolve));
   const addr = server.address();

@@ -84,7 +84,9 @@ Every path below is on a slot's origin (wildcard) or the relay's origin (single)
 | `/r1/data` | GET + Upgrade | host | a data socket, claiming a pair token (§1.7) |
 | `/`, `/client.js`, `/sw.js`, `/loader/*` | GET | browser | the loader's files, as the loader package lists them, with the headers it lists (contract 3). Not part of contract 1 beyond being served on every slot origin, configured or not |
 
-Anything else: `404 not-found`. A non-upgrade request to an upgrade path: `426 upgrade`.
+Anything else: `404 not-found`. A non-upgrade request to an upgrade path: `426 upgrade`. A request
+target that isn't a URL path: `400 malformed`. On Node, a request the relay fails on gets `500
+internal` and ends only that request (on Cloudflare, the platform's own error answers it).
 
 **Per-IP rate.** Every request under `/r1/` (upgrade or not, `/r1/state` included) counts against
 its IP: 50 per 10 s by default. Past it, the answer is `429 rate`, on every path and every role,
@@ -554,6 +556,8 @@ checked against them.
 - ⚑ Host: `503 new-slots` at admission, while a wildcard relay refuses slots it hasn't admitted
   before (`NO_NEW_SLOTS`, §1.11, check 9): back off an hour and say so (§1.13). `/version` gains
   `newSlots`. A slot is recorded as known at its first admitted host.
+- A request target that isn't a URL path: `400 malformed`. On Node, a request the relay fails on
+  gets `500 internal` and ends only that request (§1.3). The Node relay exited on both before.
 
 **Draft 3:**
 - A rebind in the same minute as the binding's last move passes with a fresh nonce; `409 replay`
