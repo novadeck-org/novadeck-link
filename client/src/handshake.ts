@@ -98,6 +98,7 @@ export const initiate = async (
     socket.sendBinary(initiator.writeMessage1())
     const message2 = await read.next()
     try {
+      if (message2.length !== noiseMessageLength) throw new NoiseError("length")
       const { payload, transport } = initiator.readMessage2(message2)
       if (payload.length !== 0) throw new NoiseError("payload")
       return { transport, version: selection, handshakeHash: transport.handshakeHash }
@@ -120,6 +121,10 @@ export const initiate = async (
     read.done()
   }
 }
+
+// Both Noise messages carry an ephemeral key (32 bytes) and an empty payload's tag (16): checked
+// before any cryptography, so a peer can't make it work on a message of its own size (review 12-09).
+const noiseMessageLength = 32 + 16
 
 /** The host: read the offer, select or close 4005, then the Noise responder. */
 export const respond = async (
@@ -154,6 +159,7 @@ export const respond = async (
     const responder = new Responder(prologue(offerBytes, selectionBytes, options.slot, options.origin), options.hostKey, options.ephemeral)
     const message1 = await read.next()
     try {
+      if (message1.length !== noiseMessageLength) throw new NoiseError("length")
       const payload = responder.readMessage1(message1)
       if (payload.length !== 0) throw new NoiseError("payload")
       const { message, transport } = responder.writeMessage2()

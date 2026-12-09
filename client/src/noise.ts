@@ -35,10 +35,12 @@ const nonceBytes = (n: bigint): Bytes => {
  *  order; a gap, a repeat or a forgery fails to open. */
 export class CipherState {
   #key: Bytes | null
-  #n = 0n
+  #n: bigint
 
-  constructor(key: Bytes | null = null) {
+  /** `n` is the next message's counter: 0 but in tests. */
+  constructor(key: Bytes | null = null, n = 0n) {
     this.#key = key
+    this.#n = n
   }
 
   get hasKey(): boolean {
@@ -56,6 +58,8 @@ export class CipherState {
   open(ciphertext: Uint8Array, ad: Uint8Array = new Uint8Array(0)): Bytes {
     if (this.#key === null) return own(ciphertext)
     if (ciphertext.length < TAGLEN) throw new NoiseError("short message")
+    // As seal: the last counter (2^64 - 1) is never used (Noise §5.1), on either side.
+    if (this.#n >= 0xffffffffffffffffn) throw new NoiseError("nonce exhausted")
     let out: Uint8Array
     try {
       out = chacha20poly1305(this.#key, nonceBytes(this.#n), ad).decrypt(ciphertext)

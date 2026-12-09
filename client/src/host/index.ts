@@ -220,7 +220,8 @@ class HostImpl implements Host {
   }
 
   closeDevice(deviceId: string, code: number = Close.unknownPhone, reason = "revoked"): void {
-    for (const c of [...this.connections]) if (c.deviceId === deviceId) c.close(code, reason)
+    for (const c of [...this.connections])
+      if (c.deviceId === deviceId && !c.signingOut) c.close(code, reason)
   }
 
   closeAll(code: number = Close.away, reason = "off"): void {
@@ -280,6 +281,9 @@ class Connection {
   stage: Stage = "dialing"
   mode: "wire" | "bootstrap" | null = null
   deviceId: string | null = null
+  // A sign-out committing on this connection: the device's revocation leaves it to answer, and it
+  // closes itself once its answer is written.
+  signingOut = false
   publicKey: Uint8Array | null = null
   handshakeHash: Bytes = new Uint8Array(0)
   version = 0
@@ -693,12 +697,26 @@ class Connection {
         }
         case "sign-out": {
           if (this.stage !== "bound" || this.deviceId === null) return refuse({ refused: "unbound" })
+          // One at a time: a second can't clear the first's hold on this connection.
+          if (this.signingOut) return refuse({ refused: "error" })
           const deviceId = this.deviceId
+          // Signed out first: `ok` is the computer's word, in the channel, that the device is out,
+          // and a failure answers `error` (the guest reads it as not told). The revocation the
+          // runner makes closes the device's other connections, not this one, which answers.
+          this.signingOut = true
+          try {
+            await handlers.signOut(deviceId)
+          } catch {
+            // The device may be out all the same (the runner failed after its revoke, and
+            // closeDevice spared this connection): this one's job ends here either way.
+            refuse({ refused: "error" })
+            await this.#drained(2_000)
+            this.close(Close.normal, "error")
+            return
+          }
           reply({ ok: true })
-          // The answer may sit behind a large page.file, and revoking ends this connection: wait
-          // until it's written (or 10 s) before the runner signs the device out.
+          // The answer may sit behind a large page.file: wait until it's written (or 10 s).
           await this.#drained(10_000)
-          await handlers.signOut(deviceId)
           this.close(Close.unknownPhone, "signed-out")
           return
         }
