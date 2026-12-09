@@ -113,6 +113,11 @@ const showEndingScreen = (ending: Ending | undefined, retry: Action): void => {
     case "too-many-tabs":
       return show({ id: "too-many-tabs", title: "Too many Novadeck tabs are open on this phone", lines: ["Close one, then try again."], actions: [retry] })
     case "not-this-relay":
+      // The relay refused this link's knock (`4002 unknown-phone`): its computer doesn't hold this
+      // key. Since client 12-09 that's the relay's word, not the computer's, so it isn't
+      // `unpaired` and nothing is deleted for it; the screen stays the one it was.
+      if (ending.reason.startsWith("unknown-phone"))
+        return show({ id: "unknown-phone", title: "Your computer doesn't know this phone", lines: ["Make a new QR code on your computer and scan it."] })
       return ending.reason.startsWith("unconfigured")
         ? show({ id: "unconfigured", title: "This relay isn't set up yet", lines: ["Finish setting it up, then try again."], actions: [retry] })
         : show({ id: "not-this-relay", title: "This relay doesn't serve your computer", lines: ["Make a new QR code on your computer."], actions: [retry] })
