@@ -354,6 +354,9 @@ test.describe("what the relay and the computer say", () => {
     stub.state.close = { code: 4003, reason: "slot", advice: "not-this-relay" }
     await page.goto(linkFor(stub.origin(slotA), hostKeyA, stub.code()))
     await expect(screen(page)).toHaveAttribute("data-screen", "not-this-relay")
+    // Its way out is a new QR code, not only the same link again.
+    await page.getByRole("button", { name: "Pair with a new QR code" }).click()
+    await expect(screen(page)).toHaveAttribute("data-screen", "scan")
   })
 
   test("a drain closing the connection (4007) says the relay is paused while pairing", async ({ page }) => {

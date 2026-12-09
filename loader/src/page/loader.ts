@@ -123,7 +123,7 @@ const showEndingScreen = (ending: Ending | undefined, retry: Action, more: reado
     case "not-this-relay":
       return ending.reason.startsWith("unconfigured")
         ? show({ id: "unconfigured", title: "This relay isn't set up yet", lines: ["Finish setting it up, then try again."], actions: [retry] })
-        : show({ id: "not-this-relay", title: "This relay doesn't serve your computer", lines: ["Make a new QR code on your computer."], actions: [retry] })
+        : show({ id: "not-this-relay", title: "This relay doesn't serve your computer", lines: ["Make a new QR code on your computer."], actions: [retry, ...more] })
     case "retry-after": {
       const seconds = Math.ceil((ending.retryAfterMs ?? 10_000) / 1000)
       return show({ id: "limit", title: "Too much at once", lines: [`Try again in ${seconds} s.`], actions: [retry] })
@@ -241,7 +241,7 @@ const pair = async (where: Where, client: GuestModule, worker: ServiceWorker, st
     // only written once a handshake succeeds.
     if (kind === "handshake" || ending?.advice === "unpaired")
       return scan(where, client, worker, state, "This QR code doesn't match your computer any more. Make a new QR code on your computer.")
-    return showEnding(ending, { label: "Try again", primary: true, run: () => void pair(where, client, worker, state, pairing) })
+    return showEnding(ending, { label: "Try again", primary: true, run: () => void pair(where, client, worker, state, pairing) }, [scanAnew])
   }
   if (!result.ok) {
     const words =
