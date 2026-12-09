@@ -106,6 +106,8 @@ export async function route(req: FrontRequest, settings: Settings, loader: Loade
     const suffix = "." + settings.domain;
     const label = name.endsWith(suffix) ? name.slice(0, -suffix.length) : "";
     if (!SLOT_RE.test(label)) return answer(refusal(404, "not-a-slot", now));
+    // Before anything else on it, the loader's page included: a denied slot serves nothing.
+    if (settings.deniedSlots.has(label)) return answer(refusal(403, "denied", now));
     slot = label;
   }
   const object = slot ?? SINGLE;

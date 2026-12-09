@@ -84,7 +84,9 @@ Every path below is on a slot's origin (wildcard) or the relay's origin (single)
 | `/r1/data` | GET + Upgrade | host | a data socket, claiming a pair token (§1.7) |
 | `/`, `/client.js`, `/sw.js`, `/loader/*` | GET | browser | the loader's files, as the loader package lists them, with the headers it lists (contract 3). Not part of contract 1 beyond being served on every slot origin, configured or not |
 
-Anything else: `404 not-found`. A non-upgrade request to an upgrade path: `426 upgrade`.
+Anything else: `404 not-found`. A non-upgrade request to an upgrade path: `426 upgrade`. A slot the
+operator denied (`DENY_SLOTS`, §1.12): `403 denied` on every path, the loader's included, before
+anything else but the per-IP rate.
 
 **Per-IP rate.** Every request under `/r1/` (upgrade or not, `/r1/state` included) counts against
 its IP: 50 per 10 s by default. Past it, the answer is `429 rate`, on every path and every role,
@@ -362,7 +364,7 @@ Each waits a random 0.5–3 s first. A socket that never opened follows normal b
 | 4000 | `offline` | `offline`, `evicted` | the computer isn't here (or the seat was given away); retry |
 | 4001 | `busy` | `busy`, `timeout`, `pairs`, `full` | the computer or slot is at its limit; retry with backoff |
 | 4002 | `unknown-phone` | `unknown-phone` | the knock doesn't match this computer; scan again |
-| 4003 | `not-this-relay` | `not-this-relay`, `secret`, `unconfigured`, `rebound` | the slot isn't admitted or bound here; `secret`: the owner's secret changed; `unconfigured`: the relay isn't set up; `rebound`: the binding moved to another slot |
+| 4003 | `not-this-relay` | `not-this-relay`, `secret`, `unconfigured`, `rebound`, `denied` | the slot isn't admitted or bound here; `secret`: the owner's secret changed; `unconfigured`: the relay isn't set up; `rebound`: the binding moved to another slot; `denied`: the operator turned the slot away (§1.12) |
 | 4004 | `replaced` | `replaced` | another instance took the slot (control socket only) |
 | 4005 | `update` | (endpoints only: `update`, `relay-limits`) | `update`: versions don't overlap; `relay-limits`: the relay's `ready` limits are too tight |
 | 4006 | `limit` | `rate`, `backlog`, `ack`, `text`, `size`, `binary`, `knock`, `early`; the relay's always end with `retry=<s>` | a capacity or traffic limit was hit; an endpoint's 4006 without `retry` means 5 s |
@@ -492,6 +494,7 @@ The same names in both builds (Worker vars and secrets; environment variables fo
 | `NO_NEW_SLOTS` | `1` or not | not | wildcard layout: refuse hosts of slots not admitted before (§1.11) |
 | `RATE`, `BURST`, `CAP` | bytes | 8 MiB/s, 4 MiB, 4 MiB | `CAP` under 2.5 MiB, `RATE` or `BURST` under 64 KiB: unconfigured |
 | `COMMIT` | text | `dev` | set by CI |
+| `DENY_SLOTS` | slot names, separated by commas or whitespace | none | wildcard layout: each answers `403 denied` on every path (§1.3), and its live sockets close `4003 denied` at the slot's next event, as a changed secret does (§1.11). An entry that isn't slot-shaped: unconfigured. For a slot serving abuse; on Cloudflare a change is a new deploy of settings, no code |
 | `PORT`, `HOST`, `STATE_DIR` | Node only | 8787, 127.0.0.1, none | `STATE_DIR` keeps what slots store across restarts: the single layout's binding, and which wildcard slots are known (one file per slot; `NO_NEW_SLOTS` needs it) |
 | `TRUST_PROXY` | Node only | off | `1`: the client IP from `X-Forwarded-For`'s last hop, the host from `X-Forwarded-Host` |
 | `IP_RATE` | Node only | 50 | requests under `/r1/` per IP per 10 s |
@@ -514,6 +517,8 @@ access logs: the first carries the owner secret.
    - **`4004 replaced`:** another instance holds the slot; back off an hour and say so.
    - **`503 new-slots`** at admission: the relay takes no new computers for now; back off an hour
      and say so.
+   - **`403 denied`** at admission, or **`4003 denied`**: the relay's operator turned this slot
+     away; back off an hour and say so (another relay, or a new slot, is the way on).
    - Any other close: readmit with backoff (0.5–3 s random first, after a 1006).
    - **Act on the close frame, not the connection's end.** Under `wrangler dev`, when the relay
      closes a socket, the close frame arrives at once but the TCP connection stays open until the
@@ -551,6 +556,9 @@ checked against them.
 ## 1.16 Changes
 
 **Draft 4:**
+- ⚑ Host: `403 denied` at admission and `4003 denied`: the operator turned the slot away
+  (`DENY_SLOTS`, §1.12): back off an hour and say so (§1.13). Every path on the slot answers
+  `403 denied` (§1.3).
 - ⚑ Host: `503 new-slots` at admission, while a wildcard relay refuses slots it hasn't admitted
   before (`NO_NEW_SLOTS`, §1.11, check 9): back off an hour and say so (§1.13). `/version` gains
   `newSlots`. A slot is recorded as known at its first admitted host.

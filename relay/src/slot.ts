@@ -207,6 +207,13 @@ export class Slot {
     this.woke = true;
     this.alarmAt = await this.p.getAlarm();
     if (this.s.layout === "single") this.binding = (await this.p.get<Binding | null>("binding")) ?? null;
+    // A slot the operator denied since these sockets came (`DENY_SLOTS`, §1.12): every socket goes,
+    // and the front refuses whatever comes next. Its control socket says which slot
+    // this is. First, so no other check closes that socket before it's read.
+    if (this.s.layout === "wildcard" && (this.live("control") as { a: ControlA }[]).some(({ a }) => this.s.deniedSlots.has(a.slot))) {
+      for (const { s } of this.live()) this.shut(s, 4003, "denied");
+      return;
+    }
     const hadControl = this.control() !== null;
     for (const s of this.p.sockets()) {
       const a = att(s);

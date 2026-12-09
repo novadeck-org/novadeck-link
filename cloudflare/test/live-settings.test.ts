@@ -173,4 +173,26 @@ describe("cloudflare build: settings changed under live sockets", () => {
     for (const s of [host, paired, data, reserved, fresh]) assert.equal(s.closedWith, null);
     assert.ok(!reserved.sent.includes("waiting"), "the reservation stands");
   });
+
+  it("a slot denied by a new deploy closes every socket 4003 denied at the next event, even under a changed secret", async () => {
+    for (const secret of [OLD, NEW]) {
+      const { p, host, paired, data, reserved, fresh, token } = await liveSlot();
+      const after = new Slot(p, await owner(secret, { DENY_SLOTS: "b".repeat(26) + ", " + "a".repeat(26) }));
+      await after.alarm();
+      for (const [name, s] of Object.entries({ host, paired, data, reserved, fresh })) {
+        assert.deepEqual(s.closedWith, { code: 4003, reason: "denied" }, `${name}, ${secret === OLD ? "same" : "new"} secret`);
+      }
+      const late = await after.claim(token);
+      assert.equal(late.kind === "refuse" && `${late.status} ${late.reason}`, "404 reservation");
+      await p.finishCloses(after);
+      assert.ok(!reserved.sent.includes("waiting"), "no guest is sent back to `waiting`");
+    }
+  });
+
+  it("another slot denied closes nothing here", async () => {
+    const { p, host, paired, data, reserved, fresh } = await liveSlot();
+    const after = new Slot(p, await owner(OLD, { DENY_SLOTS: "b".repeat(26) }));
+    await after.alarm();
+    for (const s of [host, paired, data, reserved, fresh]) assert.equal(s.closedWith, null);
+  });
 });

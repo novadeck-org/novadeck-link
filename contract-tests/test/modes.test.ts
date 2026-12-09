@@ -273,3 +273,40 @@ describe("no new slots is ignored in the single layout", () => {
     h.close();
   });
 });
+
+describe("DENY_SLOTS", () => {
+  let relay: Relay;
+  const denied = computer();
+  const other = computer();
+  before(async () => (relay = await startRelay({ ...OPEN_WILDCARD, DENY_SLOTS: `${"b".repeat(26)},${denied.slot.toUpperCase()}` })));
+  after(() => relay.stop());
+
+  it("a denied slot answers 403 denied on every path, the loader's page included", async () => {
+    for (const path of ["/", "/version", "/r1/state", "/r1/host", "/loader/loader.js"]) {
+      const a = await get(relay, hostName(denied), path);
+      assert.equal(`${a.status} ${a.headers.get("novadeck-tunnel-reason")}`, "403 denied", path);
+    }
+    for (const s of [new Host(relay, denied), new Guest(relay, hostName(denied), denied.knock), dial(relay, hostName(denied), "x")]) {
+      const r = await s.refused;
+      assert.equal(`${r.status} ${r.reason}`, "403 denied");
+    }
+  });
+
+  it("every other slot works as before", async () => {
+    const host = new Host(relay, other);
+    await host.opened;
+    const { guest, data } = await pair(relay, host, other);
+    guest.close();
+    data.close();
+    host.close();
+  });
+
+  it("an entry that isn't slot-shaped leaves the relay unconfigured", async () => {
+    const bad = await startRelay({ ...OPEN_WILDCARD, DENY_SLOTS: "not-a-slot" });
+    try {
+      assert.equal(JSON.parse((await get(bad, hostName(other), "/version")).text).configured, false);
+    } finally {
+      await bad.stop();
+    }
+  });
+});
