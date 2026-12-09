@@ -48,7 +48,8 @@ self-contained throughput page (`client/bench/dist/bench.html`, from `pnpm -C cl
 ## Viewer frames
 
 The relay serves each released Novadeck `viewer-frame.html` by its hash, with its own meta policy
-as a header and `X-Frame-Options: SAMEORIGIN`. A Novadeck release whose frame changes adds it here
+as a header plus `sandbox allow-scripts` (an opaque origin however it's opened), and
+`X-Frame-Options: SAMEORIGIN`. A Novadeck release whose frame changes adds it here
 first: `node scripts/add-frame.mjs <path>/frontend/ui/public/viewer-frame.html`. Frames stay for
 older computers.
 
