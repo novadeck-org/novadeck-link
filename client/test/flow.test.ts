@@ -73,6 +73,40 @@ test("signOut the computer failed to commit says it wasn't told, and the device 
   assert.ok(w.runner.devices.has(device.id))
 })
 
+/** A bootstrap session's own requests, as the guest makes them (`signOut` casts the same way). */
+type RawSession = {
+  request(header: Record<string, unknown>): Promise<{ readonly header: Record<string, unknown> }>
+  close(): void
+}
+
+test("a sign-out is answered ok on its own connection, which the device's revocation spares", async () => {
+  const w = world()
+  const { guest } = await w.guest()
+  await pair(w, guest)
+  const session = (await drive(w.clock, guest.bootstrap())) as unknown as RawSession
+  // The runner's revocation closes every connection of the device, as the real one does.
+  const answer = await drive(w.clock, session.request({ op: "sign-out" }))
+  assert.equal(answer.header["ok"], true)
+  session.close()
+})
+
+test("a sign-out that failed after the device was revoked ends its connection all the same", async () => {
+  const w = world()
+  const { guest } = await w.guest()
+  await pair(w, guest)
+  const signOut = w.runner.bootstrap.signOut
+  w.runner.bootstrap.signOut = (id) => {
+    // Revoked, then a later step of the runner's fails.
+    void signOut(id)
+    throw new Error("a listener failed")
+  }
+  const session = (await drive(w.clock, guest.bootstrap())) as unknown as RawSession
+  const answer = await drive(w.clock, session.request({ op: "sign-out" }))
+  assert.equal(answer.header["refused"], "error")
+  // No more answers on it: a revoked device's connection is gone.
+  await assert.rejects(drive(w.clock, session.request({ op: "page.manifest" })))
+})
+
 test("signOut against a computer rebound to a new key says it wasn't told (4002 at the knock isn't a sign-out)", async () => {
   const w = world()
   const { guest, storage } = await w.guest()

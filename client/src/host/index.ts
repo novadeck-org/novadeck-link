@@ -677,6 +677,8 @@ class Connection {
         }
         case "sign-out": {
           if (this.stage !== "bound" || this.deviceId === null) return refuse({ refused: "unbound" })
+          // One at a time: a second can't clear the first's hold on this connection.
+          if (this.signingOut) return refuse({ refused: "error" })
           const deviceId = this.deviceId
           // Signed out first: `ok` is the computer's word, in the channel, that the device is out,
           // and a failure answers `error` (the guest reads it as not told). The revocation the
@@ -684,9 +686,13 @@ class Connection {
           this.signingOut = true
           try {
             await handlers.signOut(deviceId)
-          } catch (error) {
-            this.signingOut = false
-            throw error
+          } catch {
+            // The device may be out all the same (the runner failed after its revoke, and
+            // closeDevice spared this connection): this one's job ends here either way.
+            refuse({ refused: "error" })
+            await this.#drained(2_000)
+            this.close(Close.normal, "error")
+            return
           }
           reply({ ok: true })
           // The answer may sit behind a large page.file: wait until it's written (or 10 s).

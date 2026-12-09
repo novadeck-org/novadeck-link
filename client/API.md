@@ -469,7 +469,8 @@ export type BootstrapHandlers = {
   file(deviceId: string, path: string): Uint8Array | undefined | Promise<Uint8Array | undefined>
   /** Revoke this device, committed by the time it returns: only then does the library answer
    *  `ok`, the computer's word in the channel that the device is out, and close this connection
-   *  with 4002 `signed-out` once that's written. A throw answers `{refused: "error"}`. The runner
+   *  with 4002 `signed-out` once that's written. A throw answers `{refused: "error"}` and closes
+   *  the connection `1000 error` (the device may be out all the same). The runner
    *  ends the device's other connections with `closeDevice`, which leaves this one to answer. */
   signOut(deviceId: string): void | Promise<void>
 }
