@@ -61,5 +61,9 @@ from the relay.
   every phone", but a tab still running the old computer's build can write that origin's storage,
   and so keep its build there past the cleanup, even once the tab closes. A relay that gives each
   computer its own address puts the new slot on a new origin.
+  Nothing a relay sends can end that tab. `Clear-Site-Data: "executionContexts"` would, but
+  Chromium, Firefox and WebKit all ignored it when we tested on 12-09 (#38): the other tab kept
+  running and wrote its storage again within seconds. So the loader doesn't force the wipe: while
+  another tab holds the origin's database open, it asks the person to close Novadeck's other tabs.
 - **Keep your relay current with `main`:** fixes land there, not on older commits, and Novadeck
   speaks only the current and the previous relay protocol version.
