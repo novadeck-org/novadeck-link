@@ -795,6 +795,21 @@ class BootstrapSessionImpl implements BootstrapSession {
       throw new LinkError("protocol")
     }
     if (typeof manifest !== "object" || manifest === null || !Array.isArray(manifest.files)) throw new LinkError("protocol")
+    // Every entry, the count and the total, before a file is fetched: a build too big is refused
+    // here, not after it's held in memory (security review 12-09, finding 6).
+    if (manifest.files.length > policy.buildMaxFiles) throw new LinkError("protocol")
+    const paths = new Set<string>()
+    let total = 0
+    for (const file of manifest.files as unknown[]) {
+      if (typeof file !== "object" || file === null) throw new LinkError("protocol")
+      const { path, size, sha256 } = file as Record<string, unknown>
+      if (typeof path !== "string" || path.length === 0 || path.length > 1024 || paths.has(path)) throw new LinkError("protocol")
+      if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0 || size > policy.buildMaxFile) throw new LinkError("protocol")
+      if (typeof sha256 !== "string" || !/^[0-9a-fA-F]{64}$/.test(sha256)) throw new LinkError("protocol")
+      paths.add(path)
+      total += size
+    }
+    if (total > policy.buildMaxBytes) throw new LinkError("protocol")
     return manifest
   }
 

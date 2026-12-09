@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The loader's side of the service worker: registering it for `/app/`, asking it things, and
 // handing it a fetched build.
-import { buildIdOf, readManifest, sha256Hex, type Manifest } from "../shared/manifest.ts"
+import { buildIdOf, readManifest, sha256Hex } from "../shared/manifest.ts"
 import type { FromWorker, ToWorker, WorkerState } from "../shared/worker-messages.ts"
 
 export const buildCache = (id: string): string => `nd-build-${id}`
@@ -52,19 +52,14 @@ export const statusOf = async (worker: ServiceWorker): Promise<WorkerState> => {
   return reply.state
 }
 
-/** The current build's manifest, read from where the worker keeps it, for `have`. */
-const currentFiles = async (current: string | null): Promise<Map<string, string>> => {
-  const byPath = new Map<string, string>()
-  if (!current) return byPath
-  const kept = await (await caches.open("nd-loader-state")).match("/__nd/state")
-  if (!kept) return byPath
-  try {
-    const state = (await kept.json()) as { builds?: Record<string, Manifest> }
-    for (const file of state.builds?.[current]?.files ?? []) byPath.set(file.path, file.sha256)
-  } catch {
-    // Nothing reusable, then.
-  }
-  return byPath
+/** Whether `cache` holds `file` exactly as the computer's manifest says: its size and SHA-256. The
+ *  app's own pages can write Cache Storage, so a kept file is checked against the manifest the
+ *  computer just sent, never against what the worker keeps. */
+const holds = async (cache: Cache | undefined, file: { path: string; sha256: string; size?: number }): Promise<boolean> => {
+  const kept = await cache?.match(`/app/${file.path}`)
+  if (!kept) return false
+  const body = new Uint8Array(await kept.arrayBuffer())
+  return (file.size === undefined || body.byteLength === file.size) && (await sha256Hex(body)) === file.sha256
 }
 
 export type Fetched = {
@@ -80,37 +75,39 @@ export type Fetched = {
 export const install = async (
   worker: ServiceWorker,
   state: WorkerState,
-  fetchBuild: (have: (file: { path: string; sha256: string }) => boolean) => Promise<Fetched>,
+  fetchBuild: (have: (file: { path: string; sha256: string; size?: number }) => Promise<boolean>) => Promise<Fetched>,
   where: { mode: "single" | "per-slot"; boundSlot: string | null },
 ): Promise<string> => {
-  const reusable = await currentFiles(state.current)
-  const build = await fetchBuild((file) => reusable.get(file.path) === file.sha256)
+  // A file is reused only when the current build's cache holds it with the hash the computer's
+  // manifest gives; any other is fetched again, so a changed file can't carry into a new build.
+  const old = state.current ? await caches.open(buildCache(state.current)) : undefined
+  const build = await fetchBuild((file) => holds(old, file))
   const manifest = readManifest(build.manifest)
   if (typeof manifest === "string") throw new BuildRefused(`The computer's build is malformed: ${manifest}.`)
   const id = await buildIdOf(manifest)
-  if (id !== state.current) {
-    // A cache this install makes is its own to drop if the build is refused; one that was already
-    // there may be a build an open tab still runs.
-    const made = !(await caches.has(buildCache(id)))
-    const cache = await caches.open(buildCache(id))
-    const old = state.current ? await caches.open(buildCache(state.current)) : undefined
-    try {
-      for (const file of manifest.files) {
-        const key = `/app/${file.path}`
-        const fetched = build.files.get(file.path)
-        if (fetched) {
-          if ((await sha256Hex(fetched)) !== file.sha256) throw new BuildRefused(`Wrong hash for ${file.path}.`)
-          await cache.put(key, new Response(fetched as Uint8Array<ArrayBuffer>))
-          continue
-        }
-        const kept = await old?.match(key)
-        if (!kept) throw new BuildRefused(`Missing ${file.path}.`)
-        await cache.put(key, kept)
+  // A cache this install makes is its own to drop if the build is refused; one that was already
+  // there may be a build an open tab still runs.
+  const made = !(await caches.has(buildCache(id)))
+  const cache = await caches.open(buildCache(id))
+  try {
+    for (const file of manifest.files) {
+      const key = `/app/${file.path}`
+      const fetched = build.files.get(file.path)
+      if (fetched) {
+        if ((await sha256Hex(fetched)) !== file.sha256) throw new BuildRefused(`Wrong hash for ${file.path}.`)
+        await cache.put(key, new Response(fetched as Uint8Array<ArrayBuffer>))
+        continue
       }
-    } catch (error) {
-      if (made) await caches.delete(buildCache(id)).catch(() => undefined)
-      throw error
+      // The same build as the current one: the file is in place, and checked just now. A file
+      // fetched again above repairs that build where it is.
+      if (id === state.current) continue
+      const kept = await old?.match(key)
+      if (!kept) throw new BuildRefused(`Missing ${file.path}.`)
+      await cache.put(key, kept)
     }
+  } catch (error) {
+    if (made) await caches.delete(buildCache(id)).catch(() => undefined)
+    throw error
   }
   const reply = await ask(worker, { type: "activate", id, manifest: build.manifest, ...where })
   if (reply.type !== "activated") throw new BuildRefused(reply.type === "refused" ? reply.reason : "The service worker refused it.")

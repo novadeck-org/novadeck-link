@@ -929,7 +929,11 @@ that, a guest sends one request and waits for its answer (see "One attempt befor
 | `sign-in` | `code`, `name`, `publicKey` (base64url, 65 bytes), `signature` (over `"sign-in" || h`), optional `replaces {device, signature}` | `{ok: true, device}` · `{refused: "bad-proof" \| "known-key" \| "code"}` · `{refused: "refused", words}` |
 | `page.manifest` | — | `{ok: true, size}` + the manifest's UTF-8 JSON as the body, at most 4 MiB (`size` is its length) · `{refused: "error"}` when larger |
 | `page.file` | `path` | `{ok: true, size}` + the file's bytes as the body · `{refused: "not-found"}` |
-| `sign-out` | — | `{ok: true}`, then the connection closes `4002 signed-out` |
+| `sign-out` | — | `{ok: true}` once the computer has signed the device out (`{refused: "error"}` where it couldn't, then `1000 error`; one at a time), then the connection closes `4002 signed-out` |
+
+A guest checks the whole manifest before fetching any file, and refuses one with more than 4096
+files, more than 256 MiB in all, a file over 40 MiB less 64 KiB and 4 bytes (a file's answer is one
+message), a path empty, over 1024 characters or listed twice, or a `sha256` that isn't 64 hex.
 
 - **Sign-in checks, in order:** the proof (`bad-proof`); `replaces`, when sent: the named device is
   known, unrevoked, with no `via`, on this slot's origin, and signed the new key over this
@@ -973,6 +977,12 @@ by Python `noiseprotocol` (`client/test/interop/noise_vectors.py`).
 **12-09, from the security review's findings 4 and 5:** only the host's close frame is its word
 (§2.9). A guest no longer treats a socket-level `4002` as unpaired or a sign-out as heard: the
 relay's `4002 unknown-phone` is advice `not-this-relay`, any other unsigned `4002` is `reconnect`.
+
+**12-09, from the security review's finding 6 (memory before checks):** both Noise messages are
+exactly 48 bytes (an ephemeral key and the empty payload's tag), checked before any cryptography
+(§2.2). A guest checks a build's manifest against its limits before fetching any file (§2.10).
+Reassembly now holds one buffer per message, growing with what arrives (an implementation change,
+not a protocol one).
 
 **Draft 3** (12-09, from the security review's finding 1, the bootstrap flood): anyone with the host
 key (an old QR, a revoked phone, a relay the computer used) can knock and finish Noise, so what a
