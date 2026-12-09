@@ -10,6 +10,8 @@
 #    attests its build provenance (only once the repository is public: GitHub attests private
 #    repositories only on Enterprise Cloud), and creates the release for the tag with both files.
 # Nothing goes to npm. A consumer installs the tarball from the release (client/README.md).
+# A rerun can't replace a release: delete the tag's release first. Re-running the release job alone
+# works while the test job's artifact is kept (7 days).
 name: Publish client
 
 on:
@@ -123,7 +125,7 @@ jobs:
           VERSION: ${{ needs.test.outputs.version }}
         run: |
           prerelease=()
-          case "$VERSION" in *-*) prerelease=(--prerelease) ;; esac
+          case "${VERSION%%+*}" in *-*) prerelease=(--prerelease) ;; esac
           notes="@novadeck/link-client $VERSION, the tarball its tests ran on. Check it against SHA256SUMS (\`sha256sum --check SHA256SUMS\`), then \`npm install ./novadeck-link-client-$VERSION.tgz\`."
           gh release create "$TAG" "novadeck-link-client-$VERSION.tgz" SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "link-client $VERSION" --notes "$notes" \
