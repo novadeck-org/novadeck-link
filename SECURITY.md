@@ -59,11 +59,13 @@ from the relay.
   give the relay a new hostname.** Every computer it serves shares one origin on a phone. The
   loader clears the origin when the relay names a slot the phone holds no pin for, as after "Forget
   every phone", but a tab still running the old computer's build can write that origin's storage,
-  and so keep its build there past the cleanup, even once the tab closes. A relay that gives each
-  computer its own address puts the new slot on a new origin.
-  Nothing a relay sends can end that tab. `Clear-Site-Data: "executionContexts"` would, but
-  Chromium, Firefox and WebKit all ignored it when we tested on 12-09 (#38): the other tab kept
-  running and wrote its storage again within seconds. So the loader doesn't force the wipe: while
-  another tab holds the origin's database open, it asks the person to close Novadeck's other tabs.
+  and so keep its build there past the cleanup, even once the tab closes. No answer from the relay
+  ended such a tab in our tests: `Clear-Site-Data: "executionContexts"` is the one meant to, and
+  Playwright's Chromium, Firefox and WebKit builds on Linux ignored it (12-09, the probe in closed
+  #38), so the old tab kept running and wrote its storage again within seconds. The loader can't
+  tell such a tab is there either: Novadeck's client lets go of its database as soon as another tab
+  deletes it, so the cleanup goes through while the old tab runs on. (The loader asks the person to
+  close Novadeck's other tabs only when a tab won't let go of one of the origin's databases.) A
+  relay that gives each computer its own address puts the new slot on a new origin.
 - **Keep your relay current with `main`:** fixes land there, not on older commits, and Novadeck
   speaks only the current and the previous relay protocol version.
