@@ -709,6 +709,40 @@ for the wildcard one. To try it on one machine without a proxy, run the wildcard
 MODE=owner ADMIT_SECRET='…' DOMAIN=localhost ORIGIN='http://{slot}.localhost:8787' STATE_DIR=./state node node/src/main.ts
 ```
 
+### After a suspected compromise: a new address (one-computer relays)
+
+On a relay that serves one computer at a time (A, or C's single layout), every computer it has
+served shares one origin on a phone, and a page left open there by a hacked computer's build can
+outlast the cleanup (`SECURITY.md`). Give the relay a new address, so the phone starts on a clean
+origin. A wildcard relay (B, or C's wildcard layout) needs none of this: each computer already has
+its own origin.
+
+1. **Set a new secret first** (§1.11). The hacked computer knows the old one, and with it could take
+   the relay back.
+2. **Serve the relay at a new address, and stop serving the old one.** While the old address still
+   reaches the relay, a page left open there can still open guest sockets on it (`/r1/guest` checks
+   no origin).
+   - **Cloudflare (A), a new Worker** (no domain needed): `npx wrangler deploy --env="" --name
+     <new name>`, then `npx wrangler secret put ADMIT_SECRET --env="" --name <new name>` (a secret
+     belongs to one Worker; without it the new relay answers `503 unconfigured`), then remove the
+     old one: `npx wrangler delete --env="" --name <old name>`. The new Worker has its own Durable
+     Object and no binding, so the first host admitted takes it: skip step 3.
+   - **Cloudflare (A), a custom domain on the same Worker** (a zone on your account, and a name with
+     no DNS record yet): `npx wrangler deploy --env="" --name <that relay> --domain
+     relay2.example.com`, then turn its `workers.dev` address off under **Domains & Routes** in the
+     dashboard. Editing `routes` or `workers_dev` at the top level of `wrangler.jsonc` instead
+     changes every relay you deploy from it.
+   - **Node (C):** point a new hostname at the proxy, with its certificate, and drop the old one.
+   - **Either build:** if you set `ORIGIN`, set it to the new address. The host signs the origin
+     (§1.4), and a stale one gets `401 signature`.
+3. **Take the relay over there.** The relay still stores which computer it serves, whatever address
+   reaches it (the Durable Object's binding on Cloudflare, `STATE_DIR` on Node if set, §1.9), so a
+   computer that isn't the bound one gets `403 not-this-relay` until it takes the relay over. In
+   Novadeck, paste the new address into **My own** with the new secret, then take the relay over (a
+   rebind, §1.9). That cuts off the computer it served before.
+4. **Pair each phone again** at the new address: a phone holds no pin there, and it never reuses
+   what the old origin kept.
+
 ---
 
 # Contract 2: the channel (version 1)
