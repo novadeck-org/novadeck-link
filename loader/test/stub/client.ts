@@ -119,7 +119,11 @@ export async function openGuest(options: { slot: string; origin?: string; hostKe
       await prepare(o.signal, o.onState)
       await handshake(o.signal)
       const hello = (await (await call("hello", { id: mine.id }, o.signal)).json()) as { ok: boolean }
-      if (!hello.ok) throw new LinkError("ended", { code: 4002, reason: "revoked", advice: "unpaired" })
+      // The computer's own refusal, inside the channel: the real guest drops the key, keeps the pin.
+      if (!hello.ok) {
+        await drop("device")
+        throw new LinkError("unpaired")
+      }
       const manifest = (await (await call("manifest", undefined, o.signal)).json()) as {
         files: { path: string; sha256: string; size: number; headers: Record<string, string> }[]
       }

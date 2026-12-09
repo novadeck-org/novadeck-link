@@ -98,12 +98,17 @@ const openInBrowser = (pairing: Pairing | undefined): void => {
   })
 }
 
-const showEndingScreen = (ending: Ending | undefined, retry: Action): void => {
+const showEndingScreen = (ending: Ending | undefined, retry: Action, more: readonly Action[]): void => {
   switch (ending?.advice) {
     case "offline":
       return show({ id: "computer-offline", title: "Your computer isn't connected", lines: ["Make sure Novadeck is running on it and it's awake."], actions: [retry] })
     case "unpaired":
-      return show({ id: "unknown-phone", title: "Your computer doesn't know this phone", lines: ["Make a new QR code on your computer and scan it."] })
+      return show({
+        id: "unknown-phone",
+        title: "Your computer doesn't know this phone",
+        lines: ["If you signed it out there, make a new QR code on your computer and scan it. Nothing was deleted on this phone."],
+        actions: [retry, ...more],
+      })
     case "paused":
       return show({ id: "paused", title: "The relay is paused", lines: ["Try again in a few minutes."], actions: [retry] })
     case "update-page":
@@ -127,8 +132,8 @@ const showEndingScreen = (ending: Ending | undefined, retry: Action): void => {
 
 // The words, then the close code and reason in small print: on a phone, with no console, it's what
 // a person can read back to whoever helps them.
-const showEnding = (ending: Ending | undefined, retry: Action): void => {
-  showEndingScreen(ending, retry)
+const showEnding = (ending: Ending | undefined, retry: Action, more: readonly Action[] = []): void => {
+  showEndingScreen(ending, retry, more)
   if (ending) document.getElementById("main")?.append(element("p", { className: "detail", textContent: `${ending.code}${ending.reason ? ` ${ending.reason}` : ""}` }))
 }
 
@@ -245,12 +250,12 @@ const pair = async (where: Where, client: GuestModule, worker: ServiceWorker, st
   }
   // Asked once paired: browsers that grant it keep the device key through storage pressure.
   void navigator.storage?.persist?.().catch(() => false)
-  return refresh(where, guest, worker, state, true)
+  return refresh(where, client, guest, worker, state, true)
 }
 
 // Fetches the computer's current build into the worker's cache, then opens the app. With a
 // build already cached and the computer away, the app opens on the cached build.
-const refresh = async (where: Where, guest: Guest, worker: ServiceWorker, state: WorkerState, fresh: boolean): Promise<void> => {
+const refresh = async (where: Where, client: GuestModule, guest: Guest, worker: ServiceWorker, state: WorkerState, fresh: boolean): Promise<void> => {
   const aborter = new AbortController()
   let away = false
   // With a build to fall back on, a computer that's away doesn't hold the app back: the app says
@@ -295,27 +300,25 @@ const refresh = async (where: Where, guest: Guest, worker: ServiceWorker, state:
       })
     }
     const { kind, ending } = linkErrorOf(error)
-    if (kind === "unpaired" || ending?.advice === "unpaired") {
-      await guest.forget().catch(() => undefined)
-      return start()
-    }
-    // The computer at this address no longer holds the key this phone paired with (set up again,
-    // or another computer). Never trusted silently: the person pairs again, from a new QR code.
+    // Nothing here deletes the device key or the pin, which can't be made again. A relay can end a
+    // connection with any code, so an ending isn't the computer's word; Try again asks the computer
+    // itself. Its refusal inside the channel (hello: `unknown` or `refused`) is, and the guest drops
+    // the key on that one, then says `unpaired`. The pin stays even then: a new host key always
+    // comes with a new slot, so this slot's key never changes.
+    if (kind === "unpaired") return start()
+    if (ending?.advice === "unpaired")
+      return showEnding(ending, again(), [{ label: "Pair with a new QR code", run: () => scan(where, client, worker, state) }])
+    // The answer didn't come from the key this phone pinned for the slot. A computer set up again,
+    // or another one, has another slot, so this is never a reason to pair again: nothing changes.
     if (kind === "handshake")
       return show({
-        id: "computer-changed",
-        title: "Your computer has a new key",
-        lines: ["Novadeck on it was set up again, or this is a different computer. To use it from this phone, pair again."],
-        actions: [
-          {
-            label: "Pair again",
-            primary: true,
-            run: async () => {
-              await guest.forget().catch(() => undefined)
-              await start()
-            },
-          },
+        id: "not-your-computer",
+        title: "This isn't your computer answering",
+        lines: [
+          "The answer didn't match the key this phone paired with, so nothing was opened and nothing was changed.",
+          "If it keeps happening, the relay may be faulty, or changing what it passes along.",
         ],
+        actions: [again()],
       })
     if (!fresh && state.current && (away || kind === "aborted" || kind === "network" || ["offline", "reconnect", "backoff", "paused"].includes(ending?.advice ?? "")))
       return goApp()
@@ -408,7 +411,7 @@ export const start = async (): Promise<void> => {
   let device = await guest.device().catch(() => null)
   if (device?.state === "pending") device = await guest.settle().catch(() => null)
   if (!device) return scan(where, client, worker, state)
-  return refresh(where, guest, worker, state, false)
+  return refresh(where, client, guest, worker, state, false)
 }
 
 // A new link opened on this page only changes its fragment: start again with it.

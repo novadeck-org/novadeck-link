@@ -140,14 +140,51 @@ test("a QR code from an earlier setup of the computer asks for a new one, pinnin
   await expectApp(page)
 })
 
-test("a paired phone whose computer got a new key is asked to pair again", async ({ page }) => {
+test("a handshake a paired phone can't check changes nothing: no pair-again, the key and pin stay", async ({ page }) => {
   await pairA(page)
+  const before = await clientRecords(page)
   stub.state.unreadable = true
   await page.goto(`${stub.origin(slotA)}/`)
-  await expect(screen(page)).toHaveAttribute("data-screen", "computer-changed")
+  await expect(screen(page)).toHaveAttribute("data-screen", "not-your-computer")
+  await expect(page.getByRole("button", { name: "Pair again" })).toHaveCount(0)
+  expect(await clientRecords(page)).toEqual(before)
   stub.state.unreadable = false
-  await page.getByRole("button", { name: "Pair again" }).click()
+  await page.getByRole("button", { name: "Try again" }).click()
+  await expectApp(page)
+})
+
+test("a relay's unknown-phone close deletes nothing: Try again asks the computer, which still knows the phone", async ({ page }) => {
+  await pairA(page)
+  const before = await clientRecords(page)
+  expect(before).toEqual(expect.arrayContaining(["device", `pin:${slotA}`]))
+  stub.state.close = { code: 4002, reason: "unknown-phone", advice: "unpaired" }
+  await page.goto(`${stub.origin(slotA)}/`)
+  await expect(screen(page)).toHaveAttribute("data-screen", "unknown-phone")
+  expect(await clientRecords(page)).toEqual(before)
+  stub.state.close = undefined
+  await page.getByRole("button", { name: "Try again" }).click()
+  await expectApp(page)
+  expect(await clientRecords(page)).toEqual(before)
+})
+
+test("a relay's unknown-phone close offers a new QR code without forgetting the pin", async ({ page }) => {
+  await pairA(page)
+  stub.state.close = { code: 4002, reason: "unknown-phone", advice: "unpaired" }
+  await page.goto(`${stub.origin(slotA)}/`)
+  await page.getByRole("button", { name: "Pair with a new QR code" }).click()
   await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+  expect(await clientRecords(page)).toEqual(expect.arrayContaining(["device", `pin:${slotA}`]))
+})
+
+test("the computer's own refusal drops the key but keeps the pin", async ({ page }) => {
+  await pairA(page)
+  ;(stub.state.devices as Set<string>).clear()
+  await page.goto(`${stub.origin(slotA)}/`)
+  await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+  expect(await clientRecords(page)).toEqual([`pin:${slotA}`])
+  // The pin still refuses another key for this slot.
+  await page.goto(linkFor(stub.origin(slotA), hostKeyB, stub.code()))
+  await expect(screen(page)).toHaveAttribute("data-screen", "wrong-computer")
 })
 
 test("a paired phone opens its cached build when the computer is away", async ({ page }) => {
@@ -225,11 +262,8 @@ test("a refused new build offers the last version, which still runs", async ({ p
 
 test("a refused build right after pairing again doesn't offer the build from before", async ({ page }) => {
   await pairA(page)
-  stub.state.unreadable = true
+  ;(stub.state.devices as Set<string>).clear()
   await page.goto(`${stub.origin(slotA)}/`)
-  await expect(screen(page)).toHaveAttribute("data-screen", "computer-changed")
-  stub.state.unreadable = false
-  await page.getByRole("button", { name: "Pair again" }).click()
   await expect(screen(page)).toHaveAttribute("data-screen", "scan")
   const broken = appBuild("build-2")
   broken.files["asset.txt"].bytes = Buffer.from("tampered")
