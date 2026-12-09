@@ -50,6 +50,11 @@ export function baseHeaders(now: number): Record<string, string> {
   };
 }
 
+/** The loader's way to clear its origin (§1.3): `POST` with this header set to `1`. */
+export const CLEAR_PATH = "/loader/clear";
+export const CLEAR_HEADER = "novadeck-clear";
+export const CLEAR_SITE_DATA = '"storage", "cache", "executionContexts"';
+
 export function refusal(status: number, reason: string, now: number): Answer {
   return {
     status,
@@ -117,6 +122,16 @@ export async function route(req: FrontRequest, settings: Settings, loader: Loade
   }
   if (path === "/r1/state") {
     return answer(json({ commit: settings.commit, drained: settings.drained, configured: settings.configured, time: now }, now));
+  }
+
+  // Clears the origin, tabs still running an old build included. Only a same-origin fetch can send
+  // the header: a navigation can't, and another site's fetch would need a preflight the relay never
+  // grants. So no link or form can make a phone forget its pairings. Configured or not.
+  if (path === CLEAR_PATH) {
+    if (req.method === "POST" && req.header(CLEAR_HEADER) === "1") {
+      return answer({ status: 204, headers: { ...baseHeaders(now), "clear-site-data": CLEAR_SITE_DATA }, body: null });
+    }
+    return answer(refusal(404, "not-found", now));
   }
 
   const upgradePath = path === "/r1/host" || path === "/r1/guest" || path === "/r1/data";

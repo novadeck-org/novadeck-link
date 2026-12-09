@@ -82,6 +82,7 @@ Every path below is on a slot's origin (wildcard) or the relay's origin (single)
 | `/r1/host` | GET + Upgrade | host | the control socket; admission in the upgrade (§1.4) |
 | `/r1/guest` | GET + Upgrade | guest | a guest socket (§1.6) |
 | `/r1/data` | GET + Upgrade | host | a data socket, claiming a pair token (§1.7) |
+| `/loader/clear` | POST with `Novadeck-Clear: 1` | loader | `204` with `Clear-Site-Data: "storage", "cache", "executionContexts"`: the browser clears the origin, and reloads its tabs, those of an old build included. Only a same-origin fetch can send the header (a navigation can't; another site's fetch needs a preflight, never granted), so no link or form can make a phone forget its pairings. Anything else on the path: `404 not-found`. Configured or not. Browsers honour it on a secure origin only, and not every directive everywhere: the loader keeps clearing by itself as well |
 | `/`, `/client.js`, `/sw.js`, `/loader/*` | GET | browser | the loader's files, as the loader package lists them, with the headers it lists (contract 3). Not part of contract 1 beyond being served on every slot origin, configured or not |
 
 Anything else: `404 not-found`. A non-upgrade request to an upgrade path: `426 upgrade`. On Node,
@@ -553,6 +554,8 @@ checked against them.
 ## 1.16 Changes
 
 **Draft 4:**
+- `POST /loader/clear` with `Novadeck-Clear: 1`: `204` with `Clear-Site-Data`, for the loader's
+  single-origin cleanup (§1.3). Endpoints other than the loader don't use it.
 - ⚑ Host: `503 new-slots` at admission, while a wildcard relay refuses slots it hasn't admitted
   before (`NO_NEW_SLOTS`, §1.11, check 9): back off an hour and say so (§1.13). `/version` gains
   `newSlots`. A slot is recorded as known at its first admitted host.
