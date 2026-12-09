@@ -801,7 +801,9 @@ The guest's **first frame** names the mode. Anything else first: `4006 protocol`
   `sign-in`). Missing any: `4008 timeout`. A real guest sends its offer, Noise, mode and proof back
   to back.
 - **Connections not yet authenticated:** at most 8 (host policy). An `open` past that closes the
-  oldest such connection `4008 evicted`; an authenticated connection is never closed for it.
+  oldest such connection `4008 evicted`, passing over one whose `hello` or `sign-in` the host is
+  handling while another can go; an authenticated connection is never closed for it. A connection
+  still dialing counts.
 - `wire`: the wire protocol runs over data messages; its `wire.handshake {token}` carries the proof
   (§2.8). `bootstrap`: §2.10.
 
@@ -899,7 +901,8 @@ doesn't know closes nothing. A fifth is refused **`4001 device-limit`**, never d
 - The endpoints' own codes and reasons (contract 1 §1.8 form): `4001 device-limit`,
   `4002 revoked` / `4002 signed-out`, `4005 update-page` / `update-host` / `relay-limits`,
   `4006 protocol` / `handshake` / `size` / `budget retry=<s>`, `4008 heartbeat` / `no-progress` /
-  `timeout` / `replaced` / `proof`, `1000` (closed on purpose), `1001 off` (the tunnel turned off).
+  `timeout` / `replaced` / `proof` / `evicted`, `1000` (closed on purpose; `1000 refused` after a
+  refused attempt before binding), `1001 off` (the tunnel turned off).
 - **The host's budgets:** a connection whose queued + in-flight bytes would pass its limit closes
   `4006 budget retry=5`; past the aggregate (256 MiB), the connection with the most queued bytes
   closes `4006 budget retry=30`.
@@ -908,7 +911,8 @@ doesn't know closes nothing. A fifth is refused **`4001 device-limit`**, never d
 
 Request and response, each **one binary data message**: `u32` header length, a UTF-8 JSON header
 (at most 64 KiB), then a body (only `page.file`'s and `page.manifest`'s answers have one). Every header has a numeric `id`;
-an answer carries its request's `id`. Requests may overlap.
+an answer carries its request's `id`. Requests may overlap once the connection is bound; before
+that, a guest sends one request and waits for its answer (see "One attempt before binding").
 
 | Request (`op`) | Fields | Answer |
 | --- | --- | --- |
