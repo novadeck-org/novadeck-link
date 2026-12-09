@@ -23,9 +23,15 @@ export const host = {
   nonceEveryTicks: 5,
   answerDeadlineMs: 120_000,
   silenceMs: 60_000,
-  modeDeadlineMs: 10_000,
-  proofDeadlineMs: 10_000,
+  /** From dialing `/r1/data` to the relay's `ready`: the relay splices as the dial lands. */
+  readyDeadlineMs: 10_000,
+  // A real guest sends its offer, Noise, mode and proof back to back, so a connection that hasn't
+  // authenticated after these holds a pair for nothing (the bootstrap flood, review 12-09).
+  modeDeadlineMs: 5_000,
+  proofDeadlineMs: 5_000,
   maxConnections: 32,
+  /** Connections not yet authenticated, at most: past it the oldest is closed for the new one. */
+  maxPending: 8,
   wirePerDevice: 4,
   aggregateBudget: 256 * MiB,
   /** The host's receive limit for one data message: what the runner receives today. */
@@ -38,6 +44,13 @@ export const guest = {
   /** Default receive limit for one message from the host, when the page doesn't say. */
   maxReceive: 40 * MiB,
   bootstrapMaxReceive: 40 * MiB,
+  /** The largest build `fetchBuild` takes: checked against the manifest before any file is
+   *  fetched, as the loader takes no more (contract 3). */
+  buildMaxFiles: 4096,
+  buildMaxBytes: 256 * MiB,
+  /** A file's answer is one message (a `u32`, a header of up to 64 KiB, the body), so a file is at
+   *  most this, as the runner caps it. */
+  buildMaxFile: 40 * MiB - 64 * 1024 - 4,
 } as const
 
 /** Contract 2 §2.10: page.manifest's answer carries the manifest as its body, up to this. */

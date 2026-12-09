@@ -634,6 +634,17 @@ export class Slot {
     await this.settle();
   }
 
+  /**
+   * Until when this object must stay to refuse a replayed admission (§1.4, check 8): a header is
+   * accepted up to a minute after its own, so a nonce matters until the end of that next minute.
+   * Null when it remembers none. A platform that drops idle objects itself (Node) keeps one this long.
+   */
+  replayMemoryUntil(): number | null {
+    let last = -Infinity;
+    for (const m of this.nonces.values()) last = Math.max(last, m);
+    return last === -Infinity ? null : (last + 2) * 60_000;
+  }
+
   /** For /version in the single layout. */
   async bound(): Promise<string | null> {
     await this.wake();

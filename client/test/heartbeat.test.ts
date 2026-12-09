@@ -189,14 +189,15 @@ test("the first nonce is on the fifth tick after the wire proof, then one every 
   const w = world()
   const a = await provenRawGuest(w)
   a.onFrame((f) => isNonce(f) && void a.answerNonce(f.nonce))
-  // A second connection that negotiates 5 s after a tick of the slot's beat, sends its mode 9 s
-  // later and its proof 9 s after that: the next tick falls between the mode and the proof, and
-  // doesn't count toward its first nonce (the count starts at authentication, not Noise or mode).
+  // A second connection that negotiates 14 s after a tick of the slot's beat, sends its mode 4 s
+  // later and its proof 4 s after that (each under its 5 s deadline): the next tick falls between
+  // the mode and the proof, and doesn't count toward its first nonce (the count starts at
+  // authentication, not Noise or mode).
   const tick = await nextTick(w, a)
-  await w.clock.advance(tick + 5_000 - w.clock.now())
-  const g = await provenRawGuest(w, { holdMs: 9_000 })
+  await w.clock.advance(tick + 14_000 - w.clock.now())
+  const g = await provenRawGuest(w, { holdMs: 4_000 })
   const ticks = timesOf(a, (f) => f.type === "keepalive", tick)
-  assert.ok(ticks.some((t) => t < g.provenAt && t > g.provenAt - 9_000), `a tick between mode and proof: ${ticks}`)
+  assert.ok(ticks.some((t) => t < g.provenAt && t > g.provenAt - 4_000), `a tick between mode and proof: ${ticks}`)
   g.onFrame((f) => isNonce(f) && void g.answerNonce(f.nonce))
   await w.clock.advance(620_000)
   assert.equal(g.ended, null)
@@ -240,13 +241,13 @@ test("the heartbeat starts only at authentication: nothing during negotiation or
   const w = world()
   const a = await provenRawGuest(w)
   // Around one tick of the slot's beat: one connection with its mode sent and no proof yet,
-  // another negotiated with no mode yet. Each stays within its 10 s deadline.
+  // another negotiated with no mode yet. Each stays within its 5 s deadline.
   const tick = await nextTick(w, a)
-  await w.clock.advance(tick + 12_000 - w.clock.now())
+  await w.clock.advance(tick + 17_000 - w.clock.now())
   const withMode = await rawGuest(w)
   withMode.write(encodeMode("wire"))
   const modeAt = w.clock.now()
-  await w.clock.advance(tick + 17_000 - w.clock.now())
+  await w.clock.advance(tick + 18_000 - w.clock.now())
   const negotiated = await rawGuest(w)
   const negotiatedAt = w.clock.now()
   await w.clock.advance(tick + 21_500 - w.clock.now())

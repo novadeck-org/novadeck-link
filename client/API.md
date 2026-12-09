@@ -62,14 +62,15 @@ export function deviceIdOf(publicKey: Uint8Array): string   // 22-char b64u devi
 Reasons follow contract 1 §1.8: a detail word, then `key=value` words; `retry=<s>` becomes
 `retryAfterMs`. The library's own closes:
 - `4008 heartbeat` (silence, or a nonce unanswered at 120 s), `4008 proof` (the host: a nonce
-  answered with a bad signature; the guest: its key failed to sign an answer), `4008 no-progress`, `4008 timeout` (no Noise, mode or proof within its 10 s),
+  answered with a bad signature; the guest: its key failed to sign an answer), `4008 no-progress`, `4008 timeout` (no `ready` within 10 s of the dial, or no Noise, mode or proof within its 5 s), `4008 evicted` (a newer unauthenticated connection took its place), `1000 refused` (a refused attempt before binding),
   `4008 replaced` (an older connection named by `replaces`);
 - `4001 device-limit`;
 - `4005 update-page` / `4005 update-host` (said from the guest's side), `4005 relay-limits` (the
   host refused the relay's `ready` limits, contract 1 §1.7: advice `not-this-relay`);
 - `4006 size`, `4006 budget retry=<s>`, `4006 protocol` (a framing or credit violation),
   `4006 handshake` (Noise failed), `4006 error` (the host's `wire` callback threw);
-- `4002 revoked` (`closeDevice`), `4002 signed-out` (after a bootstrap `sign-out`);
+- `4002 revoked` (`closeDevice`, which spares a connection whose `sign-out` is committing: it
+  answers, then closes itself), `4002 signed-out` (after a bootstrap `sign-out`);
 - `1000 aborted` (a `Waits.signal` fired), `1000` with no reason (`close()`), `1001 off`
   (`closeAll`'s default).
 
@@ -156,7 +157,10 @@ export interface Guest {
   bootstrap(options?: { readonly prepared?: Prepared } & Waits): Promise<BootstrapSession>
 
   /** Fetch the computer's build: the manifest, then every file `have` doesn't already hold,
-   *  each checked against the manifest's SHA-256. Resolves only when all are fetched and checked. */
+   *  each checked against the manifest's SHA-256. Resolves only when all are fetched and checked.
+   *  The manifest is checked first, before any file is fetched: at most 4096 files and 256 MiB in
+   *  all, each file at most 40 MiB less 64 KiB and 4 bytes (its answer is one message), with a path (at most 1024 characters, none twice) and a
+   *  64-hex SHA-256; else `protocol`. */
   fetchBuild(options?: Waits & {
     readonly have?: (file: ManifestFile) => boolean | Promise<boolean>
     readonly onProgress?: (done: number, total: number) => void
@@ -272,6 +276,7 @@ export type WireChannel = {
 ```ts
 export interface BootstrapSession {
   readonly deviceId: string
+  /** The computer's manifest, checked as `fetchBuild` says (limits, paths, hashes); else `protocol`. */
   manifest(): Promise<Manifest>
   file(path: string): Promise<Uint8Array>
   close(): void
@@ -357,6 +362,10 @@ export type HostOptions = {
   readonly aggregateBudget?: number
   /** Default 32. `open` answers `busy` at the cap. */
   readonly maxConnections?: number
+  /** Connections not yet authenticated, at most. Default 8, at least 1. Past it, `open` closes
+   *  the oldest such connection (4008 `evicted`) for the new one, passing over one whose `hello`
+   *  or `sign-in` the runner is handling; an authenticated one is never closed. */
+  readonly maxPending?: number
   readonly versions?: readonly number[]           // default channelVersions
   readonly oldestSafe?: number                    // default oldestSafeVersion
   /** The data dial. **Node hosts: pass `wsDial(WebSocket)`** with `ws`'s class (below). Left out,
@@ -386,8 +395,12 @@ export interface Host {
 }
 ```
 
-**Lifecycle the library enforces itself**, per connection: 10 s from `ready` to Noise and the
-mode; 10 s more to the wire proof (`bind`) or bootstrap `sign-in`/`hello`; then the heartbeat
+**Lifecycle the library enforces itself**, per connection: 10 s from the data dial to the relay's
+`ready`; 5 s from `ready` to Noise and the mode; 5 s more to the wire proof (`bind`) or bootstrap
+`sign-in`/`hello`. Before binding, a bootstrap connection gets one attempt: any refusal is
+answered and the connection closes (`1000 refused`), so before it authenticates a connection costs at most two
+signature checks (a sign-in's and its `replaces`') and two handler calls (`device` for `replaces`,
+then `signIn`). Then the heartbeat
 (20 s beat on one slot-wide timer, a nonce every fifth tick, 120 s answer deadline, 60 s
 silence: 4008 `heartbeat`). The nonce count starts at authentication, and a nonce goes on every
 fifth tick counted from the last one sent, with one outstanding at a time: a fifth tick that comes
@@ -439,7 +452,7 @@ wire: (connection) => serveChannel(runner.sessions, connection.channel, {
 })
 ```
 
-Until `bind` succeeds the heartbeat doesn't run, and the 10 s proof deadline does.
+Until `bind` succeeds the heartbeat doesn't run, and the 5 s proof deadline does.
 
 ### Bootstrap connections
 
@@ -460,9 +473,11 @@ export type BootstrapHandlers = {
   manifest(deviceId: string): Manifest | Promise<Manifest>
   /** Real paths, no hidden files: the runner's own file serving. Undefined → not found. */
   file(deviceId: string, path: string): Uint8Array | undefined | Promise<Uint8Array | undefined>
-  /** Revoke this device. Called once the `ok` reply is written (or after 10 s); when it returns,
-   *  the library closes this connection with 4002 `signed-out`. The runner ends the device's
-   *  other connections with `closeDevice`. */
+  /** Revoke this device, committed by the time it returns: only then does the library answer
+   *  `ok`, the computer's word in the channel that the device is out, and close this connection
+   *  with 4002 `signed-out` once that's written. A throw answers `{refused: "error"}` and closes
+   *  the connection `1000 error` (the device may be out all the same). The runner
+   *  ends the device's other connections with `closeDevice`, which leaves this one to answer. */
   signOut(deviceId: string): void | Promise<void>
 }
 

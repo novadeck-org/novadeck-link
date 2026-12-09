@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // `node src/main.ts`: settings from the environment (PROTOCOL.md §1.12), plus PORT, HOST, STATE_DIR.
 import { loader } from "#loader";
-import { startRelay } from "./server.ts";
+import { failed, startRelay } from "./server.ts";
+
+// The listeners contain their own failures; this catches a promise the shared core leaves floating
+// (`void this.settle()`), so a bug there logs instead of ending every slot's connections.
+process.on("unhandledRejection", (e) => failed("a floating promise", e));
 
 const relay = await startRelay({
   env: process.env,
