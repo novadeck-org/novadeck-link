@@ -916,7 +916,7 @@ an answer carries its request's `id`. Requests may overlap.
 | `sign-in` | `code`, `name`, `publicKey` (base64url, 65 bytes), `signature` (over `"sign-in" || h`), optional `replaces {device, signature}` | `{ok: true, device}` · `{refused: "bad-proof" \| "known-key" \| "code"}` · `{refused: "refused", words}` |
 | `page.manifest` | — | `{ok: true, size}` + the manifest's UTF-8 JSON as the body, at most 4 MiB (`size` is its length) · `{refused: "error"}` when larger |
 | `page.file` | `path` | `{ok: true, size}` + the file's bytes as the body · `{refused: "not-found"}` |
-| `sign-out` | — | `{ok: true}`, then the connection closes `4002 signed-out` |
+| `sign-out` | — | `{ok: true}` once the computer has signed the device out (`{refused: "error"}` where it couldn't), then the connection closes `4002 signed-out` |
 
 - **Sign-in checks, in order:** the proof (`bad-proof`); `replaces`, when sent: the named device is
   known, unrevoked, with no `via`, on this slot's origin, and signed the new key over this

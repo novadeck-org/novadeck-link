@@ -37,6 +37,42 @@ test("pair, connect in wire mode, talk, fetch the build, sign out", async () => 
   assert.equal(ending.advice, "unpaired")
 })
 
+test("signOut is told only once the computer signed the device out: its answer waits for it", async () => {
+  const w = world()
+  const { guest } = await w.guest()
+  const device = await pair(w, guest)
+  const { c } = await wire(w, guest)
+  // The runner's sign-out takes its time to commit.
+  const committed = Promise.withResolvers<void>()
+  const signOut = w.runner.bootstrap.signOut
+  w.runner.bootstrap.signOut = async (id) => {
+    await committed.promise
+    return signOut(id)
+  }
+  let told: boolean | undefined
+  const out = guest.signOut().then((answer) => (told = answer.told))
+  await w.clock.advance(5_000)
+  assert.equal(told, undefined, "no answer before the commit")
+  committed.resolve()
+  await drive(w.clock, out)
+  assert.equal(told, true)
+  assert.deepEqual(w.runner.signOuts, [device.id])
+  // The revocation closed the device's other connection, not the one that answered.
+  assert.equal((await drive(w.clock, c.ended)).code, 4002)
+})
+
+test("signOut the computer failed to commit says it wasn't told, and the device stays", async () => {
+  const w = world()
+  const { guest } = await w.guest()
+  const device = await pair(w, guest)
+  w.runner.bootstrap.signOut = () => {
+    throw new Error("the store is read-only")
+  }
+  const out = await drive(w.clock, guest.signOut())
+  assert.deepEqual(out, { told: false })
+  assert.ok(w.runner.devices.has(device.id))
+})
+
 test("signOut against a computer rebound to a new key says it wasn't told (4002 at the knock isn't a sign-out)", async () => {
   const w = world()
   const { guest, storage } = await w.guest()
