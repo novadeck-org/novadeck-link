@@ -67,7 +67,7 @@ export function deviceIdOf(publicKey: Uint8Array): string   // 22-char b64u devi
 Reasons follow contract 1 §1.8: a detail word, then `key=value` words; `retry=<s>` becomes
 `retryAfterMs`. The library's own closes:
 - `4008 heartbeat` (silence, or a nonce unanswered at 120 s), `4008 proof` (the host: a nonce
-  answered with a bad signature; the guest: its key failed to sign an answer), `4008 no-progress`, `4008 timeout` (no Noise, mode or proof within its 10 s),
+  answered with a bad signature; the guest: its key failed to sign an answer), `4008 no-progress`, `4008 timeout` (no `ready` within 10 s of the dial, or no Noise, mode or proof within its 5 s), `4008 evicted` (a newer unauthenticated connection took its place), `1000 refused` (a refused attempt before binding),
   `4008 replaced` (an older connection named by `replaces`);
 - `4001 device-limit`;
 - `4005 update-page` / `4005 update-host` (said from the guest's side), `4005 relay-limits` (the
@@ -366,6 +366,10 @@ export type HostOptions = {
   readonly aggregateBudget?: number
   /** Default 32. `open` answers `busy` at the cap. */
   readonly maxConnections?: number
+  /** Connections not yet authenticated, at most. Default 8, at least 1. Past it, `open` closes
+   *  the oldest such connection (4008 `evicted`) for the new one, passing over one whose `hello`
+   *  or `sign-in` the runner is handling; an authenticated one is never closed. */
+  readonly maxPending?: number
   readonly versions?: readonly number[]           // default channelVersions
   readonly oldestSafe?: number                    // default oldestSafeVersion
   /** The data dial. **Node hosts: pass `wsDial(WebSocket)`** with `ws`'s class (below). Left out,
@@ -395,8 +399,12 @@ export interface Host {
 }
 ```
 
-**Lifecycle the library enforces itself**, per connection: 10 s from `ready` to Noise and the
-mode; 10 s more to the wire proof (`bind`) or bootstrap `sign-in`/`hello`; then the heartbeat
+**Lifecycle the library enforces itself**, per connection: 10 s from the data dial to the relay's
+`ready`; 5 s from `ready` to Noise and the mode; 5 s more to the wire proof (`bind`) or bootstrap
+`sign-in`/`hello`. Before binding, a bootstrap connection gets one attempt: any refusal is
+answered and the connection closes (`1000 refused`), so before it authenticates a connection costs at most two
+signature checks (a sign-in's and its `replaces`') and two handler calls (`device` for `replaces`,
+then `signIn`). Then the heartbeat
 (20 s beat on one slot-wide timer, a nonce every fifth tick, 120 s answer deadline, 60 s
 silence: 4008 `heartbeat`). The nonce count starts at authentication, and a nonce goes on every
 fifth tick counted from the last one sent, with one outstanding at a time: a fifth tick that comes
@@ -448,7 +456,7 @@ wire: (connection) => serveChannel(runner.sessions, connection.channel, {
 })
 ```
 
-Until `bind` succeeds the heartbeat doesn't run, and the 10 s proof deadline does.
+Until `bind` succeeds the heartbeat doesn't run, and the 5 s proof deadline does.
 
 ### Bootstrap connections
 
