@@ -921,7 +921,9 @@ an answer carries its request's `id`. Requests may overlap.
   A successful `replaces` retires the named device. A guest refused `bad-proof` with `replaces`
   drops its old key and signs in once more without it, with the same code.
 - **Bootstrap connections are short:** an end closes one when the call that opened it is done
-  (a sign-in, a `hello`, a build fetched, a sign-out). They count against the relay's pairs.
+  (a sign-in, a `hello`, a build fetched, a sign-out). They count against the relay's pairs, so a
+  host keeps at most 2 bound to one device: binding a third closes that device's oldest
+  `4008 replaced` (host policy).
 - **Binding:** only a connection bound to a device, by `hello` or a successful `sign-in`, may call
   `page.manifest`, `page.file` or `sign-out` (else `{refused: "unbound"}`). A second `hello` or
   `sign-in` on a bound connection: `{refused: "bound"}`. Revoking the device ends the connection.
@@ -947,6 +949,10 @@ fail; and the bytes each proof signs. Checked by the reference implementation an
 by Python `noiseprotocol` (`client/test/interop/noise_vectors.py`).
 
 ## 2.13 Changes
+
+**12-09, from the security review's finding 7:** a host keeps at most 2 bootstrap connections bound
+to one device, closing the oldest `4008 replaced` for a third (§2.10), so one device can't hold
+every pair with them.
 
 **Draft 2** (12-07):
 - `page.manifest`'s answer carries the manifest in the body, like `page.file`, capped at 4 MiB; the

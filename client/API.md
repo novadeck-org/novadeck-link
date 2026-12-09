@@ -394,7 +394,8 @@ fifth tick counted from the last one sent, with one outstanding at a time: a fif
 before the answer sends a plain keepalive, and the next nonce waits for the next fifth tick after
 the answer. A bootstrap session held open beats the same way. At most 4 wire
 connections per device (4001 `device-limit`, never displacing a live one); bootstrap connections
-don't count. `replaces` closes only the named connection of the same device (4008 `replaced`), and
+don't count toward that. At most 2 bound bootstrap connections per device: binding a third closes
+that device's oldest (4008 `replaced`). `replaces` closes only the named connection of the same device (4008 `replaced`), and
 a name the host doesn't know closes nothing. Credit, the window, pacing below the relay's `ready` rate and burst, the
 no-progress deadline, and receipts. A relay whose `ready` names an unacked cap under 2.5 MiB is
 refused with `4005 relay-limits`, as is one whose `ready` lacks `cap`, `rate` or `burst`
