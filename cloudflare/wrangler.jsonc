@@ -31,7 +31,7 @@
       "preview_urls": false,
       "routes": [{ "pattern": "*.novadeck.link/*", "zone_name": "novadeck.link" }],
       "durable_objects": { "bindings": [{ "name": "SLOT", "class_name": "SlotObject" }] },
-      "vars": { "MODE": "open", "DOMAIN": "novadeck.link", "ORIGIN": "", "COMMIT": "dev" },
+      "vars": { "MODE": "open", "DOMAIN": "novadeck.link", "ORIGIN": "", "COMMIT": "dev", "HSTS": "1" },
       "observability": { "enabled": false, "logs": { "enabled": false } }
     },
     // The platform check's disposable deployment (platform-check/README.md). It has no route and a

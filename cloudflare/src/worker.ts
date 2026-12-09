@@ -18,6 +18,8 @@ import {
   type Platform,
   type RelaySocket,
   type Settings,
+  HSTS_VALUE,
+  hstsFor,
 } from "@novadeck-link/relay";
 import { loader as bundled } from "#loader";
 
@@ -49,36 +51,51 @@ function acceptClose(code: number, reason: string): Response {
   return new Response(null, { status: 101, webSocket: client });
 }
 
+/** With `HSTS=1`, every answer the Worker makes for a slot's name carries `Strict-Transport-Security`
+ *  (`hstsFor`; a 101 has no use for it). A browser ignores it over plain http (`wrangler dev`), as
+ *  RFC 6797 §8.1 says. Answers the platform makes itself (its rate rule's 429, its error pages)
+ *  don't carry it. */
+function sealed(res: Response, request: Request, settings: Settings): Response {
+  if (res.status === 101 || !hstsFor(settings, new URL(request.url).host)) return res;
+  const headers = new Headers(res.headers);
+  headers.set("strict-transport-security", HSTS_VALUE);
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const settings = await settingsOf(env);
-    const loader = env.LOADER_STUB === "1" ? loaderStub : bundled;
-    const url = new URL(request.url);
-    const now = Date.now();
-    const front: FrontRequest = {
-      method: request.method,
-      host: url.host,
-      pathname: url.pathname,
-      upgrade: (request.headers.get("upgrade") ?? "").toLowerCase() === "websocket",
-      header: (name) => request.headers.get(name),
-    };
-    const r = await route(front, settings, loader, now);
-    if (r.kind === "answer") return respond(r.answer, request.method);
-    if (r.kind === "accept-close") return acceptClose(r.code, r.reason);
-    const stub = env.SLOT.get(env.SLOT.idFromName(r.object));
-    const internal: Internal =
-      r.kind === "host" ? { kind: "host", admission: r.admission } : r.kind === "data" ? { kind: "data", token: r.token } : { kind: r.kind };
-    const headers = new Headers(request.headers);
-    headers.set(INTERNAL, JSON.stringify(internal));
-    const forwarded = new Request(request.url, { method: request.method, headers });
-    if (r.kind === "version") {
-      const res = await stub.fetch(forwarded);
-      const { slot } = (await res.json()) as { slot: string | null };
-      return respond(versionAnswer(settings, loader.loader, Date.now(), slot));
-    }
-    return stub.fetch(forwarded);
+    return sealed(await answer(request, env, settings), request, settings);
   },
 } satisfies ExportedHandler<Env>;
+
+async function answer(request: Request, env: Env, settings: Settings): Promise<Response> {
+  const loader = env.LOADER_STUB === "1" ? loaderStub : bundled;
+  const url = new URL(request.url);
+  const now = Date.now();
+  const front: FrontRequest = {
+    method: request.method,
+    host: url.host,
+    pathname: url.pathname,
+    upgrade: (request.headers.get("upgrade") ?? "").toLowerCase() === "websocket",
+    header: (name) => request.headers.get(name),
+  };
+  const r = await route(front, settings, loader, now);
+  if (r.kind === "answer") return respond(r.answer, request.method);
+  if (r.kind === "accept-close") return acceptClose(r.code, r.reason);
+  const stub = env.SLOT.get(env.SLOT.idFromName(r.object));
+  const internal: Internal =
+    r.kind === "host" ? { kind: "host", admission: r.admission } : r.kind === "data" ? { kind: "data", token: r.token } : { kind: r.kind };
+  const headers = new Headers(request.headers);
+  headers.set(INTERNAL, JSON.stringify(internal));
+  const forwarded = new Request(request.url, { method: request.method, headers });
+  if (r.kind === "version") {
+    const res = await stub.fetch(forwarded);
+    const { slot } = (await res.json()) as { slot: string | null };
+    return respond(versionAnswer(settings, loader.loader, Date.now(), slot));
+  }
+  return stub.fetch(forwarded);
+}
 
 class CloudflarePlatform implements Platform {
   readonly checkBuffered = false;

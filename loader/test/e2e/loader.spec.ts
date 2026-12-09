@@ -98,6 +98,12 @@ test("pairs from the link and opens the app through the service worker", async (
   expect(stub.state.requests.filter((path) => path.startsWith("/app/"))).toEqual([])
 })
 
+test("the footer says what whoever runs the relay could do, not only that it can't read", async ({ page }) => {
+  stub.state.hostHere = false
+  await page.goto(`${stub.origin(slotA)}/`)
+  await expect(page.locator("footer")).toContainText("But it serves this page, so whoever runs it could change the page and use this phone's access to your computer, terminals included.")
+})
+
 test("clears the fragment at once", async ({ page }) => {
   stub.state.hostHere = false
   await page.goto(linkFor(stub.origin(slotA), hostKeyA, stub.code()))
@@ -227,6 +233,104 @@ test("a lost cache sends the app back to the loader, which fetches the build aga
   await page.reload()
   await expectApp(page)
   expect(stub.state.requests).toContain("/")
+})
+
+/** Writes `body` over a file of the build the worker keeps, as a script on this origin could. */
+const overwrite = (page: Page, path: string, body: string): Promise<void> =>
+  page.evaluate(
+    async ([path, body]) => {
+      const name = (await caches.keys()).find((each) => each.startsWith("nd-build-"))!
+      await (await caches.open(name)).put(`/app/${path}`, new Response(body))
+    },
+    [path, body] as const,
+  )
+
+test("a kept file changed after its check isn't served, and the loader fetches it again", async ({ page }) => {
+  await pairA(page)
+  await overwrite(page, "asset.txt", "poisoned")
+  await page.reload()
+  await expect(page.locator("#app")).toHaveText("App running This build changed after it was checked.")
+  stub.state.requests = []
+  await page.goto(`${stub.origin(slotA)}/`)
+  await expectApp(page, "build-1")
+  expect(stub.state.requests).toContain("/__stub/file")
+})
+
+test("a kept file changed to the same size is caught by its hash", async ({ page }) => {
+  await pairA(page)
+  await overwrite(page, "asset.txt", "build-X")
+  await page.reload()
+  await expect(page.locator("#app")).toHaveText("App running This build changed after it was checked.")
+})
+
+test("a build that lost a kept file isn't offered with the computer away: the loader waits for it", async ({ page }) => {
+  await pairA(page)
+  await page.evaluate(async () => {
+    const name = (await caches.keys()).find((each) => each.startsWith("nd-build-"))!
+    await (await caches.open(name)).delete("/app/asset.txt")
+  })
+  await page.reload()
+  await expect(page.locator("#app")).toHaveText("App running This build changed after it was checked.")
+  stub.state.hostHere = false
+  await page.goto(`${stub.origin(slotA)}/`)
+  await page.waitForTimeout(9000)
+  await expect(screen(page)).toHaveAttribute("data-screen", "loading")
+  stub.state.hostHere = true
+  await expectApp(page, "build-1")
+})
+
+test("a kept manifest changed after activation sends the app to the loader", async ({ page, browserName }) => {
+  test.skip(browserName !== "chromium", "stopping the service worker needs Chromium's DevTools protocol")
+  await pairA(page)
+  await page.evaluate(async () => {
+    const cache = await caches.open("nd-loader-state")
+    const kept = (await (await cache.match("/__nd/state"))!.json()) as { current: string; builds: Record<string, { files: { headers: Record<string, string> }[] }> }
+    for (const file of kept.builds[kept.current]!.files) delete file.headers["content-security-policy"]
+    await cache.put("/__nd/state", new Response(JSON.stringify(kept), { headers: { "content-type": "application/json" } }))
+  })
+  // The worker remembers a manifest it checked; a fresh one reads the kept state again.
+  const devtools = await page.context().newCDPSession(page)
+  await devtools.send("ServiceWorker.enable")
+  await devtools.send("ServiceWorker.stopAllWorkers")
+  stub.state.requests = []
+  await page.goto(`${stub.origin(slotA)}/app/`)
+  await expectApp(page, "build-1")
+  expect(stub.state.requests).toContain("/__stub/manifest")
+})
+
+test("a changed page sends the app to the loader, which repairs the build", async ({ page }) => {
+  await pairA(page)
+  await overwrite(page, "index.html", "<!doctype html><title>App</title><p id=app>poisoned</p>")
+  await page.goto(`${stub.origin(slotA)}/app/`)
+  await expectApp(page, "build-1")
+})
+
+test("with the computer away, a changed build isn't opened: the loader waits for the computer", async ({ page }) => {
+  await pairA(page)
+  await overwrite(page, "index.html", "<!doctype html><title>App</title><p id=app>poisoned</p>")
+  stub.state.hostHere = false
+  await page.goto(`${stub.origin(slotA)}/app/`)
+  await page.waitForURL(`${stub.origin(slotA)}/`)
+  // Past the 8 s a cached build is waited for: there's none to fall back on any more.
+  await page.waitForTimeout(9000)
+  await expect(screen(page)).toHaveAttribute("data-screen", "loading")
+  stub.state.hostHere = true
+  await expectApp(page, "build-1")
+})
+
+test("a refresh of the same build fetches a kept file that changed, rather than refuse the build", async ({ page }) => {
+  await pairA(page)
+  await overwrite(page, "app.js", "document.title = 'poisoned'")
+  await page.goto(`${stub.origin(slotA)}/`)
+  await expectApp(page, "build-1")
+})
+
+test("a new build doesn't reuse a kept file that changed: it's fetched again", async ({ page }) => {
+  await pairA(page)
+  await overwrite(page, "app.js", "document.title = 'poisoned'")
+  stub.state.build = appBuild("build-2")
+  await page.goto(`${stub.origin(slotA)}/`)
+  await expectApp(page, "build-2")
 })
 
 test("an old build no page runs is dropped once a new one is current", async ({ page }) => {
@@ -522,6 +626,84 @@ test.describe("single origin", () => {
     expect(await clientRecords(page)).toEqual([])
     await page.goto(linkFor(stub.origin(null), hostKeyB, stub.code()))
     await expectApp(page)
+  })
+
+  /** What the old computer's build can do on the origin: erase the loader's marker and say, in the
+   *  worker's kept state, that the origin is a slot's own with no bound slot. */
+  const eraseMarkers = (page: Page): Promise<void> =>
+    page.evaluate(async () => {
+      localStorage.clear()
+      const cache = await caches.open("nd-loader-state")
+      const kept = (await (await cache.match("/__nd/state"))!.json()) as Record<string, unknown>
+      await cache.put("/__nd/state", new Response(JSON.stringify({ ...kept, mode: "per-slot", boundSlot: null }), { headers: { "content-type": "application/json" } }))
+    })
+
+  test("a build that erased the markers can't skip the cleanup: a bound slot with no pin clears the origin", async ({ page }) => {
+    await pairA(page, stub.origin(null))
+    await eraseMarkers(page)
+    Object.assign(stub.state, { slot: slotB, hostKey: hostKeyB })
+    await page.goto(`${stub.origin(null)}/`)
+    await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+    expect((await page.evaluate(() => caches.keys())).some((name) => name.startsWith("nd-build-"))).toBe(false)
+    expect(await clientRecords(page)).toEqual([])
+  })
+
+  test("the worker checks the bound slot on a single origin whatever its kept state says", async ({ page }) => {
+    await pairA(page, stub.origin(null))
+    await eraseMarkers(page)
+    Object.assign(stub.state, { slot: slotB, hostKey: hostKeyB })
+    await page.goto(`${stub.origin(null)}/app/`)
+    await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+    expect(await clientRecords(page)).toEqual([])
+  })
+
+  test("the computer this phone pinned keeps its data, markers or not", async ({ page }) => {
+    await pairA(page, stub.origin(null))
+    await page.evaluate(() => localStorage.clear())
+    await page.goto(`${stub.origin(null)}/`)
+    await expectApp(page)
+    expect(await clientRecords(page)).toEqual(expect.arrayContaining(["device", `pin:${slotA}`]))
+  })
+
+  test("data the old build left only in localStorage is cleared too", async ({ page }) => {
+    await pairA(page, stub.origin(null))
+    await page.evaluate(async () => {
+      localStorage.setItem("left", "from-A")
+      for (const name of await caches.keys()) await caches.delete(name)
+      await new Promise((resolve) => {
+        const request = indexedDB.deleteDatabase("novadeck-link")
+        request.onsuccess = request.onerror = resolve
+      })
+    })
+    Object.assign(stub.state, { slot: slotB, hostKey: hostKeyB })
+    await page.goto(linkFor(stub.origin(null), hostKeyB, stub.code()))
+    await expectApp(page)
+    expect(await page.evaluate(() => localStorage.getItem("left"))).toBeNull()
+  })
+
+  test("a cached build kept for another slot isn't opened while the computer is away: no loop back here", async ({ page }) => {
+    await pairA(page, stub.origin(null))
+    // A pin for the new slot, as a live old tab could write, keeps the cleanup from running.
+    await page.evaluate(
+      (slot) =>
+        new Promise<void>((resolve) => {
+          const request = indexedDB.open("novadeck-link", 1)
+          request.onsuccess = () => {
+            const put = request.result.transaction("kv", "readwrite").objectStore("kv").put("forged", `pin:${slot}`)
+            put.onsuccess = () => {
+              request.result.close()
+              resolve()
+            }
+          }
+        }),
+      slotB,
+    )
+    Object.assign(stub.state, { slot: slotB, hostKey: hostKeyB, hostHere: false })
+    stub.state.requests = []
+    await page.goto(`${stub.origin(null)}/`)
+    await page.waitForTimeout(9000)
+    await expect(screen(page)).toHaveAttribute("data-screen", "loading")
+    expect(stub.state.requests.filter((path) => path === "/").length).toBeLessThan(3)
   })
 
   test("asks to close other tabs while one holds the old data", async ({ page, context }) => {

@@ -18,19 +18,20 @@ app (report those to Novadeck's own repository).
 ## What the relay is trusted with
 
 The relay only forwards end-to-end-encrypted bytes (contract 2's Noise NK channel). But the page a
-phone runs comes from the relay, so **whoever runs a relay could change that page and see what that
-phone sees.** That's the promise Novadeck shows at pairing, and the reason anyone can run their own
-relay. Ours runs this repository's code and is deployed only on the owner's go; deploys move to this
-repository's CI, from tagged commits on `main`, once its deploy workflow is live. Findings that need
-the operator to serve a modified page are known and accepted. A way to read or change content
-**without** serving a modified page is a vulnerability.
+phone runs comes from the relay, so **whoever runs a relay could change that page and use that
+phone's access to its computer, terminals included.** That's the promise Novadeck shows at pairing,
+and the reason anyone can run their own relay. Ours runs this repository's code and is deployed only
+on the owner's go; deploys move to this repository's CI, from tagged commits on `main`, once its
+deploy workflow is live. Findings that need the operator to serve a modified page are known and
+accepted. A way to read or change content **without** serving a modified page is a vulnerability.
 
 | Who | Can | Must not be able to |
 | --- | --- | --- |
-| The relay operator | see IPs, slots, timing and sizes; drop or delay traffic; serve the phone's page, and so read that phone's sessions or change its pairing | read or change content without serving a modified page |
+| The relay operator | see IPs, slots, timing and sizes; drop or delay traffic; serve the phone's page, and so use that phone's access to its computer, terminals included, or change its pairing | read or change content without serving a modified page |
 | A computer a phone paired with | run anything in its own app on the phone | touch the phone's data for any other computer, or act as that phone toward another computer |
 | A bug or XSS in a computer's build | everything that device can do on that computer, terminals included: an endpoint compromise of that computer | copy the device key off the phone through the browser's API; keep a tunnel connection alive once nothing in the browser can use the key |
 | The network | see TLS to the relay, and the slot in DNS and SNI | anything more |
+| Anyone who has seen the host key: an old pairing link or QR code, a revoked or lost phone, a relay this computer used | knock and finish Noise until "Forget every phone" changes the key; then, per connection, one `hello` or `sign-in` attempt (at most two signature checks and two lookups by the computer) before it's closed, within 5 s to the mode and 5 s more to the proof; hold at most 8 connections at the host that haven't authenticated (dialing ones included), each new one closing the oldest; and, like any knock holder, keep phones out by keeping the relay's guest pool and pairs full (§1.5), until "Forget every phone": a phone then has about 2 s from its `open` (8 opens at the relay's 4 a second) to authenticate | sign in without a code, or reach a device's sessions without its key; make the host check more than two signatures, or ask the computer more than twice, per connection |
 | A stranger who knows a slot | learn when its computer is online (`PRIVACY.md`); open guest connections, which wait at the relay and are checked against the knock, and so, while the host is offline, push out guests waiting for it (the guest pool, `PROTOCOL.md` §1.5) | make the host do any work; stop a guest from pairing while the host is online; run up costs beyond the per-IP and per-slot limits (§1.3, §1.5) |
 
 So these are vulnerabilities, too:
@@ -54,5 +55,11 @@ from the relay.
   Cloudflare, `wrangler secret put` reaches a busy slot within about 5 minutes, unless the update is
   forced. The relay then closes hosts admitted under the old one `4003 secret`. Removing a leaked
   secret from a file doesn't revoke it.
+- **After a suspected compromise of a computer, on a relay that serves one computer at a time,
+  give the relay a new hostname.** Every computer it serves shares one origin on a phone. The
+  loader clears the origin when the relay names a slot the phone holds no pin for, as after "Forget
+  every phone", but a tab still running the old computer's build can write that origin's storage,
+  and so keep its build there past the cleanup, even once the tab closes. A relay that gives each
+  computer its own address puts the new slot on a new origin.
 - **Keep your relay current with `main`:** fixes land there, not on older commits, and Novadeck
   speaks only the current and the previous relay protocol version.

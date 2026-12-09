@@ -1,9 +1,26 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// The Node build's own checks (design §8): the bufferedAmount close, and settings taking effect on
-// restart. The contract suite covers everything else (RELAY_TARGET=node).
+// The Node build's own checks (design §8): the bufferedAmount close, settings taking effect on
+// restart, and requests Node's own parser lets through. The contract suite covers everything else
+// (RELAY_TARGET=node).
 import assert from "node:assert/strict";
+import net from "node:net";
 import { after, before, describe, it } from "node:test";
-import { computer, DOMAIN, Host, pair, SECRET, sleep, startRelay, type Relay } from "../../contract-tests/src/harness.ts";
+import { computer, DOMAIN, get, Host, hostName, pair, SECRET, sleep, startRelay, type Relay } from "../../contract-tests/src/harness.ts";
+
+/** One raw HTTP/1.1 request; the status line and the reason header of the answer. */
+function raw(relay: Relay, request: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const s = net.connect(relay.port, "127.0.0.1", () => s.write(request));
+    let out = "";
+    s.on("data", (d: Buffer) => (out += d.toString("latin1")));
+    s.on("end", () => {
+      const status = out.split("\r\n")[0] ?? "";
+      const reason = /\r\nnovadeck-tunnel-reason: ([^\r]*)/i.exec(out)?.[1] ?? "";
+      resolve(`${status} | ${reason}`);
+    });
+    s.on("error", reject);
+  });
+}
 
 const FAST = { TEST_TIMESCALE: "10", IP_RATE: "1000000" };
 const KiB = 1024;
@@ -63,5 +80,28 @@ describe("node build", () => {
     const h = new Host(relay, c, { secret: SECRET });
     await h.opened;
     assert.deepEqual(await h.closedWithin(), { code: 4007, reason: "drained" });
+  });
+
+  it("answers 400 malformed to a target the URL parser refuses, and stays up", async () => {
+    const c = computer();
+    await relay.restart({ ...FAST, MODE: "owner", DOMAIN, ADMIT_SECRET: SECRET });
+    const host = `Host: ${hostName(c)}\r\n`;
+    const upgrade = "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+    for (const target of ["http://[", "//[", "http://a:99999/r1/host"]) {
+      assert.equal(await raw(relay, `GET ${target} HTTP/1.1\r\n${host}Connection: close\r\n\r\n`), "HTTP/1.1 400 Bad Request | malformed", target);
+      assert.equal(await raw(relay, `GET ${target} HTTP/1.1\r\n${host}${upgrade}\r\n`), "HTTP/1.1 400 Bad Request | malformed", `${target} (upgrade)`);
+    }
+    assert.equal((await get(relay, hostName(c), "/version")).status, 200);
+    const h = new Host(relay, c, { secret: SECRET });
+    await h.opened;
+    h.close();
+  });
+
+  it("HSTS=1 without TRUST_PROXY sends no Strict-Transport-Security: Node serves no TLS itself", async () => {
+    const c = computer();
+    await relay.restart({ ...FAST, MODE: "owner", DOMAIN, ADMIT_SECRET: SECRET, HSTS: "1" });
+    for (const path of ["/", "/version", "/r1/state", "/r1/host"]) {
+      assert.equal((await get(relay, hostName(c), path)).headers.get("strict-transport-security"), null, path);
+    }
   });
 });
