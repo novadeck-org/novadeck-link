@@ -21,6 +21,7 @@ import {
   type Loader,
   type Platform,
   type RelaySocket,
+  type Route,
   type Settings,
 } from "@novadeck-link/relay";
 
@@ -117,8 +118,12 @@ class NodePlatform implements Platform {
     writeFileSync(this.file + ".tmp", JSON.stringify(data));
     renameSync(this.file + ".tmp", this.file);
   }
+  /** Upgrades on this slot still deciding: the object stays while one is, even with no socket.
+   *  Today each decision runs to its socket without yielding to I/O, so none overlap; this keeps a
+   *  future await in one (a store that reads asynchronously) from splitting a slot in two. */
+  inFlight = 0;
   idleCheck(): void {
-    if (this.all.size === 0 && this.alarmAt === null) this.onIdle();
+    if (this.all.size === 0 && this.alarmAt === null && this.inFlight === 0) this.onIdle();
   }
   stop(): void {
     if (this.timer) clearTimeout(this.timer);
@@ -137,6 +142,8 @@ export interface RelayOptions {
 export interface RunningRelay {
   port: number;
   settings: Settings;
+  /** How many slot objects the relay holds now (a wildcard relay lets an idle one go). */
+  slots(): number;
   close(): Promise<void>;
 }
 
@@ -284,7 +291,27 @@ export async function startRelay(o: RelayOptions): Promise<RunningRelay> {
       handing();
       return wss.handleUpgrade(req, socket, head, (ws) => ws.close(r.code, r.reason));
     }
+    // The object is made for this request; it goes again once nothing uses it, refused or not, so
+    // refusals on fresh slot names can't pile up objects (a claim on a slot with no host, a host
+    // under NO_NEW_SLOTS).
     const p = platformFor(r.object);
+    p.inFlight++;
+    try {
+      await upgradeOn(p, r, req, socket, head, handing);
+    } finally {
+      p.inFlight--;
+      p.idleCheck();
+    }
+  };
+
+  const upgradeOn = async (
+    p: NodePlatform,
+    r: Extract<Route, { kind: "host" | "guest" | "data" }>,
+    req: http.IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+    handing: () => void,
+  ): Promise<void> => {
     let d: Decision;
     if (r.kind === "host") d = await p.slot.admitHost(r.admission);
     else if (r.kind === "guest") d = await p.slot.admitGuest();
@@ -339,6 +366,7 @@ export async function startRelay(o: RelayOptions): Promise<RunningRelay> {
   return {
     port,
     settings,
+    slots: () => slots.size,
     close: async () => {
       clearInterval(sweep);
       for (const p of slots.values()) {
