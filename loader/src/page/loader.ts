@@ -8,7 +8,7 @@ import { readVersion, type RelayVersion } from "../shared/version.ts"
 import type { WorkerState } from "../shared/worker-messages.ts"
 import { linkErrorOf, loadClient, type Ending, type Guest, type GuestModule } from "./client-api.ts"
 import { element, progress, show, type Action } from "./screen.ts"
-import { deleteEverything, keepBoundSlot, keptBoundSlot } from "./storage.ts"
+import { deleteEverything, holdsData } from "./storage.ts"
 import { ask, BuildRefused, ensureWorker, install, statusOf } from "./worker.ts"
 
 type Where = {
@@ -335,6 +335,17 @@ const storageTrouble = (kind: string): void =>
     ],
   })
 
+// Whether this phone holds a pin for `slot`: a guest opens without a link's key only then. A
+// storage that can't be read counts as pinned, so it's never wiped on a guess; the guest says so.
+const pinned = async (client: GuestModule, slot: string): Promise<boolean> => {
+  try {
+    await client.openGuest({ slot, origin: location.origin })
+    return true
+  } catch (error) {
+    return linkErrorOf(error).kind !== "unpaired"
+  }
+}
+
 let started = 0
 
 export const start = async (): Promise<void> => {
@@ -374,23 +385,24 @@ export const start = async (): Promise<void> => {
     return openInBrowser(visit.pairing)
   }
 
-  if (mode === "single") {
-    const kept = keptBoundSlot() ?? state.boundSlot
-    if (kept !== null && kept !== slot) {
-      show({ id: "clearing", title: "Clearing the old computer's data…", busy: true })
-      await deleteEverything(() =>
-        show({ id: "close-tabs", title: "Close other Novadeck tabs", busy: true, lines: ["This relay now serves another computer. Close Novadeck's other tabs on this phone so this one can clear the old computer's data."] }),
-      )
-      await ask(worker, { type: "forget" }, 10_000).catch(() => undefined)
-      state = await statusOf(worker)
-    }
-    keepBoundSlot(slot)
-  }
-
   const client = await loadClient()
   if (!client) return show({ id: "relay-update", title: "This relay needs an update", lines: ["Its page doesn't match the version this loader expects."] })
   if (!version.channelVersions.some((v) => client.channelVersions.includes(v)) && version.channelVersions.length > 0)
     return show({ id: "relay-update", title: "This relay needs an update", lines: ["Its parts don't speak the same version."] })
+
+  // A single-origin relay serves one computer at a time, and everything on this origin belongs to
+  // the one whose slot this phone pinned. A bound slot with no pin here means another computer
+  // (or a new slot after "Forget every phone"): what the origin holds is the old one's, and goes.
+  // Never keyed on a marker kept on the origin, which the old computer's build can rewrite; a pin
+  // for the new slot needs the new computer's key, from its QR code.
+  if (mode === "single" && (await holdsData(state.current)) && !(await pinned(client, slot))) {
+    show({ id: "clearing", title: "Clearing the old computer's data…", busy: true })
+    await deleteEverything(() =>
+      show({ id: "close-tabs", title: "Close other Novadeck tabs", busy: true, lines: ["This relay now serves another computer. Close Novadeck's other tabs on this phone so this one can clear the old computer's data."] }),
+    )
+    await ask(worker, { type: "forget" }, 10_000).catch(() => undefined)
+    state = await statusOf(worker)
+  }
 
   if (visit.pairing) {
     const pairing = visit.pairing

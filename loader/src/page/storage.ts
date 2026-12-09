@@ -1,27 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The single-origin cleanup (design §1): when the relay's bound slot changes, this origin's
-// IndexedDB, Cache Storage and service worker caches are deleted before any build runs. Another
-// tab holding a database open blocks the deletion; the person is asked to close it, and nothing
-// starts until it's done.
+// The single-origin cleanup (design §1): when the relay's bound slot is one this phone holds no pin
+// for, this origin's IndexedDB, Cache Storage and service worker caches are deleted before any
+// build runs. Another tab holding a database open blocks the deletion; the person is asked to
+// close it, and nothing starts until it's done.
 import { clientDatabases } from "./client-api.ts"
 
-const boundKey = "nd-bound-slot"
-
-/** The bound slot this origin's storage belongs to, as the loader last saw it. */
-export const keptBoundSlot = (): string | null => {
+/** Whether this origin keeps anything a build or the client wrote: a database, a build's cache, or
+ *  a current build. The worker's own state cache alone doesn't count; it exists once it has run. */
+export const holdsData = async (current: string | null): Promise<boolean> => {
+  if (current !== null) return true
   try {
-    return localStorage.getItem(boundKey)
+    if ((await indexedDB.databases()).length > 0) return true
   } catch {
-    return null
+    // An engine without `databases()` can't say: count it as holding some.
+    return true
   }
-}
-
-export const keepBoundSlot = (slot: string): void => {
-  try {
-    localStorage.setItem(boundKey, slot)
-  } catch {
-    // Without storage the service worker's own record still carries it.
-  }
+  return (await caches.keys()).some((name) => name !== "nd-loader-state")
 }
 
 const deleteDatabase = (name: string, onBlocked: () => void): Promise<void> =>

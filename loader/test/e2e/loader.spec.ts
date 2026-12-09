@@ -473,6 +473,43 @@ test.describe("single origin", () => {
     await expectApp(page)
   })
 
+  /** What the old computer's build can do on the origin: erase the loader's marker and say, in the
+   *  worker's kept state, that the origin is a slot's own with no bound slot. */
+  const eraseMarkers = (page: Page): Promise<void> =>
+    page.evaluate(async () => {
+      localStorage.clear()
+      const cache = await caches.open("nd-loader-state")
+      const kept = (await (await cache.match("/__nd/state"))!.json()) as Record<string, unknown>
+      await cache.put("/__nd/state", new Response(JSON.stringify({ ...kept, mode: "per-slot", boundSlot: null }), { headers: { "content-type": "application/json" } }))
+    })
+
+  test("a build that erased the markers can't skip the cleanup: a bound slot with no pin clears the origin", async ({ page }) => {
+    await pairA(page, stub.origin(null))
+    await eraseMarkers(page)
+    Object.assign(stub.state, { slot: slotB, hostKey: hostKeyB })
+    await page.goto(`${stub.origin(null)}/`)
+    await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+    expect((await page.evaluate(() => caches.keys())).some((name) => name.startsWith("nd-build-"))).toBe(false)
+    expect(await clientRecords(page)).toEqual([])
+  })
+
+  test("the worker checks the bound slot on a single origin whatever its kept state says", async ({ page }) => {
+    await pairA(page, stub.origin(null))
+    await eraseMarkers(page)
+    Object.assign(stub.state, { slot: slotB, hostKey: hostKeyB })
+    await page.goto(`${stub.origin(null)}/app/`)
+    await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+    expect(await clientRecords(page)).toEqual([])
+  })
+
+  test("the computer this phone pinned keeps its data, markers or not", async ({ page }) => {
+    await pairA(page, stub.origin(null))
+    await page.evaluate(() => localStorage.clear())
+    await page.goto(`${stub.origin(null)}/`)
+    await expectApp(page)
+    expect(await clientRecords(page)).toEqual(expect.arrayContaining(["device", `pin:${slotA}`]))
+  })
+
   test("asks to close other tabs while one holds the old data", async ({ page, context }) => {
     await pairA(page, stub.origin(null))
     const holder = await context.newPage()

@@ -54,5 +54,10 @@ from the relay.
   Cloudflare, `wrangler secret put` reaches a busy slot within about 5 minutes, unless the update is
   forced. The relay then closes hosts admitted under the old one `4003 secret`. Removing a leaked
   secret from a file doesn't revoke it.
+- **After a suspected compromise of a computer, on a relay that serves one computer at a time,
+  give the relay a new hostname.** Every computer it serves shares one origin on a phone. The
+  loader clears the origin when the relay names a slot the phone holds no pin for, as after "Forget
+  every phone", but a tab still running the old computer's build is beyond its reach until closed.
+  A relay that gives each computer its own address puts the new slot on a new origin.
 - **Keep your relay current with `main`:** fixes land there, not on older commits, and Novadeck
   speaks only the current and the previous relay protocol version.
