@@ -1,11 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Publishes @novadeck/link-client to npm, and runs only when a `client-v<version>` tag is pushed.
-# The tag must name client/package.json's version, and the commit must be on main. The job then
-# builds, runs the client's tests, and packs and tests the package as a consumer gets it
-# (`test:pack`). Only after that does it publish, and it publishes the very tarball that was tested.
-# It does nothing until the owner adds an NPM_TOKEN secret (an npm automation token for the
-# @novadeck scope). Without one, it runs the checks, publishes nothing and says so.
-# No provenance: npm's provenance needs a public repository.
+# Releases @novadeck/link-client as a GitHub Release asset, and runs only when a `client-v<version>`
+# tag is pushed (the owner's go only):
+#   git tag client-v<version> <commit on main> && git push origin client-v<version>
+# 1. The tag must name client/package.json's version, and the commit must be on main. The job
+#    builds, runs the client's tests, and packs and tests the package as a consumer gets it
+#    (`test:pack`), with a read-only token. It keeps the very tarball that was tested,
+#    novadeck-link-client-<version>.tgz, with a SHA256SUMS file.
+# 2. On a fresh runner, the only job that can write: it checks the tarball against SHA256SUMS,
+#    attests its build provenance (only once the repository is public: GitHub attests private
+#    repositories only on Enterprise Cloud), and creates the release for the tag with both files.
+# Nothing goes to npm. A consumer installs the tarball from the release (client/README.md).
+# A rerun can't replace a release: delete the tag's release first. Re-running the release job alone
+# works while the test job's artifact is kept (7 days).
 name: Publish client
 
 on:
@@ -20,19 +26,19 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
-    name: Publish @novadeck/link-client
+  test:
+    name: Test @novadeck/link-client as packed
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # Only whether a token exists is visible to the build and test steps. The token itself goes
-    # to the Publish step alone, so no dependency's install script or test ever sees it.
-    env:
-      HAS_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: The tag names the package's version, on a commit in main
+        id: tag
         env:
           TAG: ${{ github.ref_name }}
         run: |
@@ -45,6 +51,7 @@ jobs:
             echo "::error::The tag $TAG points at a commit that isn't on main."
             exit 1
           fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: pnpm/setup@fa36a5ef7dcdefc3a7cb25655c122e00cf6e636e # v3.1.2
         with:
           runtime: node@26
@@ -61,15 +68,65 @@ jobs:
           PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/ms-playwright" pnpm --filter ./client exec playwright install --with-deps chromium
       - name: Pack, and test the package as a consumer gets it
         run: LINK_PACK_OUT="$RUNNER_TEMP/pack" pnpm --filter ./client test:pack
-      - name: Publish
-        if: env.HAS_TOKEN == 'true'
+      - name: The tested tarball, and its checksum
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERSION: ${{ steps.tag.outputs.version }}
         run: |
-          # npm reads the token from the environment; it's never written to a file.
-          # shellcheck disable=SC2016
-          printf '%s\n' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' > "$RUNNER_TEMP/.npmrc"
-          NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/.npmrc" npm publish "$RUNNER_TEMP"/pack/*.tgz --access public
-      - name: No token, nothing published
-        if: env.HAS_TOKEN != 'true'
-        run: echo "::notice::NPM_TOKEN isn't set, so nothing was published. The checks and the pack test ran."
+          cd "$RUNNER_TEMP/pack"
+          tarball="novadeck-link-client-$VERSION.tgz"
+          kept=(*)
+          if [ "${kept[*]}" != "$tarball" ]; then
+            echo "::error::Expected only $tarball from test:pack, found: ${kept[*]}"
+            exit 1
+          fi
+          sha256sum "$tarball" > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: link-client
+          path: |
+            ${{ runner.temp }}/pack/novadeck-link-client-${{ steps.tag.outputs.version }}.tgz
+            ${{ runner.temp }}/pack/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Release @novadeck/link-client
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # The write token, and the attestation's, are this job's alone: it checks out nothing and runs
+    # no package's code.
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: link-client
+          path: ${{ runner.temp }}/release
+      - name: The tarball is the one tested
+        working-directory: ${{ runner.temp }}/release
+        run: sha256sum --check --strict SHA256SUMS
+      - name: Build provenance
+        if: github.event.repository.visibility == 'public'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/release/novadeck-link-client-${{ needs.test.outputs.version }}.tgz
+      - name: No provenance while the repository is private
+        if: github.event.repository.visibility != 'public'
+        run: echo "::notice::The repository isn't public, so the release has no build provenance."
+      - name: Create the release
+        working-directory: ${{ runner.temp }}/release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.test.outputs.version }}
+        run: |
+          prerelease=()
+          case "${VERSION%%+*}" in *-*) prerelease=(--prerelease) ;; esac
+          notes="@novadeck/link-client $VERSION, the tarball its tests ran on. Check it against SHA256SUMS (\`sha256sum --check SHA256SUMS\`), then \`npm install ./novadeck-link-client-$VERSION.tgz\`."
+          gh release create "$TAG" "novadeck-link-client-$VERSION.tgz" SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "link-client $VERSION" --notes "$notes" \
+            "${prerelease[@]}"

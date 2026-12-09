@@ -39,9 +39,6 @@
     "bench:build": "node bench/build.ts",
     "bench": "node bench/run.ts"
   },
-  "publishConfig": {
-    "access": "public"
-  },
   "dependencies": {
     "@noble/ciphers": "2.4.0",
     "@noble/curves": "2.4.0",
