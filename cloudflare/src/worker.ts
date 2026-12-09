@@ -5,6 +5,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 import {
+  deniedSlotOf,
   loaderStub,
   readSettings,
   refusal,
@@ -30,7 +31,7 @@ interface Env {
 
 /** What the front tells an object about a request. Always set by the front, never from outside. */
 const INTERNAL = "x-novadeck-internal";
-type Internal = { kind: "host"; admission: Admission } | { kind: "guest" } | { kind: "data"; token: string | null } | { kind: "version" };
+type Internal = { kind: "host"; admission: Admission } | { kind: "guest" } | { kind: "data"; token: string | null } | { kind: "version" } | { kind: "deny" };
 
 let cached: { env: Env; settings: Promise<Settings> } | null = null;
 function settingsOf(env: Env): Promise<Settings> {
@@ -63,8 +64,16 @@ function sealed(res: Response, request: Request, settings: Settings): Response {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const settings = await settingsOf(env);
+    // A denied slot's object may still hold sockets from before the deny, and nothing else may wake
+    // it (the platform answers pings): each request to it under /r1/ tells it (§1.12, DENY_SLOTS).
+    const url = new URL(request.url);
+    const denied = deniedSlotOf(settings, url.host);
+    if (denied !== null && url.pathname.startsWith("/r1/")) {
+      const headers = new Headers({ [INTERNAL]: JSON.stringify({ kind: "deny" } satisfies Internal) });
+      ctx.waitUntil(env.SLOT.get(env.SLOT.idFromName(denied)).fetch(new Request(request.url, { headers })).then(() => {}, () => {}));
+    }
     return sealed(await answer(request, env, settings), request, settings);
   },
 } satisfies ExportedHandler<Env>;
@@ -149,6 +158,10 @@ export class SlotObject extends DurableObject<Env> {
     if (!raw) return respond(refusal(404, "not-found", now));
     const internal = JSON.parse(raw) as Internal;
     if (internal.kind === "version") return Response.json({ slot: await this.slot.bound() });
+    if (internal.kind === "deny") {
+      await this.slot.deny();
+      return new Response(null, { status: 204 });
+    }
     const d =
       internal.kind === "host"
         ? await this.slot.admitHost(internal.admission)

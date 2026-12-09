@@ -207,6 +207,13 @@ export class Slot {
     this.woke = true;
     this.alarmAt = await this.p.getAlarm();
     if (this.s.layout === "single") this.binding = (await this.p.get<Binding | null>("binding")) ?? null;
+    // A slot the operator denied since these sockets came (`DENY_SLOTS`, §1.12). The object can't
+    // name itself, but a control socket names its slot; first, so no other check closes it before
+    // it's read. Without one, the front's `deny()` tells it.
+    if (this.s.layout === "wildcard" && (this.live("control") as { a: ControlA }[]).some(({ a }) => this.s.deniedSlots.has(a.slot))) {
+      this.turnAway();
+      return;
+    }
     const hadControl = this.control() !== null;
     for (const s of this.p.sockets()) {
       const a = att(s);
@@ -347,10 +354,31 @@ export class Slot {
     }
   }
 
+  /** Set once this slot is known to be denied: every socket is closed, and nothing is admitted. */
+  private denied = false;
+
+  /** Close every socket `4003 denied`, those with an attachment it can't read too. */
+  private turnAway(): void {
+    this.denied = true;
+    for (const s of this.p.sockets()) this.shut(s, 4003, "denied");
+  }
+
+  /**
+   * The front says the operator denied this slot (`DENY_SLOTS`, §1.12). It tells the object on each
+   * request to the slot under /r1/, so a quiet slot (pings the platform answers, a pair with no
+   * traffic) and one with no control socket hear it too.
+   */
+  async deny(): Promise<void> {
+    await this.wake();
+    this.turnAway();
+  }
+
   // ---- upgrades --------------------------------------------------------------------------------
 
   async admitHost(adm: Admission): Promise<Decision> {
     await this.wake();
+    // A front still on settings from before the deny (they mix for a while during a deploy).
+    if (this.denied) return { kind: "refuse", status: 403, reason: "denied" };
     const now = this.p.now();
     const minute = Math.floor(now / 60000);
     for (const [n, m] of this.nonces) if (m < minute - 1) this.nonces.delete(n);
@@ -422,6 +450,7 @@ export class Slot {
 
   async admitGuest(): Promise<Decision> {
     await this.wake();
+    if (this.denied) return { kind: "refuse", status: 403, reason: "denied" };
     const attachment: GuestA = { v: V, role: "guest", id: randomToken(12), at: this.p.now(), state: "new", fwd: 0, ack: 0 };
     return {
       kind: "accept",
@@ -444,6 +473,7 @@ export class Slot {
 
   async claim(token: string | null): Promise<Decision> {
     await this.wake();
+    if (this.denied) return { kind: "refuse", status: 403, reason: "denied" };
     const now = this.p.now();
     const g = token
       ? this.guests().find(({ a }) => a.state === "pairing" && a.token === token && now < (a.tokenAt ?? 0) + this.s.timing.pairMs)

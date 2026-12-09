@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The relay's settings (PROTOCOL.md §1.12): the same names in both builds.
 
-import { sha256Hex } from "./bytes.ts";
+import { sha256Hex, SLOT_RE } from "./bytes.ts";
 
 export const KiB = 1024;
 export const MiB = 1024 * KiB;
@@ -44,6 +44,8 @@ export interface Settings {
   burst: number;
   cap: number;
   commit: string;
+  /** Wildcard layout: slots the operator turned away (`DENY_SLOTS`, §1.12). */
+  deniedSlots: ReadonlySet<string>;
   configured: boolean;
   /** Why not configured, for tests and logs only (never sent). */
   unconfigured: string | null;
@@ -99,6 +101,20 @@ export async function readSettings(env: Env): Promise<Settings> {
   // One maximum-size message must always fit the rate window.
   if (rate < 64 * KiB || burst < 64 * KiB) problems.push("rate");
 
+  // DENY_SLOTS (wildcard only): slots, separated by commas or whitespace, each as a bare slot, its
+  // hostname or its URL, as an operator pastes it in a hurry. One that still isn't slot-shaped is a
+  // typo that would deny nothing: unconfigured, so it shows. The single layout ignores it.
+  const deniedSlots = new Set<string>();
+  if (layout === "wildcard") {
+    for (const raw of (env.DENY_SLOTS ?? "").toLowerCase().split(/[\s,]+/)) {
+      if (raw === "") continue;
+      let s = raw.replace(/^[a-z][a-z0-9+.-]*:\/\//, "").replace(/[/?#].*$/, "").replace(/:\d+$/, "").replace(/\.$/, "");
+      if (s.endsWith("." + domain)) s = s.slice(0, -(domain!.length + 1));
+      if (SLOT_RE.test(s)) deniedSlots.add(s);
+      else problems.push("deny-slots");
+    }
+  }
+
   // Test-only: divides every relay deadline, so the suite can check them in seconds. Never set in a deployment.
   const scale = num(env.TEST_TIMESCALE, 1) || 1;
   const timing: Timing = {
@@ -132,6 +148,7 @@ export async function readSettings(env: Env): Promise<Settings> {
     burst,
     cap,
     commit: env.COMMIT || "dev",
+    deniedSlots,
     configured: problems.length === 0,
     unconfigured: problems.length ? problems.join(",") : null,
     timing,

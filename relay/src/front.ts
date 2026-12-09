@@ -119,15 +119,35 @@ export function originOf(settings: Settings, host: string, slot: string | null):
   return "https://" + host.toLowerCase().replace(/:443$/, "");
 }
 
+/** Wildcard layout: the slot this host names, if it names one. */
+export function slotOfHost(settings: Settings, host: string): string | null {
+  const name = hostname(host);
+  const suffix = "." + settings.domain;
+  const label = name.endsWith(suffix) ? name.slice(0, -suffix.length) : "";
+  return SLOT_RE.test(label) ? label : null;
+}
+
+/** Wildcard layout: the slot this host names, if the operator denied it (`DENY_SLOTS`). A build that
+ *  can keep sockets across a settings change (Cloudflare) tells that slot's object (`Slot.deny`). */
+export function deniedSlotOf(settings: Settings, host: string): string | null {
+  if (settings.layout !== "wildcard" || settings.deniedSlots.size === 0) return null;
+  const slot = slotOfHost(settings, host);
+  return slot !== null && settings.deniedSlots.has(slot) ? slot : null;
+}
+
 export async function route(req: FrontRequest, settings: Settings, loader: Loader, now: number): Promise<Route> {
   const answer = (a: Answer): Route => ({ kind: "answer", answer: a });
 
   let slot: string | null = null;
   if (settings.layout === "wildcard") {
-    const name = hostname(req.host);
-    const suffix = "." + settings.domain;
-    const label = name.endsWith(suffix) ? name.slice(0, -suffix.length) : "";
-    if (!SLOT_RE.test(label)) return answer(refusal(404, "not-a-slot", now));
+    const label = slotOfHost(settings, req.host);
+    if (label === null) return answer(refusal(404, "not-a-slot", now));
+    // Before anything else on it, the loader's page included: a denied slot serves nothing. A
+    // guest's upgrade is accepted and closed, as under drain, so a phone hears why (§1.6).
+    if (settings.deniedSlots.has(label)) {
+      if (req.pathname === "/r1/guest" && req.upgrade) return { kind: "accept-close", code: 4003, reason: "denied" };
+      return answer(refusal(403, "denied", now));
+    }
     slot = label;
   }
   const object = slot ?? SINGLE;
