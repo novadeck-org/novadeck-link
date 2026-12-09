@@ -892,6 +892,11 @@ doesn't know closes nothing. A fifth is refused **`4001 device-limit`**, never d
 
 - An end closes with a **close frame** then the WebSocket close, with the same code and reason. A
   receiver prefers the authenticated close frame's code over the socket's.
+- **Only a close frame is the other end's word.** A WebSocket close code is anyone's on the path to
+  send, the relay's included. A guest treats `4002 revoked` / `signed-out` as unpaired (and a
+  sign-out as heard) only from the host's close frame; the same code on the socket alone means
+  reconnect, and the next proof gets the host's own answer. It never deletes a key or a pin on an
+  unsigned close.
 - The endpoints' own codes and reasons (contract 1 §1.8 form): `4001 device-limit`,
   `4002 revoked` / `4002 signed-out`, `4005 update-page` / `update-host` / `relay-limits`,
   `4006 protocol` / `handshake` / `size` / `budget retry=<s>`, `4008 heartbeat` / `no-progress` /
@@ -947,6 +952,10 @@ fail; and the bytes each proof signs. Checked by the reference implementation an
 by Python `noiseprotocol` (`client/test/interop/noise_vectors.py`).
 
 ## 2.13 Changes
+
+**12-09, from the security review's findings 4 and 5:** only the host's close frame is its word
+(§2.9). A guest no longer treats a socket-level `4002` as unpaired or a sign-out as heard: the
+relay's `4002 unknown-phone` is advice `not-this-relay`, any other unsigned `4002` is `reconnect`.
 
 **Draft 2** (12-07):
 - `page.manifest`'s answer carries the manifest in the body, like `page.file`, capped at 4 MiB; the

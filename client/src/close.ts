@@ -42,8 +42,10 @@ export const cutReason = (reason: string): string => {
 }
 
 /** What to do after a socket or channel closed. `opened` is false for one that never reached
- *  its relay (a browser reports those as 1006 too). */
-export const adviseClose = (code: number, reason: string, opened: boolean): Ending => {
+ *  its relay (a browser reports those as 1006 too). `signed` is true only for the computer's own
+ *  close frame, read inside the channel: a socket's close code is anyone's on the path to say (the
+ *  relay's included), so only a signed 4002 means `unpaired` (security review 12-09, finding 4). */
+export const adviseClose = (code: number, reason: string, opened: boolean, signed = false): Ending => {
   const { word, params } = parseReason(reason)
   const retry = params.get("retry")
   const retryAfterMs = retry !== undefined && /^\d{1,6}$/.test(retry) ? Number(retry) * 1000 : undefined
@@ -59,7 +61,10 @@ export const adviseClose = (code: number, reason: string, opened: boolean): Endi
     case Close.busy:
       return end(word === "device-limit" ? "too-many-tabs" : "backoff")
     case Close.unknownPhone:
-      return end("unpaired")
+      // Unsigned: the relay's refusal of a knock (`unknown-phone`) says only that this relay's
+      // computer doesn't hold this link's key; any other is a close the next proof answers.
+      if (signed) return end("unpaired")
+      return end(word === "unknown-phone" ? "not-this-relay" : "reconnect")
     case Close.notThisRelay:
       return end("not-this-relay")
     case Close.replaced:

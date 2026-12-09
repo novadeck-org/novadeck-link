@@ -38,10 +38,10 @@ export type Advice =
   | "too-many-tabs"    // 4001 device-limit: say so, retry once a minute
   | "update-page"      // 4005, this side is too old
   | "update-host"      // 4005, the computer is too old
-  | "unpaired"         // 4002, or the device was revoked/unknown: pair again
+  | "unpaired"         // the computer's own 4002 (its close frame, inside the channel): pair again
   | "offline"          // 4000: "waiting for your computer"
   | "paused"           // 4007
-  | "not-this-relay"   // 4003 (reason: "secret" | "unconfigured" | other)
+  | "not-this-relay"   // 4003 (reason: "secret" | "unconfigured" | other); the relay's 4002 unknown-phone
   | "closed"           // 1000/1001: closed on purpose
 
 export type Ending = {
@@ -50,7 +50,12 @@ export type Ending = {
   readonly advice: Advice
   readonly retryAfterMs?: number
 }
-export function adviseClose(code: number, reason: string, opened: boolean): Ending
+/** `signed`: the close came from the computer's close frame, read inside the channel. A socket's
+ *  close code is anyone's on the path to send, the relay's included, so only a signed 4002 is
+ *  `unpaired`. Unsigned, the relay's `4002 unknown-phone` (a knock this relay's computer doesn't
+ *  hold) is `not-this-relay`, and any other 4002 is `reconnect`: the next proof gets the
+ *  computer's own answer. Default false. */
+export function adviseClose(code: number, reason: string, opened: boolean, signed?: boolean): Ending
 /** A reason's detail word and its `key=value` words. */
 export function parseReason(reason: string): { word: string; params: Map<string, string> }
 
@@ -213,10 +218,13 @@ What each `LinkError` kind means, and which calls throw it:
 
 `settle` returns null rather than throwing `ended` when the computer can't be reached. `signOut`
 throws only `storage`: it deletes the device here whatever happens, and `told` says whether the
-computer heard. `device` and `forget` throw only `storage`.
+computer heard: true only for its `{ok}` answer, or its own close frame (inside the channel) saying
+`signed-out` or `revoked`. A close on the socket alone never counts. `device` and `forget` throw
+only `storage`.
 
 A computer that was rebound to a new host key doesn't show up as `handshake`. While it's online,
-the relay refuses the old key's knock with 4002 at once (`ended`, advice `unpaired`). While it's
+the relay refuses the old key's knock with 4002 at once (`ended`, advice `not-this-relay`: the
+relay's word, not the computer's, so nothing is deleted). While it's
 offline, the relay can't tell: `waiting`, then 4000 `offline` after 10 minutes.
 
 **`signIn` does the design's whole lost-answer order itself** (§2):
@@ -266,7 +274,8 @@ export type WireChannel = {
   one), `aborted`, `ended` (with `.ending`, also when a pending device couldn't reach the computer:
   it's kept), `handshake`, `storage`.
 - The host's verdicts on a connection come **after** `connect` resolves, on `ended`: 4002
-  `revoked`/`signed-out` (advice `unpaired`), 4001 `device-limit` (`too-many-tabs`, a fifth tab),
+  `revoked`/`signed-out` (advice `unpaired` when it's the computer's close frame; a 4002 on the
+  socket alone, which the relay could send, is `reconnect`), 4001 `device-limit` (`too-many-tabs`, a fifth tab),
   4008 `heartbeat`/`replaced`, and the rest. Read `ended`, not only `channel.closed`.
 
 ```ts

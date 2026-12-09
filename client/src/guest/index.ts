@@ -419,7 +419,9 @@ class GuestImpl implements Guest {
         if (silence !== null) clock.clearTimeout(silence)
         const opened = true
         settleEnded(
-          end.by === "local" && end.code === Close.normal ? { code: end.code, reason: end.reason, advice: "closed" } : adviseClose(end.code, end.reason, opened),
+          end.by === "local" && end.code === Close.normal
+            ? { code: end.code, reason: end.reason, advice: "closed" }
+            : adviseClose(end.code, end.reason, opened, end.by === "remote"),
         )
       },
     })
@@ -669,10 +671,11 @@ class GuestImpl implements Guest {
         const answer = await session.request({ op: "sign-out" })
         told = answer.header["ok"] === true
       } catch (error) {
-        // An end with "signed-out"/"revoked" means the computer heard it. Not any 4002: the relay
-        // refuses a knock for a key the computer doesn't hold (rebound) with 4002 `unknown-phone`.
+        // The computer's own close frame saying "signed-out"/"revoked" means it heard: only that
+        // one is `unpaired` (signed, inside the channel). A socket's 4002 is anyone's to send, the
+        // relay's refusal of a knock included, so it never counts (security review 12-09).
         const ending = error instanceof LinkError ? error.ending : undefined
-        if (ending?.code === Close.unknownPhone && ["signed-out", "revoked"].includes(parseReason(ending.reason).word)) told = true
+        if (ending?.advice === "unpaired" && ["signed-out", "revoked"].includes(parseReason(ending.reason).word)) told = true
       } finally {
         session?.close()
       }
