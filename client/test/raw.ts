@@ -77,7 +77,7 @@ export type RawGuest = Awaited<ReturnType<typeof rawGuest>>
  * A raw guest in wire mode, proven with a device key (a fresh one, registered, unless given),
  * optionally naming the connection it replaces. Unless `answer` is false it answers plain
  * keepalives at once; nonces are left to the test (`answerNonce`). `holdMs` waits that long
- * before the mode and again before the proof (each under its 10 s deadline).
+ * before the mode and again before the proof (each under its 5 s deadline).
  */
 export const provenRawGuest = async (w: World, options: { key?: DeviceKey; replaces?: Bytes; answer?: boolean; holdMs?: number } = {}) => {
   const key = options.key ?? (await newKey())

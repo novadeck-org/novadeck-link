@@ -2,13 +2,14 @@
 // The service worker (design §6): served at `/sw.js` and registered for `/app/` only, so the
 // loader at `/` stays reachable whatever an app build does. It serves the app's files from Cache
 // Storage, each with the headers the host's manifest gives it, and switches to a new build only
-// once the loader has fetched every file and each hash checks. A tab keeps the build it opened
-// with until it closes.
+// once the loader has fetched every file and each hash checks. Each file's hash is checked again
+// as it's served, since the app's own pages can write Cache Storage. A tab keeps the build it
+// opened with until it closes.
 //
 // In single-origin mode it reads the relay's bound slot from `/version` on each navigation: a
 // changed slot sends the page to the loader for cleanup, and an unreachable `/version` gets the
 // offline screen, since a rebind may have finished meanwhile (design §1).
-import { checkFiles, headersFor, readManifest, type Manifest, type ManifestFile } from "../shared/manifest.ts"
+import { buildIdOf, checkFiles, headersFor, readManifest, sha256Hex, type Manifest, type ManifestFile } from "../shared/manifest.ts"
 import { slotOfHost } from "../shared/link.ts"
 import { boundSlotOf } from "../shared/version.ts"
 import type { ToWorker, FromWorker, WorkerState } from "../shared/worker-messages.ts"
@@ -57,15 +58,23 @@ const save = async (state: Kept): Promise<void> => {
   await cache.put(stateKey, new Response(JSON.stringify(state), { headers: { "content-type": "application/json" } }))
 }
 
-const fileIn = (state: Kept, id: string, path: string): ManifestFile | undefined => {
-  let byPath = files.get(id)
-  if (!byPath) {
-    const manifest = state.builds[id]
-    if (!manifest) return undefined
-    byPath = new Map(manifest.files.map((file) => [file.path, file]))
-    files.set(id, byPath)
-  }
-  return byPath.get(path)
+// A build's id is the hash of its manifest, so a kept manifest that no longer gives its id was
+// changed after activation (the app's pages can write Cache Storage): "changed", and none of its
+// files is served.
+const filesOf = async (state: Kept, id: string): Promise<Map<string, ManifestFile> | undefined | "changed"> => {
+  const known = files.get(id)
+  if (known) return known
+  const manifest = state.builds[id]
+  if (!manifest) return undefined
+  if ((await buildIdOf(manifest)) !== id) return "changed"
+  const byPath = new Map(manifest.files.map((file) => [file.path, file]))
+  files.set(id, byPath)
+  return byPath
+}
+
+const fileIn = async (state: Kept, id: string, path: string): Promise<ManifestFile | undefined> => {
+  const byPath = await filesOf(state, id)
+  return byPath === "changed" ? undefined : byPath?.get(path)
 }
 
 // Drops builds no open page runs and that aren't current, and pages that have closed.
@@ -114,12 +123,34 @@ const boundSlotNow = async (): Promise<string | null | undefined> => {
   }
 }
 
-const serve = async (state: Kept, id: string, path: string, head: boolean): Promise<Response> => {
-  const file = fileIn(state, id, path)
+// A build whose kept files or manifest changed after activation, or lost a file, is never served
+// from again. A changed file's entry goes, and a current build stops being current, so the loader
+// fetches the computer's files again rather than offer this build as the last that worked.
+const changed = async (id: string, path?: string): Promise<void> => {
+  if (path !== undefined) await (await caches.open(buildCache(id))).delete(`/app/${path}`)
+  const state = await load(true)
+  if (state.current === id) await save({ ...state, current: null })
+}
+
+/** The file's response, or "changed" when the kept build isn't the one that was checked. */
+const serve = async (state: Kept, id: string, path: string, head: boolean): Promise<Response | "changed"> => {
+  const byPath = await filesOf(state, id)
+  if (byPath === "changed") {
+    await changed(id)
+    return "changed"
+  }
+  const file = byPath?.get(path)
   if (!file) return plain(404, "Not in this build.")
   const kept = await (await caches.open(buildCache(id))).match(`/app/${path}`)
-  if (!kept) return plain(404, "Not in this build.")
+  if (!kept) {
+    await changed(id)
+    return "changed"
+  }
   const body = new Uint8Array(await kept.arrayBuffer())
+  if (body.byteLength !== file.size || (await sha256Hex(body)) !== file.sha256) {
+    await changed(id, path)
+    return "changed"
+  }
   const headers = headersFor(file, body)
   if (!headers) return plain(500, "This page says no policy, so it isn't served.")
   return new Response(head ? null : (body as Uint8Array<ArrayBuffer>), { status: 200, headers })
@@ -147,12 +178,13 @@ const navigate = async (event: FetchEvent, url: URL): Promise<Response> => {
   if (!id || !state.builds[id]) return redirect("/?from=nobuild")
   const asked = pathOf(url)
   // A path the build doesn't hold is the app's own route: its page answers it.
-  const path = asked && fileIn(state, id, asked) && /\.html$/.test(asked) ? asked : "index.html"
+  const path = asked && (await fileIn(state, id, asked)) && /\.html$/.test(asked) ? asked : "index.html"
   if (event.resultingClientId) {
     state = { ...state, clients: { ...state.clients, [event.resultingClientId]: id } }
     await save(state)
   }
-  return serve(state, id, path, event.request.method === "HEAD")
+  const served = await serve(state, id, path, event.request.method === "HEAD")
+  return served === "changed" ? redirect("/?from=nobuild") : served
 }
 
 const subresource = async (event: FetchEvent, url: URL): Promise<Response> => {
@@ -170,7 +202,8 @@ const subresource = async (event: FetchEvent, url: URL): Promise<Response> => {
   }
   const path = pathOf(url)
   if (path === undefined) return plain(404, "Not in this build.")
-  return serve(state, id, path, event.request.method === "HEAD")
+  const served = await serve(state, id, path, event.request.method === "HEAD")
+  return served === "changed" ? plain(500, "This build changed after it was checked.") : served
 }
 
 self.addEventListener("install", (event) => {

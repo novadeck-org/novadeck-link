@@ -273,7 +273,13 @@ const refresh = async (where: Where, guest: Guest, worker: ServiceWorker, state:
       (have) =>
         guest.fetchBuild({
           signal: aborter.signal,
-          have,
+          // The manifest is in once the files are being checked: from there on, the cached build
+          // isn't waited for, as on the first file's progress. Checking a large build's kept files
+          // can take longer than that patience.
+          have: (file) => {
+            clearTimeout(patience)
+            return have(file)
+          },
           onState: (step) => {
             if (step === "waiting") leave()
           },
