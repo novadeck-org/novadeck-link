@@ -38,6 +38,10 @@ export const guest = {
   /** Default receive limit for one message from the host, when the page doesn't say. */
   maxReceive: 40 * MiB,
   bootstrapMaxReceive: 40 * MiB,
+  /** The largest build `fetchBuild` takes: checked against the manifest before any file is
+   *  fetched, as the loader takes no more (contract 3). */
+  buildMaxFiles: 4096,
+  buildMaxBytes: 256 * MiB,
 } as const
 
 /** Contract 2 §2.10: page.manifest's answer carries the manifest as its body, up to this. */

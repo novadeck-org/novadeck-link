@@ -948,6 +948,11 @@ by Python `noiseprotocol` (`client/test/interop/noise_vectors.py`).
 
 ## 2.13 Changes
 
+**12-09, from the security review's finding 6 (memory before checks):** both Noise messages are
+exactly 48 bytes (an ephemeral key and the empty payload's tag), checked before any cryptography
+(§2.2). Reassembly holds one buffer per message, growing with what arrives, never one copy per
+fragment (§2.5).
+
 **Draft 2** (12-07):
 - `page.manifest`'s answer carries the manifest in the body, like `page.file`, capped at 4 MiB; the
   header is `{id, ok: true, size}`. A real build's manifest is ~95 KB, over the 64 KiB a header may

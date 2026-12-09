@@ -62,7 +62,7 @@ export class SecureChannel {
   #credited = 0
   #received = 0
   #creditedStep = 0
-  #assembly: { binary: boolean; total: number; parts: Bytes[]; length: number } | null = null
+  #assembly: Assembly | null = null
   #assemblyTimer: Timer | null = null
   #noProgressTimer: Timer | null = null
   #pumpTimer: Timer | null = null
@@ -244,15 +244,13 @@ export class SecureChannel {
     if (frame.first) {
       if (this.#assembly !== null) return this.#fail(Close.limit, "protocol")
       if (frame.total > this.#o.maxReceive) return this.#fail(Close.limit, "size")
-      this.#assembly = { binary: frame.binary, total: frame.total, parts: [], length: 0 }
+      this.#assembly = new Assembly(frame.binary, frame.total)
     } else if (this.#assembly === null || this.#assembly.binary !== frame.binary || frame.chunk.length === 0) {
       // An empty later fragment carries nothing and would hold a reassembly open forever.
       return this.#fail(Close.limit, "protocol")
     }
     const a = this.#assembly
-    a.parts.push(frame.chunk.slice())
-    a.length += frame.chunk.length
-    if (a.length > a.total) return this.#fail(Close.limit, "protocol")
+    if (!a.add(frame.chunk)) return this.#fail(Close.limit, "protocol")
     if (this.#assemblyTimer !== null) this.#o.clock.clearTimeout(this.#assemblyTimer)
     this.#assemblyTimer = null
     if (frame.more) {
@@ -261,12 +259,7 @@ export class SecureChannel {
     }
     if (a.length !== a.total) return this.#fail(Close.limit, "protocol")
     this.#assembly = null
-    const whole = new Uint8Array(a.total)
-    let offset = 0
-    for (const part of a.parts) {
-      whole.set(part, offset)
-      offset += part.length
-    }
+    const whole = a.whole()
     if (a.binary) {
       this.#o.onMessage(whole.buffer)
       return
@@ -290,5 +283,49 @@ export class SecureChannel {
     this.#queue.length = 0
     this.#queued = 0
     this.#o.onEnd(end)
+  }
+}
+
+/**
+ * One message being reassembled, into one buffer that grows as bytes arrive (doubling, never past
+ * the declared total, which the first fragment checked against the receive limit). Many small
+ * fragments cost their bytes, not an object each (security review 12-09, finding 6).
+ */
+export class Assembly {
+  readonly binary: boolean
+  readonly total: number
+  length = 0
+  #buffer: Uint8Array<ArrayBuffer>
+
+  constructor(binary: boolean, total: number) {
+    this.binary = binary
+    this.total = total
+    this.#buffer = new Uint8Array(Math.min(total, 64 * 1024))
+  }
+
+  /** Bytes held for this message. */
+  get capacity(): number {
+    return this.#buffer.length
+  }
+
+  /** Adds a fragment's chunk; false when it would pass the total. */
+  add(chunk: Uint8Array): boolean {
+    const length = this.length + chunk.length
+    if (length > this.total) return false
+    if (length > this.#buffer.length) {
+      let size = Math.max(this.#buffer.length, 1)
+      while (size < length) size *= 2
+      const grown = new Uint8Array(Math.min(size, this.total))
+      grown.set(this.#buffer.subarray(0, this.length))
+      this.#buffer = grown
+    }
+    this.#buffer.set(chunk, this.length)
+    this.length = length
+    return true
+  }
+
+  /** The whole message, in a buffer exactly `total` long. */
+  whole(): Uint8Array<ArrayBuffer> {
+    return this.#buffer.length === this.total ? this.#buffer : this.#buffer.slice(0, this.total)
   }
 }

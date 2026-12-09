@@ -156,7 +156,10 @@ export interface Guest {
   bootstrap(options?: { readonly prepared?: Prepared } & Waits): Promise<BootstrapSession>
 
   /** Fetch the computer's build: the manifest, then every file `have` doesn't already hold,
-   *  each checked against the manifest's SHA-256. Resolves only when all are fetched and checked. */
+   *  each checked against the manifest's SHA-256. Resolves only when all are fetched and checked.
+   *  The manifest is checked first, before any file is fetched: at most 4096 files and 256 MiB in
+   *  all, each file at most 40 MiB, with a path (at most 1024 characters, none twice) and a
+   *  64-hex SHA-256; else `protocol`. */
   fetchBuild(options?: Waits & {
     readonly have?: (file: ManifestFile) => boolean | Promise<boolean>
     readonly onProgress?: (done: number, total: number) => void
