@@ -85,10 +85,10 @@ class NodePlatform implements Platform {
       () => {
         this.timer = null;
         this.alarmAt = null;
-        this.slot.alarm().then(
-          () => this.idleCheck(),
-          (e: unknown) => failed("a slot's alarm", e),
-        );
+        this.slot
+          .alarm()
+          .catch((e: unknown) => failed("a slot's alarm", e))
+          .then(() => this.idleCheck());
       },
       Math.max(0, at - Date.now()),
     );
@@ -149,7 +149,7 @@ export interface RunningRelay {
 
 /** Something failed where nothing else catches it: log it, so one request or slot can't end the
  *  process (Node exits on an unhandled rejection) and take every other slot down with it. */
-function failed(what: string, e: unknown): void {
+export function failed(what: string, e: unknown): void {
   process.stderr.write(`relay: ${what} failed: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}\n`);
 }
 
@@ -203,8 +203,8 @@ export async function startRelay(o: RelayOptions): Promise<RunningRelay> {
   }, 30_000);
   sweep.unref();
 
-  /** The request as the shared core reads it, or null when its target isn't a URL (`400 malformed`):
-   *  Node's parser lets through targets such as `http://[` that the URL parser throws on. */
+  /** The request as the shared core reads it, or null when the URL parser refuses its target (`400
+   *  malformed`): Node's HTTP parser lets through targets such as `http://[` that it throws on. */
   const front = (req: http.IncomingMessage, upgrade: boolean): FrontRequest | null => {
     let url: URL;
     try {
@@ -252,19 +252,18 @@ export async function startRelay(o: RelayOptions): Promise<RunningRelay> {
 
   // Each listener contains its own failures: a request that fails ends only its own connection.
   const server = http.createServer((req, res) => {
-    answer(req).then(
-      (a) => {
+    answer(req)
+      .then((a) => {
         res.writeHead(a.status, a.headers);
         res.end(req.method === "HEAD" || a.body === null ? undefined : a.body);
-      },
-      (e: unknown) => {
+      })
+      .catch((e: unknown) => {
         failed("a request", e);
         if (res.headersSent) return void res.destroy();
         const a = refusal(500, "internal", Date.now());
         res.writeHead(a.status, a.headers);
         res.end(a.body);
-      },
-    );
+      });
   });
 
   server.on("upgrade", (req: http.IncomingMessage, socket: Duplex, head: Buffer) => {
