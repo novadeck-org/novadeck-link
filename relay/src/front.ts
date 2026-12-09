@@ -54,7 +54,20 @@ export function baseHeaders(now: number): Record<string, string> {
  *  browsers' list is the domain owner's call, and hard to undo. */
 export const HSTS_VALUE = "max-age=31536000; includeSubDomains";
 
-/** The answer with `Strict-Transport-Security` added, for a build to put on every HTTP answer. */
+/**
+ * Whether an answer for this host carries `Strict-Transport-Security` (`HSTS=1`, §1.12). In the
+ * wildcard layout only a slot's own name does: `includeSubDomains` from the bare domain, or another
+ * name the relay answers `not-a-slot`, would pin every name under it, the operator's other hosts too.
+ */
+export function hstsFor(settings: Settings, host: string): boolean {
+  if (!settings.hsts) return false;
+  if (settings.layout === "single") return true;
+  const name = hostname(host);
+  const suffix = "." + settings.domain;
+  return name.endsWith(suffix) && SLOT_RE.test(name.slice(0, -suffix.length));
+}
+
+/** The answer with `Strict-Transport-Security` added. */
 export function withHsts(a: Answer): Answer {
   return { ...a, headers: { ...a.headers, "strict-transport-security": HSTS_VALUE } };
 }

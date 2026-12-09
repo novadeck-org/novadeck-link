@@ -19,6 +19,7 @@ import {
   type RelaySocket,
   type Settings,
   HSTS_VALUE,
+  hstsFor,
 } from "@novadeck-link/relay";
 import { loader as bundled } from "#loader";
 
@@ -50,10 +51,12 @@ function acceptClose(code: number, reason: string): Response {
   return new Response(null, { status: 101, webSocket: client });
 }
 
-/** With `HSTS=1`, every HTTP answer carries `Strict-Transport-Security` (a 101 has no use for it).
- *  A browser ignores it over plain http (`wrangler dev`), as RFC 6797 §8.1 says. */
-function sealed(res: Response, settings: Settings): Response {
-  if (!settings.hsts || res.status === 101) return res;
+/** With `HSTS=1`, every answer the Worker makes for a slot's name carries `Strict-Transport-Security`
+ *  (`hstsFor`; a 101 has no use for it). A browser ignores it over plain http (`wrangler dev`), as
+ *  RFC 6797 §8.1 says. Answers the platform makes itself (its rate rule's 429, its error pages)
+ *  don't carry it. */
+function sealed(res: Response, request: Request, settings: Settings): Response {
+  if (res.status === 101 || !hstsFor(settings, new URL(request.url).host)) return res;
   const headers = new Headers(res.headers);
   headers.set("strict-transport-security", HSTS_VALUE);
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
@@ -62,7 +65,7 @@ function sealed(res: Response, settings: Settings): Response {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const settings = await settingsOf(env);
-    return sealed(await answer(request, env, settings), settings);
+    return sealed(await answer(request, env, settings), request, settings);
   },
 } satisfies ExportedHandler<Env>;
 
