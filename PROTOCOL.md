@@ -709,6 +709,35 @@ for the wildcard one. To try it on one machine without a proxy, run the wildcard
 MODE=owner ADMIT_SECRET='…' DOMAIN=localhost ORIGIN='http://{slot}.localhost:8787' STATE_DIR=./state node node/src/main.ts
 ```
 
+### After a suspected compromise: a new address (one-computer relays)
+
+On a relay that serves one computer at a time (A, or C's single layout), every computer it has
+served shares one origin on a phone, and a page left open there by a hacked computer's build can
+outlast the cleanup (`SECURITY.md`). Give the relay a new address, so the phone starts on a clean
+origin. A wildcard relay (B, or C's wildcard layout) needs none of this: each computer already has
+its own origin.
+
+1. **Set a new secret first** (§1.11). The hacked computer knows the old one, and with it could take
+   the relay back.
+2. **Serve the relay at a new address:**
+   - **Cloudflare (A):** add a custom domain to the Worker (a name in a zone on your account, for
+     example `"routes": [{ "pattern": "relay2.example.com", "custom_domain": true }]` in its
+     `wrangler.jsonc` environment, or **Domains & Routes** in the dashboard), then turn off the old
+     address (`"workers_dev": false`) and deploy again.
+   - **Node (C):** point a new hostname at the proxy, with its certificate, and drop the old one. If
+     you set `ORIGIN`, set it to the new address and restart: the host signs the origin (§1.4).
+3. **Take the relay over there.** The relay still stores which computer it serves, whatever address
+   reaches it (the Durable Object's binding on Cloudflare, `STATE_DIR` on Node, §1.9), so a computer
+   that isn't the bound one gets `403 not-this-relay` until it takes the relay over. In Novadeck,
+   paste the new address into **My own** with the new secret, then take the relay over (a rebind,
+   §1.9). That cuts off the computer it served before.
+4. **Pair each phone again** at the new address: a phone holds no pin there, and it never reuses
+   what the old origin kept.
+
+Deploying the relay under a new Worker name (`--name`) instead gives a new address *and* a new
+Durable Object with no binding, so the first admitted host takes it without a take-over; the secret
+still keeps other hosts out.
+
 ---
 
 # Contract 2: the channel (version 1)
