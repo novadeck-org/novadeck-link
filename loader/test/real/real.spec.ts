@@ -70,10 +70,9 @@ test("a new slot's pin is written only after the handshake succeeds", async ({ p
   // A wrong host key never gets past the relay's knock: nothing is pinned.
   const wrong = randomBytes(32).toString("base64url")
   await page.goto(`${host.origin}/#t1.${wrong}.${host.invite().code}`)
-  // The relay refuses its knock, which says only that the link's key isn't this computer's: the
-  // phone asks for a new QR code rather than retry the same link. (A wrong-knock close may come as
-  // not-this-relay once the client maps it so; that screen offers a new QR code too.)
-  await expect(screen(page)).toHaveAttribute("data-screen", /^(scan|not-this-relay)$/, { timeout: 20_000 })
+  // The relay refuses its knock (`not-this-relay`, `unknown-phone`), which says only that the
+  // link's key isn't this computer's: the phone offers a new QR code, and deletes nothing.
+  await expect(screen(page)).toHaveAttribute("data-screen", /^(scan|not-this-relay|unknown-phone)$/, { timeout: 20_000 })
   await expect(page.getByRole("button", { name: /Scan a QR code|Pair with a new QR code/ })).toBeVisible()
   // So the right link still pairs.
   await page.goto(host.invite().link)

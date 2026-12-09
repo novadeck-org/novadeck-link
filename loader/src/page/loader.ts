@@ -102,16 +102,20 @@ const openInBrowser = (pairing: Pairing | undefined): void => {
 }
 
 const showEndingScreen = (ending: Ending | undefined, retry: Action, more: readonly Action[]): void => {
+  // The computer (signed, inside the channel) or the relay (refusing the knock) doesn't know this
+  // phone. Neither deletes anything here, and a new QR code is the way on.
+  const unknownPhone = (): void =>
+    show({
+      id: "unknown-phone",
+      title: "Your computer doesn't know this phone",
+      lines: ["Make a new QR code on your computer and scan it. Nothing was deleted on this phone."],
+      actions: [retry, ...more],
+    })
   switch (ending?.advice) {
     case "offline":
       return show({ id: "computer-offline", title: "Your computer isn't connected", lines: ["Make sure Novadeck is running on it and it's awake."], actions: [retry] })
     case "unpaired":
-      return show({
-        id: "unknown-phone",
-        title: "Your computer doesn't know this phone",
-        lines: ["Make a new QR code on your computer and scan it. Nothing was deleted on this phone."],
-        actions: [retry, ...more],
-      })
+      return unknownPhone()
     case "paused":
       return show({ id: "paused", title: "The relay is paused", lines: ["Try again in a few minutes."], actions: [retry] })
     case "update-page":
@@ -122,10 +126,8 @@ const showEndingScreen = (ending: Ending | undefined, retry: Action, more: reado
       return show({ id: "too-many-tabs", title: "Too many Novadeck tabs are open on this phone", lines: ["Close one, then try again."], actions: [retry] })
     case "not-this-relay":
       // The relay refused this link's knock (`4002 unknown-phone`): its computer doesn't hold this
-      // key. Since client 12-09 that's the relay's word, not the computer's, so it isn't
-      // `unpaired` and nothing is deleted for it; the screen stays the one it was.
-      if (ending.reason.startsWith("unknown-phone"))
-        return show({ id: "unknown-phone", title: "Your computer doesn't know this phone", lines: ["Make a new QR code on your computer and scan it."] })
+      // key. That's the relay's word, not the computer's, so it isn't `unpaired` (client #29).
+      if (ending.reason.startsWith("unknown-phone")) return unknownPhone()
       return ending.reason.startsWith("unconfigured")
         ? show({ id: "unconfigured", title: "This relay isn't set up yet", lines: ["Finish setting it up, then try again."], actions: [retry] })
         : show({ id: "not-this-relay", title: "This relay doesn't serve your computer", lines: ["Make a new QR code on your computer."], actions: [retry, ...more] })
@@ -241,10 +243,12 @@ const pair = async (where: Where, client: GuestModule, worker: ServiceWorker, st
     const { kind, ending } = linkErrorOf(error)
     if (kind === "aborted") return scan(where, client, worker, state)
     if (kind === "pin-mismatch") return show({ id: "wrong-computer", title: "This link is for a different computer", lines: ["Nothing was changed."] })
-    // The handshake with the link's key didn't check out, or the computer refused the link's knock:
-    // most likely a QR code from an earlier setup of the computer. Nothing was deleted; a pin is
-    // only written once a handshake succeeds.
-    if (kind === "handshake" || ending?.advice === "unpaired")
+    // The handshake with the link's key didn't check out, or the relay refused the link's knock
+    // (`not-this-relay`, `unknown-phone`: the key isn't its computer's), or the computer refused
+    // it: most likely a QR code from an earlier setup of the computer. Nothing was deleted; a pin
+    // is only written once a handshake succeeds.
+    const refusedKnock = ending?.advice === "not-this-relay" && ending.reason.startsWith("unknown-phone")
+    if (kind === "handshake" || refusedKnock || ending?.advice === "unpaired")
       return scan(where, client, worker, state, "This QR code doesn't match your computer any more. Make a new QR code on your computer.")
     return showEnding(ending, { label: "Try again", primary: true, run: () => void pair(where, client, worker, state, pairing) }, [scanAnew])
   }
