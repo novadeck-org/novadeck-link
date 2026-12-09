@@ -92,7 +92,8 @@ export const startStub = async () => {
       req.on("end", () => resolve(text ? JSON.parse(text) : {}))
     })
   // What reached the stub, for a failed test to show: each connection and request, the address it
-  // came in on, and when. A page load that hangs with none of these never reached the stub.
+  // came in on, when, and whether it was answered. A page load that hangs with none of these never
+  // reached the stub.
   const seen = []
   const note = (what, socket, path) => {
     seen.push({ at: Date.now(), what, local: `${socket.localAddress}:${socket.localPort}`, ...(path && { path }) })
@@ -101,6 +102,14 @@ export const startStub = async () => {
   const answer = async (req, res) => {
     const url = new URL(req.url, "http://x")
     note("request", req.socket, `${req.method} ${url.pathname}`)
+    // And how it ended: answered (sent in full), or dropped before that. A page load that hangs
+    // after an answer stalled in the browser; one with neither, here.
+    // (Its address kept now: a dropped socket no longer has one.)
+    const from = { localAddress: req.socket.localAddress, localPort: req.socket.localPort }
+    res.once("finish", () => note("answered", from, `${res.statusCode} ${url.pathname}`))
+    res.once("close", () => {
+      if (!res.writableFinished) note("dropped", from, url.pathname)
+    })
     state.requests.push(url.pathname)
     if (url.pathname === "/version") {
       if (state.versionDown) {
