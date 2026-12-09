@@ -87,7 +87,8 @@ export async function openGuest(options: { slot: string; origin?: string; hostKe
     const answer = (await (await call("handshake", { hostKey }, signal)).json()) as { ok: boolean; unreadable?: boolean }
     // The computer is at the slot but can't read message 1 (its key changed): client 2491b85+.
     if (answer.unreadable) throw new LinkError("handshake")
-    if (!answer.ok) throw new LinkError("ended", { code: 4002, reason: "unknown-phone", advice: "unpaired" })
+    // The relay's refusal of the knock: `not-this-relay`, as the real client says it since 12-09.
+    if (!answer.ok) throw new LinkError("ended", { code: 4002, reason: "unknown-phone", advice: "not-this-relay" })
     if (!(await get(`pin:${slot}`))) await set(`pin:${slot}`, hostKey)
   }
   const device = () => get<{ id: string; state: "active" | "pending"; name: string; createdAt: number }>("device").then((d) => d ?? null)

@@ -143,7 +143,9 @@ test("an old QR code with the wrong key: the knock fails (4002) and no pin is wr
   const { guest } = await w.guest({ hostKey: wrong.publicKey })
   w.runner.codes.add("c")
   const r = await drive(w.clock, guest.signIn({ code: "c", name: "n" }).catch((e: unknown) => e))
-  assert.equal((r as LinkError).ending?.advice, "unpaired")
+  // The relay's refusal isn't the computer's word: this relay's computer doesn't hold the link's
+  // key, which is never "unpaired" (security review 12-09, finding 4).
+  assert.equal((r as LinkError).ending?.advice, "not-this-relay")
   assert.equal(guest.pinned, false)
 })
 
@@ -260,7 +262,7 @@ test("a pending device that can't reach its computer: connect throws `ended` wit
   w.relay.knock = b64u(knockOf(generateHostKey().publicKey))
   const r = await drive(w.clock, guest.connect().catch((e: unknown) => e))
   assert.ok(r instanceof LinkError && r.kind === "ended", String(r))
-  assert.deepEqual([r.ending?.code, r.ending?.advice], [4002, "unpaired"])
+  assert.deepEqual([r.ending?.code, r.ending?.advice], [4002, "not-this-relay"])
   assert.deepEqual(await guest.device(), pending, "the pending key is kept for a later settle")
   assert.equal(await drive(w.clock, guest.settle()), null, "settle() still says: not settled")
 })
