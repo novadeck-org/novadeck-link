@@ -18,16 +18,16 @@ app (report those to Novadeck's own repository).
 ## What the relay is trusted with
 
 The relay only forwards end-to-end-encrypted bytes (contract 2's Noise NK channel). But the page a
-phone runs comes from the relay, so **whoever runs a relay could change that page and see what that
-phone sees.** That's the promise Novadeck shows at pairing, and the reason anyone can run their own
-relay. Ours runs this repository's code and is deployed only on the owner's go; deploys move to this
-repository's CI, from tagged commits on `main`, once its deploy workflow is live. Findings that need
-the operator to serve a modified page are known and accepted. A way to read or change content
-**without** serving a modified page is a vulnerability.
+phone runs comes from the relay, so **whoever runs a relay could change that page and use that
+phone's access to its computer, terminals included.** That's the promise Novadeck shows at pairing,
+and the reason anyone can run their own relay. Ours runs this repository's code and is deployed only
+on the owner's go; deploys move to this repository's CI, from tagged commits on `main`, once its
+deploy workflow is live. Findings that need the operator to serve a modified page are known and
+accepted. A way to read or change content **without** serving a modified page is a vulnerability.
 
 | Who | Can | Must not be able to |
 | --- | --- | --- |
-| The relay operator | see IPs, slots, timing and sizes; drop or delay traffic; serve the phone's page, and so read that phone's sessions or change its pairing | read or change content without serving a modified page |
+| The relay operator | see IPs, slots, timing and sizes; drop or delay traffic; serve the phone's page, and so use that phone's access to its computer, terminals included, or change its pairing | read or change content without serving a modified page |
 | A computer a phone paired with | run anything in its own app on the phone | touch the phone's data for any other computer, or act as that phone toward another computer |
 | A bug or XSS in a computer's build | everything that device can do on that computer, terminals included: an endpoint compromise of that computer | copy the device key off the phone through the browser's API; keep a tunnel connection alive once nothing in the browser can use the key |
 | The network | see TLS to the relay, and the slot in DNS and SNI | anything more |
