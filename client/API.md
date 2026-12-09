@@ -69,7 +69,8 @@ Reasons follow contract 1 §1.8: a detail word, then `key=value` words; `retry=<
   host refused the relay's `ready` limits, contract 1 §1.7: advice `not-this-relay`);
 - `4006 size`, `4006 budget retry=<s>`, `4006 protocol` (a framing or credit violation),
   `4006 handshake` (Noise failed), `4006 error` (the host's `wire` callback threw);
-- `4002 revoked` (`closeDevice`), `4002 signed-out` (after a bootstrap `sign-out`);
+- `4002 revoked` (`closeDevice`, which spares a connection whose `sign-out` is committing: it
+  answers, then closes itself), `4002 signed-out` (after a bootstrap `sign-out`);
 - `1000 aborted` (a `Waits.signal` fired), `1000` with no reason (`close()`), `1001 off`
   (`closeAll`'s default).
 
@@ -472,9 +473,11 @@ export type BootstrapHandlers = {
   manifest(deviceId: string): Manifest | Promise<Manifest>
   /** Real paths, no hidden files: the runner's own file serving. Undefined → not found. */
   file(deviceId: string, path: string): Uint8Array | undefined | Promise<Uint8Array | undefined>
-  /** Revoke this device. Called once the `ok` reply is written (or after 10 s); when it returns,
-   *  the library closes this connection with 4002 `signed-out`. The runner ends the device's
-   *  other connections with `closeDevice`. */
+  /** Revoke this device, committed by the time it returns: only then does the library answer
+   *  `ok`, the computer's word in the channel that the device is out, and close this connection
+   *  with 4002 `signed-out` once that's written. A throw answers `{refused: "error"}` and closes
+   *  the connection `1000 error` (the device may be out all the same). The runner
+   *  ends the device's other connections with `closeDevice`, which leaves this one to answer. */
   signOut(deviceId: string): void | Promise<void>
 }
 
