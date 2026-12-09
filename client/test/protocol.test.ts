@@ -35,16 +35,16 @@ test("credit beyond the bytes actually sent closes the channel", async () => {
   assert.deepEqual(closed, { code: 4006, reason: "protocol" })
 })
 
-test("no mode frame within 10 s of ready: closed", async () => {
+test("no mode frame within 5 s of ready: closed", async () => {
   const w = world()
   const g = await rawGuest(w)
   const start = w.clock.now()
   const closed = await drive(w.clock, g.closed, 20_000)
   assert.equal(closed.code, 4008)
-  assert.ok(w.clock.now() - start <= 10_500)
+  assert.ok(w.clock.now() - start <= 5_500)
 })
 
-test("a mode but no proof within 10 s more: closed", async () => {
+test("a mode but no proof within 5 s more: closed", async () => {
   const w = world()
   const g = await rawGuest(w)
   g.write(encodeMode("wire"))

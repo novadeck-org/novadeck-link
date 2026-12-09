@@ -23,9 +23,15 @@ export const host = {
   nonceEveryTicks: 5,
   answerDeadlineMs: 120_000,
   silenceMs: 60_000,
-  modeDeadlineMs: 10_000,
-  proofDeadlineMs: 10_000,
+  /** From dialing `/r1/data` to the relay's `ready`: the relay splices as the dial lands. */
+  readyDeadlineMs: 10_000,
+  // A real guest sends its offer, Noise, mode and proof back to back, so a connection that hasn't
+  // authenticated after these holds a pair for nothing (the bootstrap flood, review 12-09).
+  modeDeadlineMs: 5_000,
+  proofDeadlineMs: 5_000,
   maxConnections: 32,
+  /** Connections not yet authenticated, at most: past it the oldest is closed for the new one. */
+  maxPending: 8,
   wirePerDevice: 4,
   /** Bound bootstrap connections per device: past it, binding another closes the device's oldest
    *  (4008 `replaced`). As many as wire's, for as many tabs fetching a build at once; a device

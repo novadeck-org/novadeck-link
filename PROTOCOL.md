@@ -84,7 +84,9 @@ Every path below is on a slot's origin (wildcard) or the relay's origin (single)
 | `/r1/data` | GET + Upgrade | host | a data socket, claiming a pair token (§1.7) |
 | `/`, `/client.js`, `/sw.js`, `/loader/*` | GET | browser | the loader's files, as the loader package lists them, with the headers it lists (contract 3). Not part of contract 1 beyond being served on every slot origin, configured or not |
 
-Anything else: `404 not-found`. A non-upgrade request to an upgrade path: `426 upgrade`.
+Anything else: `404 not-found`. A non-upgrade request to an upgrade path: `426 upgrade`. On Node,
+a request target its URL parser refuses gets `400 malformed`, and a request the relay fails on
+gets `500 internal`; either ends only that request. On Cloudflare the platform answers both itself.
 
 **Per-IP rate.** Every request under `/r1/` (upgrade or not, `/r1/state` included) counts against
 its IP: 50 per 10 s by default. Past it, the answer is `429 rate`, on every path and every role,
@@ -554,6 +556,8 @@ checked against them.
 - ⚑ Host: `503 new-slots` at admission, while a wildcard relay refuses slots it hasn't admitted
   before (`NO_NEW_SLOTS`, §1.11, check 9): back off an hour and say so (§1.13). `/version` gains
   `newSlots`. A slot is recorded as known at its first admitted host.
+- Node: a request target its URL parser refuses gets `400 malformed`, and a request the relay
+  fails on gets `500 internal`, each ending only that request (§1.3). The Node relay exited on both.
 
 **Draft 3:**
 - A rebind in the same minute as the binding's last move passes with a fresh nonce; `409 replay`
@@ -796,8 +800,14 @@ message.
 ## 2.4 Mode
 
 The guest's **first frame** names the mode. Anything else first: `4006 protocol`.
-- **Host deadlines:** 10 s from `ready` to Noise and the mode; then 10 s to authenticate (a wire
-  proof, or bootstrap's `hello` or successful `sign-in`). Missing either: `4008 timeout`.
+- **Host deadlines:** 10 s from dialing `/r1/data` to the relay's `ready`; 5 s from `ready` to
+  Noise and the mode; then 5 s to authenticate (a wire proof, or bootstrap's `hello` or successful
+  `sign-in`). Missing any: `4008 timeout`. A real guest sends its offer, Noise, mode and proof back
+  to back.
+- **Connections not yet authenticated:** at most 8 (host policy). An `open` past that closes the
+  oldest such connection `4008 evicted`, passing over one whose `hello` or `sign-in` the host is
+  handling while another can go; an authenticated connection is never closed for it. A connection
+  still dialing counts.
 - `wire`: the wire protocol runs over data messages; its `wire.handshake {token}` carries the proof
   (§2.8). `bootstrap`: §2.10.
 
@@ -895,7 +905,8 @@ doesn't know closes nothing. A fifth is refused **`4001 device-limit`**, never d
 - The endpoints' own codes and reasons (contract 1 §1.8 form): `4001 device-limit`,
   `4002 revoked` / `4002 signed-out`, `4005 update-page` / `update-host` / `relay-limits`,
   `4006 protocol` / `handshake` / `size` / `budget retry=<s>`, `4008 heartbeat` / `no-progress` /
-  `timeout` / `replaced` / `proof`, `1000` (closed on purpose), `1001 off` (the tunnel turned off).
+  `timeout` / `replaced` / `proof` / `evicted`, `1000` (closed on purpose; `1000 refused` after a
+  refused attempt before binding), `1001 off` (the tunnel turned off).
 - **The host's budgets:** a connection whose queued + in-flight bytes would pass its limit closes
   `4006 budget retry=5`; past the aggregate (256 MiB), the connection with the most queued bytes
   closes `4006 budget retry=30`.
@@ -904,7 +915,8 @@ doesn't know closes nothing. A fifth is refused **`4001 device-limit`**, never d
 
 Request and response, each **one binary data message**: `u32` header length, a UTF-8 JSON header
 (at most 64 KiB), then a body (only `page.file`'s and `page.manifest`'s answers have one). Every header has a numeric `id`;
-an answer carries its request's `id`. Requests may overlap.
+an answer carries its request's `id`. Requests may overlap once the connection is bound; before
+that, a guest sends one request and waits for its answer (see "One attempt before binding").
 
 | Request (`op`) | Fields | Answer |
 | --- | --- | --- |
@@ -922,8 +934,13 @@ an answer carries its request's `id`. Requests may overlap.
   drops its old key and signs in once more without it, with the same code.
 - **Bootstrap connections are short:** an end closes one when the call that opened it is done
   (a sign-in, a `hello`, a build fetched, a sign-out). They count against the relay's pairs, so a
-  host keeps at most 4 bound to one device (as many as wire, one per tab): binding a fifth closes that device's oldest
-  `4008 replaced` (host policy).
+  host keeps at most 4 bound to one device (as many as wire, one per tab): binding a fifth closes
+  that device's oldest `4008 replaced` (host policy).
+- **One attempt before binding:** on a connection not yet bound, any answer but `hello`'s or
+  `sign-in`'s `ok` (a refused `hello` or `sign-in`, `unbound`, `unknown-op`, `error`, or a second
+  `hello` or `sign-in` while one is pending) is written, and then the host closes the connection
+  `1000 refused`; it reads nothing more from it. A guest opens a new connection for its next
+  attempt (as the library's does). A bound connection's refusals leave it open.
 - **Binding:** only a connection bound to a device, by `hello` or a successful `sign-in`, may call
   `page.manifest`, `page.file` or `sign-out` (else `{refused: "unbound"}`). A second `hello` or
   `sign-in` on a bound connection: `{refused: "bound"}`. Revoking the device ends the connection.
@@ -953,6 +970,13 @@ by Python `noiseprotocol` (`client/test/interop/noise_vectors.py`).
 **12-09, from the security review's finding 7:** a host keeps at most 4 bootstrap connections bound
 to one device, closing the oldest `4008 replaced` for a fifth (§2.10), so one device can't hold
 every pair with them.
+
+**Draft 3** (12-09, from the security review's finding 1, the bootstrap flood): anyone with the host
+key (an old QR, a revoked phone, a relay the computer used) can knock and finish Noise, so what a
+connection can do before it authenticates is bounded: one `hello` or `sign-in` attempt per
+connection, then `1000 refused` (§2.10); 5 s to the mode and 5 s more to the proof, down from 10 s
+each, plus 10 s from the data dial to `ready`; and at most 8 unauthenticated connections, a new one
+closing the oldest `4008 evicted` (§2.4).
 
 **Draft 2** (12-07):
 - `page.manifest`'s answer carries the manifest in the body, like `page.file`, capped at 4 MiB; the
