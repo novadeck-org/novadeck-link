@@ -801,7 +801,7 @@ class BootstrapSessionImpl implements BootstrapSession {
       if (typeof file !== "object" || file === null) throw new LinkError("protocol")
       const { path, size, sha256 } = file as Record<string, unknown>
       if (typeof path !== "string" || path.length === 0 || path.length > 1024 || paths.has(path)) throw new LinkError("protocol")
-      if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0 || size > policy.bootstrapMaxReceive) throw new LinkError("protocol")
+      if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0 || size > policy.buildMaxFile) throw new LinkError("protocol")
       if (typeof sha256 !== "string" || !/^[0-9a-fA-F]{64}$/.test(sha256)) throw new LinkError("protocol")
       paths.add(path)
       total += size

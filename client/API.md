@@ -158,7 +158,7 @@ export interface Guest {
   /** Fetch the computer's build: the manifest, then every file `have` doesn't already hold,
    *  each checked against the manifest's SHA-256. Resolves only when all are fetched and checked.
    *  The manifest is checked first, before any file is fetched: at most 4096 files and 256 MiB in
-   *  all, each file at most 40 MiB, with a path (at most 1024 characters, none twice) and a
+   *  all, each file at most 40 MiB less 64 KiB and 4 bytes (its answer is one message), with a path (at most 1024 characters, none twice) and a
    *  64-hex SHA-256; else `protocol`. */
   fetchBuild(options?: Waits & {
     readonly have?: (file: ManifestFile) => boolean | Promise<boolean>
@@ -275,6 +275,7 @@ export type WireChannel = {
 ```ts
 export interface BootstrapSession {
   readonly deviceId: string
+  /** The computer's manifest, checked as `fetchBuild` says (limits, paths, hashes); else `protocol`. */
   manifest(): Promise<Manifest>
   file(path: string): Promise<Uint8Array>
   close(): void

@@ -64,8 +64,8 @@ test("a manifest over the build's limits is refused before any file is fetched",
     { build: "b", files: Array.from({ length: 4097 }, (_, i) => entry(`f${i}`, 1)) },
     // 257 MiB in all, each file within 40 MiB.
     { build: "b", files: Array.from({ length: 7 }, (_, i) => entry(`f${i}`, 37 * 1024 * 1024)) },
-    // One file over the 40 MiB a message may be.
-    { build: "b", files: [entry("big", 40 * 1024 * 1024 + 1)] },
+    // One file a byte over what one answer can carry.
+    { build: "b", files: [entry("big", 40 * 1024 * 1024 - 64 * 1024 - 3)] },
     // A path twice.
     { build: "b", files: [entry("a", 1), entry("a", 1)] },
   ]
