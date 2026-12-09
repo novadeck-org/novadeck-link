@@ -510,6 +510,47 @@ test.describe("single origin", () => {
     expect(await clientRecords(page)).toEqual(expect.arrayContaining(["device", `pin:${slotA}`]))
   })
 
+  test("data the old build left only in localStorage is cleared too", async ({ page }) => {
+    await pairA(page, stub.origin(null))
+    await page.evaluate(async () => {
+      localStorage.setItem("left", "from-A")
+      for (const name of await caches.keys()) await caches.delete(name)
+      await new Promise((resolve) => {
+        const request = indexedDB.deleteDatabase("novadeck-link")
+        request.onsuccess = request.onerror = resolve
+      })
+    })
+    Object.assign(stub.state, { slot: slotB, hostKey: hostKeyB })
+    await page.goto(linkFor(stub.origin(null), hostKeyB, stub.code()))
+    await expectApp(page)
+    expect(await page.evaluate(() => localStorage.getItem("left"))).toBeNull()
+  })
+
+  test("a cached build kept for another slot isn't opened while the computer is away: no loop back here", async ({ page }) => {
+    await pairA(page, stub.origin(null))
+    // A pin for the new slot, as a live old tab could write, keeps the cleanup from running.
+    await page.evaluate(
+      (slot) =>
+        new Promise<void>((resolve) => {
+          const request = indexedDB.open("novadeck-link", 1)
+          request.onsuccess = () => {
+            const put = request.result.transaction("kv", "readwrite").objectStore("kv").put("forged", `pin:${slot}`)
+            put.onsuccess = () => {
+              request.result.close()
+              resolve()
+            }
+          }
+        }),
+      slotB,
+    )
+    Object.assign(stub.state, { slot: slotB, hostKey: hostKeyB, hostHere: false })
+    stub.state.requests = []
+    await page.goto(`${stub.origin(null)}/`)
+    await page.waitForTimeout(9000)
+    await expect(screen(page)).toHaveAttribute("data-screen", "loading")
+    expect(stub.state.requests.filter((path) => path === "/").length).toBeLessThan(3)
+  })
+
   test("asks to close other tabs while one holds the old data", async ({ page, context }) => {
     await pairA(page, stub.origin(null))
     const holder = await context.newPage()

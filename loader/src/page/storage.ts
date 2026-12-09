@@ -10,12 +10,17 @@ import { clientDatabases } from "./client-api.ts"
 export const holdsData = async (current: string | null): Promise<boolean> => {
   if (current !== null) return true
   try {
-    if ((await indexedDB.databases()).length > 0) return true
+    if (localStorage.length > 0) return true
   } catch {
-    // An engine without `databases()` can't say: count it as holding some.
+    // No localStorage: nothing kept there.
+  }
+  // An engine that can't say counts as holding some.
+  try {
+    if ((await indexedDB.databases()).length > 0) return true
+    return (await caches.keys()).some((name) => name !== "nd-loader-state")
+  } catch {
     return true
   }
-  return (await caches.keys()).some((name) => name !== "nd-loader-state")
 }
 
 const deleteDatabase = (name: string, onBlocked: () => void): Promise<void> =>

@@ -248,6 +248,10 @@ const pair = async (where: Where, client: GuestModule, worker: ServiceWorker, st
   return refresh(where, guest, worker, state, true)
 }
 
+// Whether the cached build is the bound slot's, on a single origin: the worker sends a page for
+// another slot back here, so opening it would only loop.
+const fits = (where: Where, state: WorkerState): boolean => where.mode !== "single" || state.boundSlot === where.slot
+
 // Fetches the computer's current build into the worker's cache, then opens the app. With a
 // build already cached and the computer away, the app opens on the cached build.
 const refresh = async (where: Where, guest: Guest, worker: ServiceWorker, state: WorkerState, fresh: boolean): Promise<void> => {
@@ -256,7 +260,7 @@ const refresh = async (where: Where, guest: Guest, worker: ServiceWorker, state:
   // With a build to fall back on, a computer that's away doesn't hold the app back: the app says
   // so itself, and this build is the one it runs.
   const leave = () => {
-    if (fresh || !state.current) return
+    if (fresh || !state.current || !fits(where, state)) return
     away = true
     aborter.abort()
   }
@@ -286,7 +290,7 @@ const refresh = async (where: Where, guest: Guest, worker: ServiceWorker, state:
     // current, so it stays one tap away. Not right after pairing, as nowhere else in refresh: a
     // build from before a new pairing isn't offered in its place.
     if (error instanceof BuildRefused) {
-      const last = !fresh && state.current !== null
+      const last = !fresh && state.current !== null && fits(where, state)
       return show({
         id: "build-refused",
         title: "This build can't be opened",
@@ -317,7 +321,7 @@ const refresh = async (where: Where, guest: Guest, worker: ServiceWorker, state:
           },
         ],
       })
-    if (!fresh && state.current && (away || kind === "aborted" || kind === "network" || ["offline", "reconnect", "backoff", "paused"].includes(ending?.advice ?? "")))
+    if (!fresh && state.current && fits(where, state) && (away || kind === "aborted" || kind === "network" || ["offline", "reconnect", "backoff", "paused"].includes(ending?.advice ?? "")))
       return goApp()
     return showEnding(ending, again())
   }
@@ -396,10 +400,13 @@ export const start = async (): Promise<void> => {
   // Never keyed on a marker kept on the origin, which the old computer's build can rewrite; a pin
   // for the new slot needs the new computer's key, from its QR code.
   if (mode === "single" && (await holdsData(state.current)) && !(await pinned(client, slot))) {
-    show({ id: "clearing", title: "Clearing the old computer's data…", busy: true })
+    // Said only when it takes a while: an origin left with an empty database (an earlier visit
+    // that didn't pair) clears at once.
+    const saying = setTimeout(() => show({ id: "clearing", title: "Clearing the old computer's data…", busy: true }), 400)
     await deleteEverything(() =>
       show({ id: "close-tabs", title: "Close other Novadeck tabs", busy: true, lines: ["This relay now serves another computer. Close Novadeck's other tabs on this phone so this one can clear the old computer's data."] }),
     )
+    clearTimeout(saying)
     await ask(worker, { type: "forget" }, 10_000).catch(() => undefined)
     state = await statusOf(worker)
   }
