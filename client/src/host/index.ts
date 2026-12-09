@@ -119,6 +119,9 @@ export type HostOptions = {
   readonly maxSend: number
   readonly aggregateBudget?: number
   readonly maxConnections?: number
+  /** Connections not yet authenticated, at most (default 8, at least 1): past it, a new one
+   *  closes the oldest, passing over one whose sign-in the runner is handling. */
+  readonly maxPending?: number
   readonly versions?: readonly number[]
   readonly oldestSafe?: number
   readonly dial?: (url: string, headers: Record<string, string>) => WebSocketLike
@@ -198,6 +201,15 @@ class HostImpl implements Host {
   }
 
   open(pairToken: string): "dialing" | "busy" {
+    // Anyone with the host key can reach this far, so connections that haven't authenticated get a
+    // few places, and a new one takes the oldest's: a real phone authenticates within a round trip
+    // or two, and a flood can't keep it out by holding every place (review 12-09).
+    // One whose sign-in or hello the runner is handling is passed over while another can go: its
+    // proof has checked out, and closing it would lose an answer the runner has given.
+    const pending = [...this.connections].filter((c) => c.stage !== "bound")
+    if (pending.length >= Math.max(1, this.o.maxPending ?? policy.maxPending)) {
+      ;(pending.find((c) => !c.authenticating) ?? pending[0])!.close(Close.lost, "evicted")
+    }
     if (this.connections.size >= (this.o.maxConnections ?? policy.maxConnections)) return "busy"
     const ws = (this.o.dial ?? defaultDial)(this.o.dataUrl, { "Novadeck-Tunnel-Pair": pairToken })
     const connection = new Connection(this, this.#nextId++, new RelaySocket(ws))
@@ -279,6 +291,12 @@ class Connection {
   #settleClosed: () => void = () => {}
   readonly closed: Promise<void>
   #signingIn = false
+  #spent = false
+
+  /** A `hello` or `sign-in` the runner is handling. */
+  get authenticating(): boolean {
+    return this.#signingIn
+  }
 
   constructor(host: HostImpl, id: number, socket: RelaySocket) {
     this.host = host
@@ -287,6 +305,7 @@ class Connection {
     this.closed = new Promise((resolve) => {
       this.#settleClosed = resolve
     })
+    this.#deadline = this.clock.setTimeout(() => this.close(Close.lost, "timeout"), policy.readyDeadlineMs)
     socket.onText((text) => this.#text(text))
     socket.onClose((closed) => {
       if (!closed.opened) host.event({ type: "dial-failed", id })
@@ -319,6 +338,7 @@ class Connection {
     }
     this.socket.markReady()
     this.stage = "handshake"
+    this.#clearDeadline()
     const deadlineAt = this.clock.now() + policy.modeDeadlineMs
     this.#deadline = this.clock.setTimeout(() => this.close(Close.lost, "timeout"), policy.modeDeadlineMs)
     const pacer = new Pacer({ rate, burst }, this.clock)
@@ -561,6 +581,8 @@ class Connection {
   // ── Bootstrap ─────────────────────────────────────────────────────────────
 
   async #bootstrap(data: string | ArrayBuffer): Promise<void> {
+    // Refused once before binding: the connection is closing, and nothing more on it is read.
+    if (this.#spent) return
     const envelope = decodeEnvelope(data)
     const id = envelope?.header["id"]
     if (envelope === null || typeof id !== "number" || !Number.isSafeInteger(id)) return this.close(Close.limit, "protocol")
@@ -568,14 +590,23 @@ class Connection {
     const reply = (header: Record<string, unknown>, body?: Uint8Array) => {
       if (this.stage !== "ended") this.send(encodeEnvelope({ id, ...header }, body))
     }
+    // One attempt per connection before it's bound (review 12-09): anyone with the host key gets
+    // this far, so a refused `hello` or `sign-in`, or any other call, is answered and then the
+    // connection closes, once the answer is written. A bound connection's refusals leave it open.
+    const refuse = (header: Record<string, unknown>) => {
+      if (this.stage === "bound") return reply(header)
+      this.#spent = true
+      reply(header)
+      void this.#drained(2_000).then(() => this.close(Close.normal, "refused"))
+    }
     const handlers = this.host.o.bootstrap
     try {
       switch (h["op"]) {
         case "hello": {
-          if (this.stage !== "proof" || this.#signingIn) return reply({ refused: "bound" })
+          if (this.stage !== "proof" || this.#signingIn) return refuse({ refused: "bound" })
           const deviceId = h["device"]
           const signature = typeof h["signature"] === "string" ? fromB64u(h["signature"]) : null
-          if (typeof deviceId !== "string" || !isDeviceId(deviceId) || signature === null) return reply({ refused: "bad-proof" })
+          if (typeof deviceId !== "string" || !isDeviceId(deviceId) || signature === null) return refuse({ refused: "bad-proof" })
           // One authentication at a time: a hello and a sign-in racing would leave one unanswered.
           this.#signingIn = true
           let answer: DeviceAnswer
@@ -584,22 +615,22 @@ class Connection {
           } finally {
             this.#signingIn = false
           }
-          if ("refused" in answer) return reply(answer.refused === "unknown" ? { refused: "unknown" } : { refused: "refused", words: answer.words })
+          if ("refused" in answer) return refuse(answer.refused === "unknown" ? { refused: "unknown" } : { refused: "refused", words: answer.words })
           if (deviceIdOf(answer.publicKey) !== deviceId || !verifyP256(answer.publicKey, signature, bootstrapMessage(this.handshakeHash))) {
-            return reply({ refused: "bad-proof" })
+            return refuse({ refused: "bad-proof" })
           }
           if (!this.#bind({ deviceId, publicKey: answer.publicKey })) return this.#isEnded() ? undefined : reply({ refused: "bound" })
           return reply({ ok: true })
         }
         case "sign-in": {
-          if (this.stage !== "proof" || this.#signingIn) return reply({ refused: "bound" })
+          if (this.stage !== "proof" || this.#signingIn) return refuse({ refused: "bound" })
           const publicKey = typeof h["publicKey"] === "string" ? fromB64u(h["publicKey"]) : null
           const signature = typeof h["signature"] === "string" ? fromB64u(h["signature"]) : null
           const code = h["code"]
           const name = h["name"]
-          if (typeof code !== "string" || typeof name !== "string" || code.length > 512 || name.length > 256) return reply({ refused: "bad-proof" })
+          if (typeof code !== "string" || typeof name !== "string" || code.length > 512 || name.length > 256) return refuse({ refused: "bad-proof" })
           if (publicKey === null || signature === null || !verifyP256(publicKey, signature, signInMessage(this.handshakeHash))) {
-            return reply({ refused: "bad-proof" })
+            return refuse({ refused: "bad-proof" })
           }
           const deviceId = deviceIdOf(publicKey)
           let replaces: SignInRequest["replaces"]
@@ -608,7 +639,7 @@ class Connection {
             const rec = r as Record<string, unknown>
             const old = rec["device"]
             const rsig = typeof rec["signature"] === "string" ? fromB64u(rec["signature"]) : null
-            if (typeof old !== "string" || !isDeviceId(old) || rsig === null) return reply({ refused: "bad-proof" })
+            if (typeof old !== "string" || !isDeviceId(old) || rsig === null) return refuse({ refused: "bad-proof" })
           }
           this.#signingIn = true
           let answer: SignInAnswer
@@ -622,7 +653,7 @@ class Connection {
               const known = await handlers.device(old)
               const hh = this.handshakeHash
               if ("refused" in known || deviceIdOf(known.publicKey) !== old || !verifyP256(known.publicKey, rsig, replacesMessage(publicKey, hh))) {
-                return reply({ refused: "bad-proof" })
+                return refuse({ refused: "bad-proof" })
               }
               const oldKey = known.publicKey
               replaces = { deviceId: old, publicKey: oldKey, checkReplaces: (k) => equal(k, oldKey) }
@@ -631,27 +662,27 @@ class Connection {
           } finally {
             this.#signingIn = false
           }
-          if ("refused" in answer) return reply(answer.refused === "refused" ? { refused: "refused", words: answer.words } : { refused: answer.refused })
+          if ("refused" in answer) return refuse(answer.refused === "refused" ? { refused: "refused", words: answer.words } : { refused: answer.refused })
           if (!this.#bind({ deviceId, publicKey })) return this.#isEnded() ? undefined : reply({ refused: "bound" })
           return reply({ ok: true, device: deviceId })
         }
         case "page.manifest": {
-          if (this.stage !== "bound" || this.deviceId === null) return reply({ refused: "unbound" })
+          if (this.stage !== "bound" || this.deviceId === null) return refuse({ refused: "unbound" })
           // The manifest goes in the body, like a file: a real build's is far over the 64 KiB header.
           const body = utf8(JSON.stringify(await handlers.manifest(this.deviceId)))
-          if (body.length > manifestMax) return reply({ refused: "error" })
+          if (body.length > manifestMax) return refuse({ refused: "error" })
           return reply({ ok: true, size: body.length }, body)
         }
         case "page.file": {
-          if (this.stage !== "bound" || this.deviceId === null) return reply({ refused: "unbound" })
+          if (this.stage !== "bound" || this.deviceId === null) return refuse({ refused: "unbound" })
           const path = h["path"]
-          if (typeof path !== "string" || path.length > 1024) return reply({ refused: "not-found" })
+          if (typeof path !== "string" || path.length > 1024) return refuse({ refused: "not-found" })
           const bytes = await handlers.file(this.deviceId, path)
-          if (bytes === undefined) return reply({ refused: "not-found" })
+          if (bytes === undefined) return refuse({ refused: "not-found" })
           return reply({ ok: true, size: bytes.length }, bytes)
         }
         case "sign-out": {
-          if (this.stage !== "bound" || this.deviceId === null) return reply({ refused: "unbound" })
+          if (this.stage !== "bound" || this.deviceId === null) return refuse({ refused: "unbound" })
           const deviceId = this.deviceId
           reply({ ok: true })
           // The answer may sit behind a large page.file, and revoking ends this connection: wait
@@ -662,10 +693,10 @@ class Connection {
           return
         }
         default:
-          return reply({ refused: "unknown-op" })
+          return refuse({ refused: "unknown-op" })
       }
     } catch {
-      reply({ refused: "error" })
+      refuse({ refused: "error" })
     }
   }
 }
