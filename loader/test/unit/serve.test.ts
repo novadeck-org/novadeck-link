@@ -33,6 +33,8 @@ describe.skipIf(!built)("serveLoader", async () => {
       const answer = serveLoader("GET", `/loader/viewer-frame/${hash}.html`)
       expect(answer.headers["x-frame-options"]).toBe("SAMEORIGIN")
       expect(answer.headers["content-security-policy"]).toContain("'wasm-unsafe-eval'")
+      // Opaque however it's opened, not only when the app frames it sandboxed (review 12-09, row 9).
+      expect(answer.headers["content-security-policy"]).toMatch(/; sandbox allow-scripts$/)
     }
     expect(loader.channelVersions.length).toBeGreaterThan(0)
   })

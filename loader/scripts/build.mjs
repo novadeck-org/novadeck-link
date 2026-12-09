@@ -185,7 +185,10 @@ const main = async () => {
     viewerFrames.push(hash)
     put(`/loader/viewer-frame/${name}`, bytes, {
       "content-type": types.html,
-      "content-security-policy": policy,
+      // Its meta policy, plus `sandbox allow-scripts`, which only a header can carry: the browser
+      // gives it an opaque origin however it's opened, as the app's frame attribute does, so it never
+      // runs on the slot's origin beside the device key (its own origin check is a second guard).
+      "content-security-policy": `${policy}; sandbox allow-scripts`,
       "x-frame-options": "SAMEORIGIN",
       // Named by its contents: it never changes.
       "cache-control": "public, max-age=31536000, immutable",

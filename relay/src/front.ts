@@ -50,6 +50,15 @@ export function baseHeaders(now: number): Record<string, string> {
   };
 }
 
+/** What `HSTS=1` sends: a year, this host and its subdomains. No `preload`: a submission to the
+ *  browsers' list is the domain owner's call, and hard to undo. */
+export const HSTS_VALUE = "max-age=31536000; includeSubDomains";
+
+/** The answer with `Strict-Transport-Security` added, for a build to put on every HTTP answer. */
+export function withHsts(a: Answer): Answer {
+  return { ...a, headers: { ...a.headers, "strict-transport-security": HSTS_VALUE } };
+}
+
 export function refusal(status: number, reason: string, now: number): Answer {
   return {
     status,

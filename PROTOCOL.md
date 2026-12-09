@@ -492,6 +492,7 @@ The same names in both builds (Worker vars and secrets; environment variables fo
 | `ORIGIN` | an origin | wildcard: `https://<slot>.<DOMAIN>`; single: `https://` + request host | single layout: the one origin (set it behind a proxy). Wildcard: a template with exactly one `{slot}`, for local runs (`http://{slot}.localhost:8787`). Not `http(s)://host[:port]`: unconfigured |
 | `DRAIN` | `1` or not | not | |
 | `NO_NEW_SLOTS` | `1` or not | not | wildcard layout: refuse hosts of slots not admitted before (§1.11) |
+| `HSTS` | `1` or not | not | every HTTP answer carries `Strict-Transport-Security: max-age=31536000; includeSubDomains` (no `preload`). Set it only where the relay's names are https for good: a browser then refuses plain http to them for a year. Node sends it only with `TRUST_PROXY=1`, as it serves no TLS itself |
 | `RATE`, `BURST`, `CAP` | bytes | 8 MiB/s, 4 MiB, 4 MiB | `CAP` under 2.5 MiB, `RATE` or `BURST` under 64 KiB: unconfigured |
 | `COMMIT` | text | `dev` | set by CI |
 | `PORT`, `HOST`, `STATE_DIR` | Node only | 8787, 127.0.0.1, none | `STATE_DIR` keeps what slots store across restarts: the single layout's binding, and which wildcard slots are known (one file per slot; `NO_NEW_SLOTS` needs it) |
@@ -558,6 +559,7 @@ checked against them.
   `newSlots`. A slot is recorded as known at its first admitted host.
 - Node: a request target its URL parser refuses gets `400 malformed`, and a request the relay
   fails on gets `500 internal`, each ending only that request (§1.3). The Node relay exited on both.
+- `HSTS=1`: `Strict-Transport-Security` on every HTTP answer (§1.12). `novadeck.link` sets it.
 
 **Draft 3:**
 - A rebind in the same minute as the binding's last move passes with a fresh nonce; `409 replay`

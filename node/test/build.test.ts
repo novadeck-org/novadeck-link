@@ -96,4 +96,12 @@ describe("node build", () => {
     await h.opened;
     h.close();
   });
+
+  it("HSTS=1 without TRUST_PROXY sends no Strict-Transport-Security: Node serves no TLS itself", async () => {
+    const c = computer();
+    await relay.restart({ ...FAST, MODE: "owner", DOMAIN, ADMIT_SECRET: SECRET, HSTS: "1" });
+    for (const path of ["/", "/version", "/r1/state", "/r1/host"]) {
+      assert.equal((await get(relay, hostName(c), path)).headers.get("strict-transport-security"), null, path);
+    }
+  });
 });
