@@ -180,3 +180,27 @@ test("a data dial the relay never answers with `ready` is given up after 10 s", 
   assert.equal(host.count.pending, 0)
   assert.deepEqual(closes, [{ code: 4008, reason: "timeout" }])
 })
+
+test("eviction passes over a connection whose sign-in the runner is handling: its answer isn't lost", async () => {
+  const w = world()
+  const signIn = w.runner.bootstrap.signIn
+  // A runner slow to answer: 1.5 s, while 8 newer connections arrive.
+  w.runner.bootstrap.signIn = (request) =>
+    new Promise((resolve) => {
+      w.clock.setTimeout(() => resolve(signIn(request)), 1_500)
+    })
+  const { guest } = await w.guest()
+  w.runner.codes.add("K7QM-2D9X-PR4T-HV8N")
+  const result = guest.signIn({ code: "K7QM-2D9X-PR4T-HV8N", name: "phone" })
+  // Until the phone's sign-in has reached the runner.
+  for (let i = 0; i < 100 && w.host.count.bootstrap === 0; i++) await w.clock.advance(50)
+  await w.clock.advance(300)
+  const stalled = []
+  for (let i = 0; i < 8; i++) {
+    const g = await rawGuest(w)
+    g.write(encodeMode("wire"))
+    stalled.push(g)
+  }
+  assert.equal((await drive(w.clock, result, 10_000)).ok, true)
+  assert.ok(stalled.some((g) => g.ended?.reason === "evicted"), "a stalled one went instead")
+})

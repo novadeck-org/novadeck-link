@@ -119,7 +119,8 @@ export type HostOptions = {
   readonly maxSend: number
   readonly aggregateBudget?: number
   readonly maxConnections?: number
-  /** Connections not yet authenticated, at most (default 8): past it, a new one closes the oldest. */
+  /** Connections not yet authenticated, at most (default 8, at least 1): past it, a new one
+   *  closes the oldest, passing over one whose sign-in the runner is handling. */
   readonly maxPending?: number
   readonly versions?: readonly number[]
   readonly oldestSafe?: number
@@ -203,8 +204,12 @@ class HostImpl implements Host {
     // Anyone with the host key can reach this far, so connections that haven't authenticated get a
     // few places, and a new one takes the oldest's: a real phone authenticates within a round trip
     // or two, and a flood can't keep it out by holding every place (review 12-09).
+    // One whose sign-in or hello the runner is handling is passed over while another can go: its
+    // proof has checked out, and closing it would lose an answer the runner has given.
     const pending = [...this.connections].filter((c) => c.stage !== "bound")
-    if (pending.length >= (this.o.maxPending ?? policy.maxPending)) pending[0]!.close(Close.lost, "evicted")
+    if (pending.length >= Math.max(1, this.o.maxPending ?? policy.maxPending)) {
+      ;(pending.find((c) => !c.authenticating) ?? pending[0])!.close(Close.lost, "evicted")
+    }
     if (this.connections.size >= (this.o.maxConnections ?? policy.maxConnections)) return "busy"
     const ws = (this.o.dial ?? defaultDial)(this.o.dataUrl, { "Novadeck-Tunnel-Pair": pairToken })
     const connection = new Connection(this, this.#nextId++, new RelaySocket(ws))
@@ -291,6 +296,11 @@ class Connection {
   readonly closed: Promise<void>
   #signingIn = false
   #spent = false
+
+  /** A `hello` or `sign-in` the runner is handling. */
+  get authenticating(): boolean {
+    return this.#signingIn
+  }
 
   constructor(host: HostImpl, id: number, socket: RelaySocket) {
     this.host = host
