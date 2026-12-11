@@ -30,6 +30,6 @@ describe.skipIf(!built)("the loader's size, gzipped", () => {
     const { serveLoader } = await configureLoader(raw)
     const response = serveLoader("GET", "/sw.js")
     expect(response.status).toBe(200)
-    expect(gzipSync(response.body, { level: 9 }).length).toBeLessThanOrEqual(7_695)
+    expect(gzipSync(response.body, { level: 9 }).length).toBeLessThanOrEqual(7_625)
   })
 })

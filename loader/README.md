@@ -58,7 +58,8 @@ self-contained throughput page (`client/bench/dist/bench.html`, from `pnpm -C cl
   the loader. If navigation fails, the already-loaded document may run until closed or reloaded.
   The worker refuses subsequent requests for the withdrawn build.
 - The loader waits up to ten seconds for the revision reported by `/version`. Open app tabs
-  trigger worker update checks through fetch and message events at five-minute intervals.
+  trigger an update check on the first fetch or message in each worker instance and then at
+  most once every five minutes while that instance runs.
   Policy changes apply when the new worker activates and controls the tab.
 - In single-origin mode, each navigation to `/app/` reads the relay's bound slot from `/version`:
   a changed slot goes to the loader, which deletes this origin's IndexedDB and caches first (asking

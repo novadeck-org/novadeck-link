@@ -16,7 +16,6 @@ declare const __VIEWER_FRAMES__: readonly string[]
 const policy = __RELAY_POLICY__
 const stateCache = "nd-loader-state"
 const stateKey = "/__nd/state"
-const updateKey = "/__nd/update"
 const updateInterval = 5 * 60_000
 export const buildCache = (id: string): string => `nd-build-${id}`
 
@@ -169,17 +168,10 @@ let updating: Promise<void> | undefined
 const update = (): Promise<void> => {
   if (updating) return updating
   updating = (async () => {
-    const now = Date.now()
-    const cache = await caches.open(stateCache)
-    if (lastUpdate === undefined) {
-      const kept = await cache.match(updateKey)
-      const value = Number(await kept?.text())
-      // A page can forge this hint. Future timestamps cannot postpone an update.
-      lastUpdate = Number.isFinite(value) && value > 0 && value <= now ? value : 0
-    }
-    if (now - lastUpdate < updateInterval) return
+    const now = performance.now()
+    // Only this worker global owns the throttle. Its first activity always checks the script.
+    if (lastUpdate !== undefined && now >= lastUpdate && now - lastUpdate < updateInterval) return
     lastUpdate = now
-    await cache.put(updateKey, new Response(String(now)))
     await self.registration.update()
   })().catch(() => undefined).finally(() => { updating = undefined })
   return updating
