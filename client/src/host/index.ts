@@ -37,6 +37,7 @@ import {
 import { Pacer } from "../pace.ts"
 import { parseReady, realClock, RelaySocket, type Clock, type Timer, type WebSocketLike } from "../relay.ts"
 
+export { bootstrapOps } from "../bootstrap.ts"
 export type { SignedBuild } from "../signed.ts"
 export { admissionHeader, generateHostKey, generateSlotKey, knockOf, slotOf } from "./keys.ts"
 export type { AdmissionOptions } from "./keys.ts"

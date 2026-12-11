@@ -80,7 +80,7 @@ console.log("ok install: npm installed the tarball and its dependencies in a pro
 // ── 3. Node imports each entry by its package name ──────────────────────────────────────────────
 const expected = {
   "@novadeck/link-client": ["Close", "adviseClose", "b64u", "channelVersions", "deviceIdOf", "fromB64u", "oldestSafeVersion", "parseReason"],
-  "@novadeck/link-client/host": ["Close", "admissionHeader", "adviseClose", "b64u", "channelVersions", "createHost", "generateHostKey", "generateSlotKey", "knockOf", "oldestSafeVersion", "parseKeyToken", "slotOf", "wsDial"],
+  "@novadeck/link-client/host": ["Close", "admissionHeader", "adviseClose", "b64u", "bootstrapOps", "channelVersions", "createHost", "generateHostKey", "generateSlotKey", "knockOf", "oldestSafeVersion", "parseKeyToken", "slotOf", "wsDial"],
   "@novadeck/link-client/guest": ["Close", "LinkError", "adviseClose", "apiVersion", "channelVersions", "deleteStorage", "memoryStorage", "openGuest"],
 }
 writeFileSync(join(project, "imports.mjs"), `
@@ -89,6 +89,7 @@ const expected = ${JSON.stringify(expected)}
 for (const [name, keys] of Object.entries(expected)) assert.deepEqual(Object.keys(await import(name)).sort(), keys, name)
 await assert.rejects(import("@novadeck/link-client/dist/noise.js"), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" })
 const host = await import("@novadeck/link-client/host")
+assert.ok(host.bootstrapOps.includes("page.signed"))
 const shared = await import("@novadeck/link-client")
 const slot = host.generateSlotKey()
 assert.match(host.slotOf(slot.publicKey), /^[a-z2-7]{26}$/)
@@ -101,7 +102,7 @@ console.log("ok node: each entry imports by name with exactly its exports; deep 
 // ── 4. Types, as a consumer's TypeScript resolves them ──────────────────────────────────────────
 writeFileSync(join(project, "consumer.ts"), `
 import { Close, adviseClose, b64u, type Ending } from "@novadeck/link-client"
-import { createHost, generateHostKey, wsDial, type Host, type HostEvent, type HostOptions, type SignedBuild, type WsClass } from "@novadeck/link-client/host"
+import { bootstrapOps, createHost, generateHostKey, wsDial, type Host, type HostEvent, type HostOptions, type SignedBuild, type WsClass } from "@novadeck/link-client/host"
 import { LinkError, memoryStorage, openGuest, type Guest, type GuestOptions, type GuestStorage, type SignedEnvelope, type WebSocketLike, type WireConnection } from "@novadeck/link-client/guest"
 // @ts-expect-error: only the three entries are exported
 import "@novadeck/link-client/dist/noise.js"
@@ -109,6 +110,7 @@ import "@novadeck/link-client/dist/noise.js"
 export const ending: Ending = adviseClose(Close.lost, "heartbeat", true)
 export const text: string = b64u(generateHostKey().publicKey)
 export const storage: GuestStorage = memoryStorage()
+export const supportsSigned: boolean = bootstrapOps.includes("page.signed")
 export const made = (options: HostOptions): Host => createHost(options)
 export const dial = (ws: WsClass) => wsDial(ws)
 export const open = (options: GuestOptions): Promise<Guest> => openGuest(options)
