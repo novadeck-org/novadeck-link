@@ -59,6 +59,27 @@ const phases = {
       expectedVersion: schemaVersion,
     }
   },
+  async signed() {
+    const w = world()
+    const statement = utf8('novadeck-web-build/1\n{ "version": "1.2.3" }\n')
+    const manifest = utf8(JSON.stringify(w.runner.manifest(), null, 2) + "\n")
+    w.runner.bootstrap.signed = () => ({ statement, manifest })
+    let checked = false
+    let fileBeforeHook = false
+    w.runner.bootstrap.file = (_device, path) => {
+      if (!checked) fileBeforeHook = true
+      return w.runner.files.get(path)
+    }
+    const { guest } = await w.guest()
+    await pair(w, guest)
+    const build = await drive(w.clock, guest.fetchBuild({ onManifest: async envelope => {
+      if (!envelope || atob(envelope.statement) !== new TextDecoder().decode(statement) ||
+          atob(envelope.manifest) !== new TextDecoder().decode(manifest)) throw new Error("changed signed bytes")
+      await Promise.resolve()
+      checked = true
+    } }))
+    return { checked, fileBeforeHook, files: build.files.size, id: build.manifest.build }
+  },
   async wipe() {
     await deleteStorage()
     const databases = await indexedDB.databases()

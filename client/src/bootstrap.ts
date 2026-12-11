@@ -27,5 +27,5 @@ export const decodeEnvelope = (data: unknown): Envelope | null => {
   return { header: header as Record<string, unknown>, body: bytes.slice(4 + length) }
 }
 
-export type BootstrapOp = "sign-in" | "hello" | "page.manifest" | "page.file" | "sign-out"
-export const bootstrapOps: readonly BootstrapOp[] = ["sign-in", "hello", "page.manifest", "page.file", "sign-out"]
+export type BootstrapOp = "sign-in" | "hello" | "page.manifest" | "page.signed" | "page.file" | "sign-out"
+export const bootstrapOps: readonly BootstrapOp[] = ["sign-in", "hello", "page.manifest", "page.signed", "page.file", "sign-out"]

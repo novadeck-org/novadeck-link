@@ -1,0 +1,105 @@
+{
+  "id": "1c7b788cbda4f6cdb601d27f8ac9a514187ef80fc40191ed0f557570389aaa0a",
+  "manifest": "375dc6673b10d107fce14531494ab603cb00b1b80d67c9139dbaeed698d20ad3",
+  "signed": true,
+  "responses": [
+    {
+      "origin": "https://aaaaaaaaaaaaaaaaaaaaaaaaaa.novadeck.link",
+      "preflight": {
+        "type": "ok",
+        "id": "1c7b788cbda4f6cdb601d27f8ac9a514187ef80fc40191ed0f557570389aaa0a"
+      },
+      "activation": {
+        "type": "activated",
+        "id": "1c7b788cbda4f6cdb601d27f8ac9a514187ef80fc40191ed0f557570389aaa0a"
+      },
+      "files": [
+        {
+          "path": "/app/assets/app.js",
+          "sha256": "a6908ba0e1bdd4eac92d36930f437c7cb0510329ebc164d932a581cc34325825",
+          "status": 200,
+          "headers": {
+            "content-type": "text/javascript; charset=utf-8",
+            "content-security-policy": "default-src 'none'; script-src 'self'; connect-src 'self' wss:; frame-src 'self', connect-src https://aaaaaaaaaaaaaaaaaaaaaaaaaa.novadeck.link wss://aaaaaaaaaaaaaaaaaaaaaaaaaa.novadeck.link; form-action 'none'; frame-ancestors 'none'",
+            "cross-origin-opener-policy": "same-origin",
+            "x-content-type-options": "nosniff",
+            "referrer-policy": "no-referrer"
+          }
+        },
+        {
+          "path": "/app/assets/worker.js",
+          "sha256": "d54f7938ab03dba7706415218c4b1526e4ab9f99fe2f9f12d202dafa146329fc",
+          "status": 200,
+          "headers": {
+            "content-type": "text/javascript; charset=utf-8",
+            "content-security-policy": "default-src 'none'; script-src 'self'; connect-src 'self' wss:; frame-src 'self', connect-src https://aaaaaaaaaaaaaaaaaaaaaaaaaa.novadeck.link wss://aaaaaaaaaaaaaaaaaaaaaaaaaa.novadeck.link; form-action 'none'; frame-ancestors 'none'",
+            "cross-origin-opener-policy": "same-origin",
+            "x-content-type-options": "nosniff",
+            "referrer-policy": "no-referrer"
+          }
+        },
+        {
+          "path": "/app/index.html",
+          "sha256": "935035015042243567c0a5a77e5f4496cfc291b07f5bda15332a27c7df50f5da",
+          "status": 200,
+          "headers": {
+            "content-type": "text/html; charset=utf-8",
+            "content-security-policy": "default-src 'none'; script-src 'self'; connect-src 'self' wss:; frame-src 'self', connect-src https://aaaaaaaaaaaaaaaaaaaaaaaaaa.novadeck.link wss://aaaaaaaaaaaaaaaaaaaaaaaaaa.novadeck.link; form-action 'none'; frame-ancestors 'none'",
+            "cross-origin-opener-policy": "same-origin",
+            "x-content-type-options": "nosniff",
+            "referrer-policy": "no-referrer"
+          }
+        }
+      ]
+    },
+    {
+      "origin": "https://bbbbbbbbbbbbbbbbbbbbbbbbbb.novadeck.link",
+      "preflight": {
+        "type": "ok",
+        "id": "1c7b788cbda4f6cdb601d27f8ac9a514187ef80fc40191ed0f557570389aaa0a"
+      },
+      "activation": {
+        "type": "activated",
+        "id": "1c7b788cbda4f6cdb601d27f8ac9a514187ef80fc40191ed0f557570389aaa0a"
+      },
+      "files": [
+        {
+          "path": "/app/assets/app.js",
+          "sha256": "a6908ba0e1bdd4eac92d36930f437c7cb0510329ebc164d932a581cc34325825",
+          "status": 200,
+          "headers": {
+            "content-type": "text/javascript; charset=utf-8",
+            "content-security-policy": "default-src 'none'; script-src 'self'; connect-src 'self' wss:; frame-src 'self', connect-src https://bbbbbbbbbbbbbbbbbbbbbbbbbb.novadeck.link wss://bbbbbbbbbbbbbbbbbbbbbbbbbb.novadeck.link; form-action 'none'; frame-ancestors 'none'",
+            "cross-origin-opener-policy": "same-origin",
+            "x-content-type-options": "nosniff",
+            "referrer-policy": "no-referrer"
+          }
+        },
+        {
+          "path": "/app/assets/worker.js",
+          "sha256": "d54f7938ab03dba7706415218c4b1526e4ab9f99fe2f9f12d202dafa146329fc",
+          "status": 200,
+          "headers": {
+            "content-type": "text/javascript; charset=utf-8",
+            "content-security-policy": "default-src 'none'; script-src 'self'; connect-src 'self' wss:; frame-src 'self', connect-src https://bbbbbbbbbbbbbbbbbbbbbbbbbb.novadeck.link wss://bbbbbbbbbbbbbbbbbbbbbbbbbb.novadeck.link; form-action 'none'; frame-ancestors 'none'",
+            "cross-origin-opener-policy": "same-origin",
+            "x-content-type-options": "nosniff",
+            "referrer-policy": "no-referrer"
+          }
+        },
+        {
+          "path": "/app/index.html",
+          "sha256": "935035015042243567c0a5a77e5f4496cfc291b07f5bda15332a27c7df50f5da",
+          "status": 200,
+          "headers": {
+            "content-type": "text/html; charset=utf-8",
+            "content-security-policy": "default-src 'none'; script-src 'self'; connect-src 'self' wss:; frame-src 'self', connect-src https://bbbbbbbbbbbbbbbbbbbbbbbbbb.novadeck.link wss://bbbbbbbbbbbbbbbbbbbbbbbbbb.novadeck.link; form-action 'none'; frame-ancestors 'none'",
+            "cross-origin-opener-policy": "same-origin",
+            "x-content-type-options": "nosniff",
+            "referrer-policy": "no-referrer"
+          }
+        }
+      ]
+    }
+  ]
+}
