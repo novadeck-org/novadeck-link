@@ -108,7 +108,11 @@ export async function openGuest(options: { slot: string; origin?: string; hostKe
       await set("device", made)
       return { ok: true, device: made }
     },
-    settle: device,
+    // The stub's sign-in never leaves a key pending: there's one to report, or none.
+    async settle() {
+      const mine = await device()
+      return mine ? { outcome: "paired" as const, device: mine } : { outcome: "error" as const, kind: "unpaired" }
+    },
     async fetchBuild(o: {
       signal?: AbortSignal
       have?: (file: { path: string; sha256: string; size: number; headers: Record<string, string> }) => boolean | Promise<boolean>

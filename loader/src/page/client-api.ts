@@ -41,6 +41,13 @@ export type SignInResult =
   | { readonly ok: false; readonly reason: "bad-proof" }
   | { readonly ok: false; readonly reason: "refused"; readonly words: string }
 
+/** How a pending device stands with its computer (`settle()`, client/API.md). */
+export type Settled =
+  | { readonly outcome: "paired"; readonly device: Device }
+  | { readonly outcome: "rejected"; readonly reason: "unknown" | "refused" | "bad-proof" }
+  | { readonly outcome: "pending"; readonly ending: Ending }
+  | { readonly outcome: "error"; readonly kind: LinkErrorKind; readonly ending?: Ending }
+
 export type ClientManifestFile = {
   readonly path: string
   readonly size: number
@@ -64,7 +71,9 @@ export type Guest = {
     readonly signal?: AbortSignal
     readonly onState?: (state: PrepareState) => void
   }): Promise<SignInResult>
-  settle(options?: { readonly signal?: AbortSignal }): Promise<Device | null>
+  /** An older `/client.js` (met only while a relay's files change over) answered with the device,
+   *  or null for everything else: read it through `settle()` below. */
+  settle(options?: { readonly signal?: AbortSignal }): Promise<Settled | Device | null>
   fetchBuild(options?: {
     readonly signal?: AbortSignal
     readonly have?: (file: ClientManifestFile) => boolean | Promise<boolean>
@@ -97,6 +106,18 @@ export const linkErrorOf = (error: unknown): { kind: LinkErrorKind; ending?: End
   }
   if (error instanceof DOMException && error.name === "AbortError") return { kind: "aborted" }
   return { kind: "network" }
+}
+
+/** A pending device settled, in the client's four outcomes. Whatever isn't one of the first three
+ *  is `error`: a throw, or an older client's null, which never said which it was. */
+export const settle = async (guest: Guest, options?: { readonly signal?: AbortSignal }): Promise<Settled> => {
+  try {
+    const answer = await guest.settle(options)
+    if (answer === null) return { outcome: "error", kind: "unknown" }
+    return "outcome" in answer ? answer : { outcome: "paired", device: answer }
+  } catch (error) {
+    return { outcome: "error", ...linkErrorOf(error) }
+  }
 }
 
 /** Loads `/client.js`, or none when it can't be used: the relay then needs an update. */
