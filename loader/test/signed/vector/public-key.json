@@ -1,0 +1,9 @@
+{
+  "id": "probe-s-test-only",
+  "jwk": {
+    "kty": "EC",
+    "x": "4EyiqoRFHdsoJzIo55KR_x1JYqxdRVjT-MTHIYFN0jY",
+    "y": "kmigUuPtTISpi5yT-CS2JR5vmebqrSDvwY4C34W3vIU",
+    "crv": "P-256"
+  }
+}

@@ -6,6 +6,7 @@ import { sha256 } from "@noble/hashes/sha2.js"
 
 import { b64u, equal, fromB64u, fromUtf8, hex, own, utf8, type Bytes } from "../bytes.ts"
 import { decodeEnvelope, encodeEnvelope } from "../bootstrap.ts"
+import { decodeSigned, type SignedEnvelope } from "../signed.ts"
 import { SecureChannel, type ChannelEnd } from "../channel.ts"
 import { adviseClose, parseReason, type Ending } from "../close.ts"
 import { channelVersions, Close, guest as policy, manifestMax, oldestSafeVersion } from "../constants.ts"
@@ -26,6 +27,7 @@ import { Pacer, type RelayRate } from "../pace.ts"
 import { parseReady, realClock, RelaySocket, type Clock, type Timer, type WebSocketLike } from "../relay.ts"
 import { indexedDbStorage, type DeviceRecord, type GuestStorage } from "./store.ts"
 
+export type { SignedEnvelope } from "../signed.ts"
 export { adviseClose, type Advice, type Ending } from "../close.ts"
 export { Close } from "../constants.ts"
 export { deleteStorage, memoryStorage, type DeviceRecord, type GuestStorage, type PinRecord } from "./store.ts"
@@ -37,7 +39,7 @@ export const apiVersion = 1
 const defaultRelayRate: RelayRate = { rate: 8 * 1024 * 1024, burst: 4 * 1024 * 1024 }
 export { channelVersions }
 
-export type LinkErrorKind = "pin-mismatch" | "unpaired" | "storage" | "aborted" | "ended" | "handshake" | "bad-link" | "protocol"
+export type LinkErrorKind = "pin-mismatch" | "unpaired" | "storage" | "aborted" | "ended" | "handshake" | "bad-link" | "protocol" | "retired"
 
 export class LinkError extends Error {
   override name = "LinkError"
@@ -132,11 +134,12 @@ export type Manifest = {
   readonly viewerFrame?: string
   readonly [key: string]: unknown
 }
-export type Build = { readonly manifest: Manifest; readonly files: ReadonlyMap<string, Uint8Array> }
+export type Build = { readonly manifest: Manifest; readonly signed?: SignedEnvelope; readonly files: ReadonlyMap<string, Uint8Array> }
 
 export interface BootstrapSession {
   readonly deviceId: string
   manifest(): Promise<Manifest>
+  signed(): Promise<SignedEnvelope | null>
   file(path: string): Promise<Uint8Array>
   close(): void
   readonly ended: Promise<Ending>
@@ -162,6 +165,7 @@ export interface Guest {
   fetchBuild(options?: Waits & {
     readonly have?: (file: ManifestFile) => boolean | Promise<boolean>
     readonly onProgress?: (done: number, total: number) => void
+    readonly onManifest?: (signed: SignedEnvelope | null) => void | Promise<void>
   }): Promise<Build>
   forget(): Promise<void>
 }
@@ -766,6 +770,7 @@ class GuestImpl implements Guest {
     options: Waits & {
       readonly have?: (file: ManifestFile) => boolean | Promise<boolean>
       readonly onProgress?: (done: number, total: number) => void
+      readonly onManifest?: (signed: SignedEnvelope | null) => void | Promise<void>
     } = {},
   ): Promise<Build> {
     // A bootstrap connection is short (design §2): this one closes when the build is in.
@@ -779,9 +784,24 @@ class GuestImpl implements Guest {
 
   async #fetchFiles(
     session: BootstrapSession,
-    options: { readonly signal?: AbortSignal | undefined; readonly have?: (file: ManifestFile) => boolean | Promise<boolean>; readonly onProgress?: (done: number, total: number) => void },
+    options: {
+      readonly signal?: AbortSignal | undefined
+      readonly have?: (file: ManifestFile) => boolean | Promise<boolean>
+      readonly onProgress?: (done: number, total: number) => void
+      readonly onManifest?: (signed: SignedEnvelope | null) => void | Promise<void>
+    },
   ): Promise<Build> {
-    const manifest = await session.manifest()
+    let signed: SignedEnvelope | null = null
+    let manifest: Manifest
+    if (options.onManifest) {
+      signed = await session.signed()
+      await options.onManifest(signed)
+      if (signed === null) manifest = await session.manifest()
+      else {
+        const bytes = decodeSigned(signed)
+        manifest = { ...readManifest(bytes.manifest), build: hex(sha256(bytes.statement)) }
+      }
+    } else manifest = await session.manifest()
     const wanted: ManifestFile[] = []
     for (const file of manifest.files) if (!(await options.have?.(file))) wanted.push(file)
     const files = new Map<string, Uint8Array>()
@@ -798,7 +818,7 @@ class GuestImpl implements Guest {
       }
     }
     await Promise.all([worker(), worker(), worker(), worker()])
-    return { manifest, files }
+    return { manifest, files, ...(signed === null ? {} : { signed }) }
   }
 
   async forget(): Promise<void> {
@@ -862,33 +882,24 @@ class BootstrapSessionImpl implements BootstrapSession {
     })
   }
 
+  async signed(): Promise<SignedEnvelope | null> {
+    const answer = await this.request({ op: "page.signed" })
+    if (answer.header["refused"] === "unknown-op") return null
+    if (answer.header["ok"] !== true || answer.header["size"] !== answer.body.length ||
+        answer.body.length > Math.ceil(manifestMax / 3) * 4 + 128) throw new LinkError("protocol")
+    try {
+      const envelope = JSON.parse(fromUtf8(answer.body)) as SignedEnvelope
+      decodeSigned(envelope)
+      return envelope
+    } catch { throw new LinkError("protocol") }
+  }
+
   async manifest(): Promise<Manifest> {
     const answer = await this.request({ op: "page.manifest" })
     const body = answer.body
+    if (answer.header["refused"] === "retired") throw new LinkError("retired")
     if (answer.header["ok"] !== true || answer.header["size"] !== body.length || body.length > manifestMax) throw new LinkError("protocol")
-    let manifest: Manifest | undefined
-    try {
-      manifest = JSON.parse(fromUtf8(body)) as Manifest
-    } catch {
-      throw new LinkError("protocol")
-    }
-    if (typeof manifest !== "object" || manifest === null || !Array.isArray(manifest.files)) throw new LinkError("protocol")
-    // Every entry, the count and the total, before a file is fetched: a build too big is refused
-    // here, not after it's held in memory (security review 12-09, finding 6).
-    if (manifest.files.length > policy.buildMaxFiles) throw new LinkError("protocol")
-    const paths = new Set<string>()
-    let total = 0
-    for (const file of manifest.files as unknown[]) {
-      if (typeof file !== "object" || file === null) throw new LinkError("protocol")
-      const { path, size, sha256 } = file as Record<string, unknown>
-      if (typeof path !== "string" || path.length === 0 || path.length > 1024 || paths.has(path)) throw new LinkError("protocol")
-      if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0 || size > policy.buildMaxFile) throw new LinkError("protocol")
-      if (typeof sha256 !== "string" || !/^[0-9a-fA-F]{64}$/.test(sha256)) throw new LinkError("protocol")
-      paths.add(path)
-      total += size
-    }
-    if (total > policy.buildMaxBytes) throw new LinkError("protocol")
-    return manifest
+    return readManifest(body)
   }
 
   async file(path: string): Promise<Uint8Array> {
@@ -900,4 +911,30 @@ class BootstrapSessionImpl implements BootstrapSession {
   close(): void {
     this.#c.secure.close(Close.normal, "")
   }
+}
+
+const readManifest = (body: Uint8Array): Manifest => {
+  let manifest: Manifest | undefined
+  try {
+    manifest = JSON.parse(fromUtf8(body)) as Manifest
+  } catch {
+    throw new LinkError("protocol")
+  }
+  if (typeof manifest !== "object" || manifest === null || !Array.isArray(manifest.files)) throw new LinkError("protocol")
+  // Every entry, the count and the total, before a file is fetched: a build too big is refused
+  // here, not after it's held in memory (security review 12-09, finding 6).
+  if (manifest.files.length > policy.buildMaxFiles) throw new LinkError("protocol")
+  const paths = new Set<string>()
+  let total = 0
+  for (const file of manifest.files as unknown[]) {
+    if (typeof file !== "object" || file === null) throw new LinkError("protocol")
+    const { path, size, sha256 } = file as Record<string, unknown>
+    if (typeof path !== "string" || path.length === 0 || path.length > 1024 || paths.has(path)) throw new LinkError("protocol")
+    if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0 || size > policy.buildMaxFile) throw new LinkError("protocol")
+    if (typeof sha256 !== "string" || !/^[0-9a-fA-F]{64}$/.test(sha256)) throw new LinkError("protocol")
+    paths.add(path)
+    total += size
+  }
+  if (total > policy.buildMaxBytes) throw new LinkError("protocol")
+  return manifest
 }

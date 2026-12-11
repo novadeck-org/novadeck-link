@@ -2,8 +2,11 @@
 // The host role (Node, in Novadeck's runner): data dials, the channel's responder side, the
 // per-device limit, the slot-wide heartbeat with proof, budgets, and the bootstrap server.
 
-import { b64u, equal, fromB64u, random, utf8, type Bytes } from "../bytes.ts"
+import { sha256 } from "@noble/hashes/sha2.js"
+
+import { b64u, equal, fromB64u, hex, random, utf8, type Bytes } from "../bytes.ts"
 import { encodeEnvelope, decodeEnvelope } from "../bootstrap.ts"
+import { encodeSigned, type SignedBuild, type SignedEnvelope } from "../signed.ts"
 import { SecureChannel, type ChannelEnd, type ControlFrame } from "../channel.ts"
 import {
   beatMs,
@@ -34,6 +37,8 @@ import {
 import { Pacer } from "../pace.ts"
 import { parseReady, realClock, RelaySocket, type Clock, type Timer, type WebSocketLike } from "../relay.ts"
 
+export { bootstrapOps } from "../bootstrap.ts"
+export type { SignedBuild } from "../signed.ts"
 export { admissionHeader, generateHostKey, generateSlotKey, knockOf, slotOf } from "./keys.ts"
 export type { AdmissionOptions } from "./keys.ts"
 export { parseToken as parseKeyToken } from "../proofs.ts"
@@ -99,8 +104,9 @@ type MaybePromise<T> = T | Promise<T>
 export type BootstrapHandlers = {
   device(deviceId: string): MaybePromise<DeviceAnswer>
   signIn(request: SignInRequest): MaybePromise<SignInAnswer>
-  manifest(deviceId: string): MaybePromise<Manifest>
-  file(deviceId: string, path: string): MaybePromise<Uint8Array | undefined>
+  manifest(deviceId: string): MaybePromise<Manifest | { readonly refused: "retired" }>
+  signed?(deviceId: string): MaybePromise<SignedBuild>
+  file(deviceId: string, path: string, buildId?: string): MaybePromise<Uint8Array | undefined>
   signOut(deviceId: string): MaybePromise<void>
 }
 
@@ -284,6 +290,7 @@ class Connection {
   // A sign-out committing on this connection: the device's revocation leaves it to answer, and it
   // closes itself once its answer is written.
   signingOut = false
+  #signedBuild: Promise<{ envelope: SignedEnvelope; id: string }> | undefined
   publicKey: Uint8Array | null = null
   handshakeHash: Bytes = new Uint8Array(0)
   version = 0
@@ -680,10 +687,25 @@ class Connection {
           if (!this.#bind({ deviceId, publicKey })) return this.#isEnded() ? undefined : reply({ refused: "bound" })
           return reply({ ok: true, device: deviceId })
         }
+        case "page.signed": {
+          if (this.stage !== "bound" || this.deviceId === null) return refuse({ refused: "unbound" })
+          if (!handlers.signed) return refuse({ refused: "unknown-op" })
+          this.#signedBuild ??= Promise.resolve(handlers.signed(this.deviceId)).then(build => {
+            // Own the snapshot before encoding or hashing, including asynchronous handlers.
+            const envelope = encodeSigned(build)
+            const statement = new Uint8Array(build.statement)
+            return { envelope, id: hex(sha256(statement)) }
+          })
+          const { envelope } = await this.#signedBuild
+          const body = utf8(JSON.stringify(envelope))
+          return reply({ ok: true, size: body.length }, body)
+        }
         case "page.manifest": {
           if (this.stage !== "bound" || this.deviceId === null) return refuse({ refused: "unbound" })
           // The manifest goes in the body, like a file: a real build's is far over the 64 KiB header.
-          const body = utf8(JSON.stringify(await handlers.manifest(this.deviceId)))
+          const manifest = await handlers.manifest(this.deviceId)
+          if ("refused" in manifest && manifest.refused === "retired") return refuse({ refused: "retired" })
+          const body = utf8(JSON.stringify(manifest))
           if (body.length > manifestMax) return refuse({ refused: "error" })
           return reply({ ok: true, size: body.length }, body)
         }
@@ -691,7 +713,8 @@ class Connection {
           if (this.stage !== "bound" || this.deviceId === null) return refuse({ refused: "unbound" })
           const path = h["path"]
           if (typeof path !== "string" || path.length > 1024) return refuse({ refused: "not-found" })
-          const bytes = await handlers.file(this.deviceId, path)
+          const build = await this.#signedBuild
+          const bytes = await handlers.file(this.deviceId, path, build?.id)
           if (bytes === undefined) return refuse({ refused: "not-found" })
           return reply({ ok: true, size: bytes.length }, bytes)
         }

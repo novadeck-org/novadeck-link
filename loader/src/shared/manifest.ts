@@ -8,6 +8,7 @@ import { pagePolicy } from "./policy.ts"
 export type ManifestFile = {
   /** Its path under `/app/`, with no leading slash: `index.html`, `assets/app-1a2b.js`. */
   readonly path: string
+  readonly file?: string
   /** Lowercase hex SHA-256 of its bytes. */
   readonly sha256: string
   readonly size: number
@@ -44,7 +45,7 @@ const allowedHeaders = new Set([
   "cache-control",
 ])
 
-const pathOk = (path: string): boolean => {
+export const pathOk = (path: string): boolean => {
   if (path.length === 0 || path.length > 512 || path.startsWith("/")) return false
   if (/[\0\\?#]/.test(path)) return false
   return path.split("/").every((part) => part.length > 0 && !part.startsWith("."))
