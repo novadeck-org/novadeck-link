@@ -41,25 +41,31 @@ Found under `wrangler dev`:
 `.github/workflows/deploy.yml` deploys by hand only: Actions → Deploy → Run workflow on main, or
 `gh workflow run deploy.yml` for main's head and `gh workflow run deploy.yml -f commit=<sha>` for a
 given commit on main (a routine rollback is the commit before). It resolves the commit, runs CI on it, builds the
-loader on a runner that never holds a credential, then on a fresh runner: install with
-`--ignore-scripts`, the token written to a file for `scripts/spacing.sh` (waits until the last
-deployment is 10 minutes old) and `scripts/deploy.sh --built`, removed again before the smoke check.
-Wrangler itself runs with the token, as any deploy must; the frozen lockfile bounds what that is. It's inert until the repository's `novadeck-link`
+loader on a runner that never holds a credential, then installs with `--ignore-scripts` on a fresh
+runner. It extracts main's deploy scripts, policy parser and smoke check, and runs them against the
+selected artifact. The token exists in a file for the deploy step and is removed before the smoke
+check. Wrangler runs with that token; the frozen lockfile bounds its dependencies. The workflow is
+inert until the repository's `novadeck-link`
 environment holds `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`; without them the deploy job
 stops with a notice. The token's scopes are the table below.
 
 - **Only commits on `main` deploy,** from a run on `main`: the workflow checks both, and checks the
   commit again on the runner that deploys it. `/version` shows the commit deployed.
-- **A given commit runs with main's workflows,** CI and deploy steps alike, not its own. A rollback
-  to before a change in them (a new CI step, a script's interface) can fail on that; deploy that one
-  with `scripts/deploy.sh` instead. GitHub's deployment record names main's head; the run's summary
-  and `/version` name the commit deployed.
+- **A given commit runs with main's workflows and deploy tools.** Main's `policy/relay.json` applies
+  to every artifact, including rollbacks. An artifact without a supported policy format is refused.
+  GitHub's deployment record names main's head; the run's summary and `/version` name the commit
+  deployed.
 - **The owner's go is the environment's:** the `novadeck-link` environment takes deployments from
   `main` only and holds each run for its required reviewer, the owner. Keep the secrets there, not
   at the repository level, where every workflow would see them.
-- **What it doesn't do:** the design's exemptions from the spacing, a setting-only deploy such as
-  drain and an incident's forced update or rollback, stay a manual `scripts/deploy.sh` on the
-  owner's go. A `wrangler secret put` counts as a deployment, so the next run waits 10 minutes.
+- **Spacing is ten minutes from the last deployment.** A verified policy-only change skips it.
+  The scripts refresh main and recheck the live policy immediately before deployment, after the
+  wait and DNS work. If the refreshed policy no longer qualifies for the shortcut, spacing applies
+  and the final policy check runs again. A `wrangler secret put` also counts as a deployment.
+- **An unreadable live `/version` stops deployment.** During an outage, the workflow's
+  `allow_unreadable_version` input accepts a reason, recorded in the run. The equivalent script
+  option is `--allow-unreadable-version "reason"`. Readable revision and digest conflicts still
+  stop the deploy.
 - **Runs in quick succession:** one deploy runs at a time. A third run while one runs and one waits
   cancels the waiting one, and the newest deploys.
 
@@ -74,20 +80,31 @@ print the token.
 From the repo root, on a committed tree (the deploy's `COMMIT` is the git sha):
 
 ```sh
-cloudflare/scripts/deploy.sh ~/.config/tunnel-test/cf.env
-pnpm --filter @novadeck-link/contract-tests exec node scripts/smoke.ts
+policy_snapshot=$(mktemp)
+POLICY_SNAPSHOT="$policy_snapshot" cloudflare/scripts/deploy.sh ~/.config/tunnel-test/cf.env
+pnpm --filter @novadeck-link/contract-tests exec node scripts/smoke.ts --commit "$(git rev-parse HEAD)" --policy "$policy_snapshot"
 ```
 
-`deploy.sh` runs `pnpm install --frozen-lockfile` and `pnpm -r build`, a bundle check
-(`wrangler deploy --dry-run`), creates the DNS record if it's missing, then
-`wrangler deploy --env novadeck-link --var COMMIT:<sha>`. Run it again to redeploy.
+`deploy.sh` installs and builds, or accepts an already-built artifact with `--built`. It checks
+main's policy format against `loader/dist/policy-format.json`, refuses a policy older than the live
+revision, and requires identical policy bytes at an equal revision. It runs a bundle check, applies
+the spacing, and creates the DNS record if needed. Immediately before deploying it refreshes main
+and checks the live policy again. The final policy bytes, including any trailing newline, become
+both the `RELAY_POLICY` variable and the smoke-check snapshot. `--dry-run` stops after the policy
+and bundle checks.
+
+The policy starts in `any` mode. Its public keys, version floor and revoked build ids live in
+`policy/relay.json` on main. Keep `RELAY_POLICY` out of `wrangler.jsonc`; a relay without a valid
+policy serves its refusal page in place of the loader and worker.
 
 `smoke.ts` takes a fresh throwaway slot on `https://{slot}.novadeck.link` and checks `/version`,
 `/r1/state` and the loader's `/`; a host's admission and `ping`; a guest's knock and a pair with
 `ready` on both; 1 MiB each way with receipts; and a close crossing, with how late the close frame
-and the connection's end came. It prints a JSON report and exits 1 on any failure. It retries
-`/version` for a minute, since a new route can answer error 1104 for ~10 s (P5).
-`--origin 'https://{slot}.example.net'` points it elsewhere.
+and the connection's end came. It prints a JSON report and exits 1 on any failure. The version
+check waits for the deployed commit and the snapshot's policy format, revision and SHA-256 digest.
+It makes up to three reads at 180-second intervals, honoring a longer `Retry-After`, so an old edge
+replica cannot pass the smoke check. `--commit` defaults to HEAD and `--policy` defaults to the
+bytes on `origin/main`. `--origin 'https://{slot}.example.net'` points it elsewhere.
 
 Removing it all: `cloudflare/scripts/teardown.sh ~/.config/tunnel-test/cf.env` deletes the Worker
 with its Durable Object namespace (every slot's state), the route if it outlived the Worker, and the

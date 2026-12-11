@@ -22,7 +22,7 @@ import {
   HSTS_VALUE,
   hstsFor,
 } from "@novadeck-link/relay";
-import { loader as bundled } from "#loader";
+import { loaderFor } from "#loader";
 
 interface Env {
   SLOT: DurableObjectNamespace<SlotObject>;
@@ -79,7 +79,7 @@ export default {
 } satisfies ExportedHandler<Env>;
 
 async function answer(request: Request, env: Env, settings: Settings): Promise<Response> {
-  const loader = env.LOADER_STUB === "1" ? loaderStub : bundled;
+  const loader = env.LOADER_STUB === "1" ? loaderStub : await loaderFor(env.RELAY_POLICY);
   const url = new URL(request.url);
   const now = Date.now();
   const front: FrontRequest = {

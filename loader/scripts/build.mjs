@@ -189,15 +189,6 @@ const main = async () => {
       ...fresh,
     })
   }
-  put(
-    "/sw.js",
-    await bundle(join(root, "src/sw/sw.ts"), {
-      format: "iife",
-      define: { __OFFLINE_HTML__: JSON.stringify(offline.html), __OFFLINE_POLICY__: JSON.stringify(offline.policy) },
-    }),
-    { "content-type": types.js, ...fresh },
-  )
-
   const viewerFrames = []
   for (const name of (await readdir(join(root, "viewer-frames"))).sort()) {
     if (!name.endsWith(".html")) continue
@@ -218,6 +209,15 @@ const main = async () => {
       "cache-control": "public, max-age=31536000, immutable",
     })
   }
+
+  put(
+    "/sw.js",
+    await bundle(join(root, "src/sw/sw.ts"), {
+      format: "iife",
+      define: { __OFFLINE_HTML__: JSON.stringify(offline.html), __OFFLINE_POLICY__: JSON.stringify(offline.policy), __RELAY_POLICY__: "__ND_RELAY_POLICY_TEMPLATE__", __VIEWER_FRAMES__: JSON.stringify(viewerFrames) },
+    }),
+    { "content-type": types.js, ...fresh },
+  )
 
   // The channel versions the bundled client speaks, from the bundle itself.
   const clientFile = join(dist, "client-probe.mjs")
@@ -261,6 +261,7 @@ const main = async () => {
       },
     ],
   })
+  await writeFile(join(dist, "policy-format.json"), "1\n")
   await rm(join(dist, "policy.mjs"))
   const size = (await readFile(join(dist, "serve.js"))).byteLength
   console.log(`loader ${meta.commit}${stub ? " (stub client)" : ""}${bench ? " (with bench)" : ""}: ${files.size} files, serve.js ${(size / 1024).toFixed(0)} KiB, channels ${channelVersions.join(",")}, frames ${viewerFrames.length}`)

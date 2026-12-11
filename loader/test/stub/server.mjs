@@ -55,7 +55,8 @@ out.dataset.build = asset
 }
 
 export const startStub = async () => {
-  const { serveLoader, loader } = await import(pathToFileURL(join(root, "dist-stub/serve.js")).href)
+  const { configureLoader } = await import(pathToFileURL(join(root, "dist-stub/serve.js")).href)
+  const { serveLoader, loader } = await configureLoader(JSON.stringify({ format: 1, revision: 1, mode: "any", keys: [], floor: "0.0.0", revoked: [] }))
   const state = {
     layout: "wildcard",
     slot: null,
@@ -131,7 +132,7 @@ export const startStub = async () => {
         drained: state.drained,
         time: Date.now(),
         slot: state.layout === "single" ? state.slot : null,
-        loader: loader.commit,
+        loader: loader.commit, policy: loader.policy,
       })
     }
     if (url.pathname.startsWith("/__stub/")) {

@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, before, describe, it } from "node:test";
-import { computer, DOMAIN, hostName, TARGET } from "../src/harness.ts";
+import { computer, DOMAIN, hostName, TARGET, TEST_POLICY } from "../src/harness.ts";
 import { launchWrangler } from "../src/wrangler.ts";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -81,7 +81,7 @@ const stop = (child: ChildProcess | undefined): Promise<void> =>
   });
 
 describe("loader: the Node and Cloudflare builds serve the same bytes", { skip: !enabled && "needs wrangler: RELAY_TARGET=cloudflare or LOADER_COMPARE=1" }, () => {
-  const env = { MODE: "open", DOMAIN, COMMIT: "compare" };
+  const env = { MODE: "open", DOMAIN, COMMIT: "compare", RELAY_POLICY: TEST_POLICY };
   let node: { child: ChildProcess; port: number };
   let worker: { child: ChildProcess; port: number };
   const host = hostName(computer());
@@ -100,6 +100,8 @@ describe("loader: the Node and Cloudflare builds serve the same bytes", { skip: 
     const [a, b] = await Promise.all([node, worker].map(async (r) => JSON.parse(await versionOf(r.port, host))));
     assert.equal(a.loader, b.loader);
     assert.notEqual(a.loader, "stub");
+    assert.deepEqual(a.policy, b.policy);
+    assert.equal(a.policy.digest, createHash("sha256").update(TEST_POLICY).digest("hex"));
   });
 
   const built = Object.keys(JSON.parse(readFileSync(join(ROOT, "loader/dist/headers.json"), "utf8")) as Record<string, unknown>);
