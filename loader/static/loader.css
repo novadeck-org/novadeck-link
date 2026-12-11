@@ -1,55 +1,382 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-:root {
-  --bg: #f6f6f4;
-  --fg: #1c1c1a;
-  --muted: #5f5f5a;
-  --card: #ffffff;
-  --line: #deded8;
-  --accent: #3b5bdb;
-  --accent-fg: #ffffff;
-  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  color-scheme: light dark;
+/* The loader in Coolant, the Novadeck app's look, drawn as the app's own sign-in screen
+   (frontend/ui/src/page/sign-in.css, preferences/welcome.css and the toolkit's button, field and
+   modal recipes): the Nova pattern across the canvas, a card whose intro sits beside the screen's
+   words on a wide screen and above them on a phone, and a running line while something is under
+   way. The colours are Coolant's tokens resolved to plain values, as the page targets browsers
+   without relative colours. The scheme follows the system's, or the one the app saved on this
+   phone (`data-scheme`, from scheme.ts). */
+
+@font-face {
+  font-family: "Loader Inter";
+  font-style: normal;
+  font-weight: 400 500;
+  font-display: swap;
+  src: url("/loader/fonts/@INTER@") format("woff2");
 }
+@font-face {
+  font-family: "Loader Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/loader/fonts/@MONO@") format("woff2");
+}
+@font-face {
+  font-family: "Loader Archivo";
+  font-style: normal;
+  font-weight: 700;
+  font-display: block;
+  src: url("/loader/fonts/@ARCHIVO@") format("woff2");
+}
+
+:root {
+  color-scheme: light;
+  --paper: #f5f3ee;
+  --shell: #ebe9e4;
+  --canvas: #e4e2dd;
+  --soft: #e2e0db;
+  --field: #efede8;
+  --ink: #181816;
+  --muted: #5c5a55;
+  --line: #dddbd6;
+  --line-strong: #837e76;
+  --modal-border: #bbb6ad;
+  --strong: #007a72;
+  --on-strong: #ffffff;
+  --danger: #af333e;
+  --brand-tile: linear-gradient(180deg, #00877e, #007a72);
+  --shadow: rgb(24 24 22);
+  --shadow-control: 0 1px 2px color-mix(in srgb, var(--shadow) 7%, transparent);
+  --shadow-field: inset 0 1px 2px color-mix(in srgb, var(--shadow) 8%, transparent);
+  --shadow-modal:
+    0 4px 8px -2px color-mix(in srgb, var(--shadow) 8%, transparent),
+    0 18px 40px -12px color-mix(in srgb, var(--shadow) 20%, transparent),
+    0 44px 88px -28px color-mix(in srgb, var(--shadow) 26%, transparent);
+  --sans: "Loader Inter", "InterVariable", "Inter", "Helvetica Neue", Arial, sans-serif;
+  --mono: "Loader Mono", "JetBrains Mono Variable", "SFMono-Regular", ui-monospace, Consolas, "Liberation Mono", monospace;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+}
+/* Dark: once for the system's scheme, once for the app's saved one. */
 @media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #141413;
-    --fg: #ececea;
-    --muted: #a3a39d;
-    --card: #1e1e1c;
-    --line: #34342f;
-    --accent: #7d95f5;
-    --accent-fg: #0d0d0c;
+  :root:not([data-scheme="light"]) {
+    color-scheme: dark;
+    --paper: #1d1f23;
+    --shell: #16181c;
+    --canvas: #111316;
+    --soft: #26282c;
+    --field: #191b1f;
+    --ink: #e8e9ed;
+    --muted: #a2a6af;
+    --line: #2f3135;
+    --line-strong: #6e7179;
+    --modal-border: #3d4047;
+    --strong: #00e5d6;
+    --on-strong: #04161a;
+    --danger: #f68389;
+    --brand-tile: linear-gradient(180deg, #2ef0e2, #00d6c8);
+    --shadow: rgb(3 4 6);
+    --shadow-control: 0 1px 2px color-mix(in srgb, var(--shadow) 45%, transparent), inset 0 1px 0 rgb(255 255 255 / 0.04);
+    --shadow-field: inset 0 1px 2px color-mix(in srgb, var(--shadow) 40%, transparent);
+    --shadow-modal:
+      0 4px 10px -4px color-mix(in srgb, var(--shadow) 55%, transparent),
+      0 24px 64px -16px color-mix(in srgb, var(--shadow) 75%, transparent),
+      inset 0 1px 0 rgb(255 255 255 / 0.07);
   }
 }
+:root[data-scheme="dark"] {
+  color-scheme: dark;
+  --paper: #1d1f23;
+  --shell: #16181c;
+  --canvas: #111316;
+  --soft: #26282c;
+  --field: #191b1f;
+  --ink: #e8e9ed;
+  --muted: #a2a6af;
+  --line: #2f3135;
+  --line-strong: #6e7179;
+  --modal-border: #3d4047;
+  --strong: #00e5d6;
+  --on-strong: #04161a;
+  --danger: #f68389;
+  --brand-tile: linear-gradient(180deg, #2ef0e2, #00d6c8);
+  --shadow: rgb(3 4 6);
+  --shadow-control: 0 1px 2px color-mix(in srgb, var(--shadow) 45%, transparent), inset 0 1px 0 rgb(255 255 255 / 0.04);
+  --shadow-field: inset 0 1px 2px color-mix(in srgb, var(--shadow) 40%, transparent);
+  --shadow-modal:
+    0 4px 10px -4px color-mix(in srgb, var(--shadow) 55%, transparent),
+    0 24px 64px -16px color-mix(in srgb, var(--shadow) 75%, transparent),
+    inset 0 1px 0 rgb(255 255 255 / 0.07);
+}
+
 * { box-sizing: border-box; }
-html, body { margin: 0; background: var(--bg); color: var(--fg); }
-body { min-height: 100dvh; display: flex; flex-direction: column; align-items: center; padding: 16px; }
+html, body { margin: 0; }
+body {
+  position: relative;
+  isolation: isolate;
+  min-height: 100dvh;
+  display: grid;
+  grid-template-rows: 1fr auto;
+  justify-items: center;
+  padding: 16px;
+  padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  background-color: var(--canvas);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 14px;
+  font-feature-settings: "cv05", "cv08", "zero";
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+/* The Nova pattern: across the page's ground, fading toward the middle so the card reads clean,
+   and in the intro's top right, fading toward the words. */
+.defs { position: absolute; width: 0; height: 0; overflow: hidden; }
+.ground {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  color: var(--line-strong);
+  opacity: 0.22;
+  -webkit-mask-image: radial-gradient(ellipse at 50% 50%, transparent 25%, #000 80%);
+  mask-image: radial-gradient(ellipse at 50% 50%, transparent 25%, #000 80%);
+}
+.intro-pattern {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: -1;
+  width: 72%;
+  height: 230px;
+  pointer-events: none;
+  color: var(--line-strong);
+  opacity: 0.4;
+  -webkit-mask-image: linear-gradient(to right, transparent 10%, #000 78%), radial-gradient(ellipse at 100% 0%, #000 10%, transparent 72%);
+  mask-image: linear-gradient(to right, transparent 10%, #000 78%), radial-gradient(ellipse at 100% 0%, #000 10%, transparent 72%);
+  -webkit-mask-composite: source-in;
+  mask-composite: intersect;
+}
+
+/* The card: the app's modal, its intro then the screen's words. */
+.card {
+  align-self: center;
+  display: grid;
+  width: 100%;
+  max-width: 820px;
+  overflow: hidden;
+  border: 1px solid var(--modal-border);
+  border-radius: 4px;
+  background-color: var(--paper);
+  box-shadow: var(--shadow-modal);
+}
+.intro {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  padding: 32px 32px 28px;
+  border-bottom: 1px solid var(--line);
+  background-color: var(--shell);
+}
+@media (min-width: 820px) {
+  .card { grid-template-columns: 370px minmax(0, 1fr); }
+  .intro { border-bottom: 0; border-right: 1px solid var(--line); }
+}
+
+.brand { display: flex; align-items: center; gap: 10px; font-size: 20px; }
+.nova-mark { flex: none; overflow: visible; }
+.nova-mark polyline { stroke: var(--ink); stroke-linecap: butt; stroke-linejoin: miter; }
+.nova-cursor { fill: var(--strong); }
+.wordmark {
+  color: var(--ink);
+  font-family: "Loader Archivo", "Archivo Variable", var(--sans);
+  font-weight: 700;
+  font-synthesis: none;
+  letter-spacing: -0.01em;
+  transform: translateY(0.07em);
+}
+.headline {
+  margin: 36px 0 0;
+  font-size: 40px;
+  font-weight: 500;
+  line-height: 1.06;
+  letter-spacing: -2.2px;
+}
+@media (max-width: 420px) {
+  .headline { font-size: 34px; }
+}
+.lead {
+  max-width: 290px;
+  margin: 16px 0 0;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.7;
+}
+.address { display: flex; align-items: center; gap: 10px; margin-top: auto; padding-top: 28px; }
+.tile {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background-color: var(--paper);
+  color: var(--ink);
+}
+.tile svg { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+#address {
+  min-width: 0;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-all;
+}
+
+/* The screen's words: a heading, its lines, and what the person can do. */
 main {
-  width: 100%; max-width: 440px; margin-top: 12vh; background: var(--card); border: 1px solid var(--line);
-  border-radius: 14px; padding: 24px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  padding: 32px 32px 28px;
+  background-color: var(--paper);
 }
-h1 { font-size: 1.25rem; line-height: 1.3; margin: 0 0 12px; display: flex; gap: 10px; align-items: center; }
-p { margin: 8px 0; line-height: 1.45; color: var(--muted); }
-p.progress, p.note { color: var(--fg); }
-p.detail { font: 0.75rem ui-monospace, monospace; margin-top: 14px; overflow-wrap: anywhere; }
-.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+h1 {
+  margin: 0;
+  font-size: 25px;
+  font-weight: 500;
+  line-height: 1.2;
+  letter-spacing: -0.9px;
+}
+main p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: calc(20 / 13);
+}
+main h1 + p { margin-top: -6px; }
+main p.note:empty { display: none; }
+main p.note { color: var(--ink); }
+main p.detail {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+/* The running line, while something is under way; with a count, a bar that fills. */
+.wait {
+  position: relative;
+  height: 3px;
+  margin: 6px 0;
+  overflow: hidden;
+  border-radius: 2px;
+  background-color: var(--soft);
+}
+.wait::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  width: 38%;
+  border-radius: inherit;
+  background-color: var(--strong);
+  transform: translateX(80%);
+}
+.wait[data-filling]::after {
+  width: calc(var(--done, 0) * 100%);
+  transform: none;
+  animation: none;
+  transition: width 180ms var(--ease);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .wait:not([data-filling])::after { animation: wait 1.4s var(--ease) infinite alternate; }
+}
+@keyframes wait {
+  from { transform: translateX(-30%); }
+  to { transform: translateX(190%); }
+}
+
+/* Actions: the app's buttons, one to a row; the primary one in the brand tile's fill. */
+.actions { display: flex; flex-direction: column; gap: 10px; }
+.actions:empty { display: none; }
 button, .button {
-  font: inherit; padding: 10px 16px; border-radius: 10px; border: 1px solid var(--line);
-  background: transparent; color: var(--fg); text-decoration: none; cursor: pointer; min-height: 44px;
-  display: inline-flex; align-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: 2px;
+  background-color: var(--paper);
+  box-shadow: var(--shadow-control);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
 }
-button.primary, .button.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+button.primary, .button.primary {
+  min-height: 44px;
+  border-color: transparent;
+  background: var(--brand-tile);
+  color: var(--on-strong);
+  font-size: 13px;
+  font-weight: 500;
+}
+@media (hover: hover) {
+  button:hover, .button:hover { background-color: var(--soft); }
+  button.primary:hover, .button.primary:hover {
+    background:
+      linear-gradient(color-mix(in srgb, var(--on-strong) 8%, transparent), color-mix(in srgb, var(--on-strong) 8%, transparent)),
+      var(--brand-tile);
+  }
+}
+button:active { transform: translateY(1px); }
+:focus-visible { outline: 2px solid var(--strong); outline-offset: 2px; }
+
+/* The paste box and the link to copy: the app's fields. */
 textarea, input.link {
-  width: 100%; font: inherit; font-size: 0.9rem; padding: 10px; margin-top: 12px; border-radius: 10px;
-  border: 1px solid var(--line); background: var(--bg); color: var(--fg); word-break: break-all;
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background-color: var(--field);
+  box-shadow: var(--shadow-field);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.5;
+  word-break: break-all;
+  resize: vertical;
 }
-.camera video { width: 100%; margin-top: 12px; border-radius: 10px; background: #000; }
-.spinner {
-  width: 16px; height: 16px; flex: none; border-radius: 50%; border: 2px solid var(--line);
-  border-top-color: var(--accent); animation: spin 0.9s linear infinite;
+textarea::placeholder { color: var(--muted); opacity: 0.7; font-family: var(--sans); }
+textarea:focus-visible, input.link:focus-visible { outline: none; border-color: var(--line-strong); }
+.camera:empty { display: none; }
+.camera video { display: block; width: 100%; border: 1px solid var(--line); border-radius: 3px; background: #000; }
+
+footer {
+  max-width: 820px;
+  padding: 16px 8px 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: calc(16 / 11);
+  text-align: center;
 }
-@keyframes spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
-footer { margin-top: auto; padding-top: 24px; font-size: 0.8rem; color: var(--muted); text-align: center; }
-footer a { color: inherit; }
+footer a { color: inherit; text-underline-offset: 2px; }
 [hidden] { display: none !important; }
+.extra { display: flex; flex-direction: column; gap: 10px; }
+.extra:has(> .camera:empty):has(> textarea[hidden]):has(> p.note:empty) { display: none; }

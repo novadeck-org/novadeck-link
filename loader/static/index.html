@@ -1,22 +1,83 @@
 <!doctype html>
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later
+     Drawn as the Novadeck app's own sign-in screen (its page/SignInScreen.tsx and sign-in.css), in
+     Coolant: the Nova pattern across the page's ground, and a card with the mark and wordmark over
+     the screen's words. The marks are the app's NovaMark and NovaPattern, inline, since the page's
+     policy takes no inline style and loads nothing from elsewhere. -->
 <html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="referrer" content="no-referrer" />
     <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#e4e2dd" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#111316" media="(prefers-color-scheme: dark)" />
     <title>Novadeck</title>
     <link rel="manifest" href="/loader/app.webmanifest" />
     <link rel="icon" href="/loader/icon.svg" type="image/svg+xml" />
+    <link rel="preload" href="/loader/fonts/@INTER@" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="/loader/loader.css" />
     <script type="module" src="/loader/loader.js"></script>
   </head>
   <body>
-    <main id="main" data-screen="starting">
-      <h1>Novadeck</h1>
-      <noscript><p>Novadeck needs JavaScript on.</p></noscript>
-    </main>
+    <svg class="defs" aria-hidden="true" width="0" height="0">
+      <defs>
+        <!-- The mark at half size, its strokes thinned so the field stays a texture. -->
+        <g id="pattern-mark" transform="scale(0.5) translate(-32 -32)">
+          <g fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="miter">
+            <polyline points="46,22 56,32 46,42" />
+            <polyline points="18,22 8,32 18,42" />
+            <polyline points="22,18 32,8 42,18" />
+            <polyline points="22,46 32,56 42,46" />
+          </g>
+          <rect x="29" y="25" width="6" height="14" fill="currentColor" fill-opacity="0.6" />
+        </g>
+        <pattern id="nova-pattern" width="56" height="56" patternUnits="userSpaceOnUse" patternTransform="rotate(-8)">
+          <use href="#pattern-mark" x="28" y="28" />
+          <use href="#pattern-mark" x="0" y="0" />
+          <use href="#pattern-mark" x="56" y="0" />
+          <use href="#pattern-mark" x="0" y="56" />
+          <use href="#pattern-mark" x="56" y="56" />
+        </pattern>
+      </defs>
+    </svg>
+    <svg class="ground" aria-hidden="true"><rect width="100%" height="100%" fill="url(#nova-pattern)" /></svg>
+    <div class="card">
+      <header class="intro">
+        <svg class="intro-pattern" aria-hidden="true" viewBox="0 0 640 240" preserveAspectRatio="xMidYMid slice">
+          <rect width="640" height="240" fill="url(#nova-pattern)" />
+        </svg>
+        <div class="brand" role="img" aria-label="Novadeck">
+          <svg class="nova-mark" aria-hidden="true" viewBox="3 3 58 58" width="30" height="30">
+            <g fill="none" stroke-width="7">
+              <polyline points="46,22 56,32 46,42" />
+              <polyline points="18,22 8,32 18,42" />
+              <polyline points="22,18 32,8 42,18" />
+              <polyline points="22,46 32,56 42,46" />
+            </g>
+            <rect class="nova-cursor" x="28" y="23" width="8" height="18" />
+          </svg>
+          <span class="wordmark" aria-hidden="true">Novadeck</span>
+        </div>
+        <p class="headline" aria-hidden="true">Same deck.<br />Other screen.</p>
+        <p class="lead">Your computer's Novadeck on this phone: its projects and terminals, through a relay that passes them on and can't read them.</p>
+        <div class="address">
+          <span class="tile" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="16" height="16">
+              <rect width="20" height="8" x="2" y="2" rx="2" ry="2" />
+              <rect width="20" height="8" x="2" y="14" rx="2" ry="2" />
+              <line x1="6" x2="6.01" y1="6" y2="6" />
+              <line x1="6" x2="6.01" y1="18" y2="18" />
+            </svg>
+          </span>
+          <span id="address"></span>
+        </div>
+      </header>
+      <main id="main" data-screen="starting">
+        <h1>Novadeck</h1>
+        <noscript><p>Novadeck needs JavaScript on.</p></noscript>
+      </main>
+    </div>
     <footer>
       The relay can't read what passes through it. But it serves this page, so whoever runs it could change the page and use this phone's access to your computer, terminals included. <a href="https://github.com/novadeck-org/novadeck-link" rel="noreferrer">Its code</a>
     </footer>

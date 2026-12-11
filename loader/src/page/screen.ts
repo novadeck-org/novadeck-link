@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The loader's screens: a title, a few lines, and what the person can do. Built with DOM calls
-// only, so nothing from a link or the computer is ever read as markup.
+// only, so nothing from a link or the computer is ever read as markup. They're drawn as the
+// Novadeck app's own sign-in screen is (loader.css): a busy screen runs its line under the words.
 
 export type Action =
   | { readonly label: string; readonly run: () => void; readonly primary?: boolean }
@@ -12,7 +13,7 @@ export type Screen = {
   readonly title: string
   readonly lines?: readonly string[]
   readonly actions?: readonly Action[]
-  /** Shows a spinner beside the title. */
+  /** Runs the waiting line under the words. */
   readonly busy?: boolean
   /** Extra content below the lines, such as the paste box or the camera. */
   readonly extra?: HTMLElement
@@ -35,9 +36,15 @@ export const show = (screen: Screen): void => {
   const main = document.getElementById("main")
   if (!main) return
   main.dataset["screen"] = screen.id
+  const wait = screen.busy ? element("div", { className: "wait" }) : undefined
+  if (wait) {
+    wait.setAttribute("role", "progressbar")
+    wait.setAttribute("aria-label", screen.title)
+  }
   main.replaceChildren(
-    element("h1", {}, [screen.busy ? element("span", { className: "spinner" }) : undefined, document.createTextNode(screen.title)]),
+    element("h1", { textContent: screen.title }),
     ...(screen.lines ?? []).map((line) => element("p", { textContent: line })),
+    wait ?? document.createTextNode(""),
     screen.extra ?? document.createTextNode(""),
     element(
       "div",
@@ -59,8 +66,11 @@ export const show = (screen: Screen): void => {
   document.title = `Novadeck · ${screen.title}`
 }
 
-/** A line that changes in place, such as a file count. */
-export const progress = (text: string): void => {
+/**
+ * A line that changes in place, such as a file count, and how far along it is (0 to 1), which
+ * turns a busy screen's waiting line into a bar that fills.
+ */
+export const progress = (text: string, done?: number): void => {
   const main = document.getElementById("main")
   let line = main?.querySelector<HTMLParagraphElement>("p.progress")
   if (!main) return
@@ -69,4 +79,11 @@ export const progress = (text: string): void => {
     main.querySelector("h1")?.after(line)
   }
   line.textContent = text
+  const wait = main.querySelector<HTMLDivElement>(".wait")
+  if (wait && done !== undefined && Number.isFinite(done)) {
+    const value = Math.min(1, Math.max(0, done))
+    wait.dataset["filling"] = ""
+    wait.style.setProperty("--done", String(value))
+    wait.setAttribute("aria-valuenow", String(Math.round(value * 100)))
+  }
 }
