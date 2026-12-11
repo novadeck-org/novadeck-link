@@ -796,6 +796,15 @@ test.describe("single origin", () => {
   })
 })
 
+test("a returning loader can check the installed worker without registering it again", async ({ page }) => {
+  await pairA(page)
+  await page.addInitScript(() => {
+    navigator.serviceWorker.register = async () => { throw new Error("duplicate registration") }
+  })
+  await page.goto(`${stub.origin(slotA)}/`)
+  await expectApp(page)
+})
+
 test("a worker below the relay revision times out before a pairing or file request", async ({ page }) => {
   await page.route("**/version", async route => {
     const response = await route.fetch()

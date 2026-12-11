@@ -42,9 +42,10 @@ export function ensureWorker(revision: number): Promise<{ worker: ServiceWorker;
       reject(new UpdateTimeout())
     }, 10_000)
     const stop = () => { clearTimeout(deadline); listeners.abort() }
+    const expected = new URL("/sw.js", location.href).href
     const seen = new Set<ServiceWorker>()
     async function check(worker: ServiceWorker | null) {
-      if (!worker || signal.aborted || seen.has(worker)) return
+      if (!worker || worker.scriptURL !== expected || signal.aborted || seen.has(worker)) return
       seen.add(worker)
       const inspect = async () => {
         if (worker.state !== "activated" || signal.aborted) return
@@ -57,7 +58,13 @@ export function ensureWorker(revision: number): Promise<{ worker: ServiceWorker;
       worker.addEventListener("statechange", inspect, { signal })
       await inspect()
     }
-    void navigator.serviceWorker.register("/sw.js", { scope: "/app/", updateViaCache: "none" }).then(registration => {
+    const getRegistration = async () => {
+      const existing = await navigator.serviceWorker.getRegistration("/app/")
+      if (existing?.scope === new URL("/app/", location.href).href &&
+          existing.updateViaCache === "none" && existing.active?.scriptURL === expected) return existing
+      return navigator.serviceWorker.register("/sw.js", { scope: "/app/", updateViaCache: "none" })
+    }
+    void getRegistration().then(registration => {
       if (signal.aborted) return
       if (!registration) throw new Error("service worker registration is unavailable")
       const watch = () => {
