@@ -321,8 +321,8 @@ for (const browserName of browsers) describe(`production worker cutover on ${bro
     assert.ok(worker)
     await relay.source({ ...await policy("release"), revision: 2, floor: "1.2.4" })
     await worker.evaluate(() => {
-      const later = Date.now() + 301_000
-      Date.now = () => later
+      const later = performance.now() + 301_000
+      performance.now = () => later
     })
     const moved = tab.waitForURL((url) => url.pathname === "/" && url.searchParams.get("from") === "policy")
     try { await read(tab) }
@@ -333,9 +333,37 @@ for (const browserName of browsers) describe(`production worker cutover on ${bro
     assert.equal(status.state.current, null)
   })
 
+  test("a fresh global checks on its first app activity, coalesces in flight and throttles while alive", { timeout: 30_000 }, async (t) => {
+    if (browserName !== "chromium") return t.skip("Fresh global and worker clock control use Chromium CDP")
+    await relay.source(await policy("any"), { observeUpdates: true })
+    await register(page)
+    await activate(page, build)
+    const tab = await app()
+    assert.equal((await read(tab)).status, 200)
+    const previous = context.serviceWorkers()[0]
+    const previousGlobal = await previous.evaluate(() => updateObserver.global)
+    assert.equal(await previous.evaluate(() => updateObserver.calls), 1)
+    await previous.evaluate(() => updateObserver.finish())
+    await stopWorker(context, page)
+    assert.equal((await read(tab)).status, 200)
+    const worker = context.serviceWorkers()[0]
+    assert.notEqual(await worker.evaluate(() => updateObserver.global), previousGlobal)
+    assert.equal(await worker.evaluate(() => updateObserver.calls), 1)
+    await worker.evaluate(() => {
+      const afterInterval = performance.now() + 301_000
+      performance.now = () => afterInterval
+    })
+    await Promise.all([read(tab), read(tab), ask(page, { type: "status" })])
+    assert.equal(await worker.evaluate(() => updateObserver.calls), 1)
+    await worker.evaluate(() => updateObserver.finish())
+    await worker.evaluate(() => { performance.now = updateObserver.clock })
+    await Promise.all([read(tab), read(tab), ask(page, { type: "status" })])
+    assert.equal(await worker.evaluate(() => updateObserver.calls), 1)
+  })
+
   test("the original format-1 worker serves while update fails, then cutover replaces handler-free documents", async () => {
     build = await oldFixture()
-    await relay.source(await policy("any"), true)
+    await relay.source(await policy("any"), { legacy: true })
     await register(page)
     await writeIdentity(page)
     assert.equal((await activate(page, build, true)).type, "activated")

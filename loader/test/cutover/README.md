@@ -42,6 +42,9 @@ The checks cover the following cases.
 - Pending activation reconsidered under the newly activated policy.
 - An open tab fetching a chunk after its worker's clock advances five minutes, causing the
   worker's own update check to adopt a tightened floor and navigate the tab to the loader.
+- A fresh worker global checking on its first ordinary app activity immediately after the
+  previous global's check, coalescing concurrent activity while a check is pending, and
+  throttling later activity while the same global remains alive.
 - The original format-1 worker serving two direct visits while worker script downloads fail,
   an existing tab going offline and online without navigating, and successful policy adoption
   replacing both documents through `WindowClient.navigate()`.
@@ -54,8 +57,11 @@ worker with policy revision 2 activates, both documents land on `/?from=policy`.
 longer current, and a fresh direct app visit lands on the loader. The IndexedDB sentinel remains.
 
 Worker termination and clock advancement use Chromium's available automation interfaces, so those
-four cases are skipped on Firefox and WebKit. Clock advancement checks the elapsed-time branch
+five cases are skipped on Firefox and WebKit. Monotonic clock advancement checks the elapsed-time branch
 without spending five real minutes. The failed-update scenario returns HTTP 503 for `sw.js`.
+The fresh-global regression adds a test-only `registration.update()` observer to the production
+bundle and controls the observed check's completion. The five-minute integration case uses
+native update checks against the loopback server.
 Navigation failures use browser request routing to abort or hold the loader request while the
 context stays online. A small loader test page bundles production `ensureWorker` and `resumeTarget`,
 waiting for activation before using the one-time token to return to the selected build. The

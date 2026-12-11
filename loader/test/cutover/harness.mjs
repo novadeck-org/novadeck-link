@@ -61,9 +61,17 @@ void ensureWorker(Number(document.documentElement.dataset.revision)).then(() => 
   bundle: true, write: false, format: "esm", platform: "browser", target: "es2022",
 })).outputFiles[0].text
 
-const bundle = async (rules, legacy = false) => {
+const bundle = async (rules, { legacy = false, observeUpdates = false } = {}) => {
   const options = {
     bundle: true, write: false, format: "iife", platform: "browser", target: "es2022",
+    ...(observeUpdates ? { banner: { js: `
+globalThis.updateObserver = { calls: 0, global: crypto.randomUUID(), pending: [], clock: performance.now.bind(performance) }
+self.registration.update = () => {
+  updateObserver.calls++
+  return new Promise(resolve => updateObserver.pending.push(resolve))
+}
+updateObserver.finish = () => { for (const resolve of updateObserver.pending.splice(0)) resolve() }
+` } } : {}),
     define: {
       __RELAY_POLICY__: JSON.stringify(rules),
       __VIEWER_FRAMES__: JSON.stringify([frame]),
@@ -148,10 +156,10 @@ export const start = async (browserName) => {
   }
   return {
     browser, origin, origins, requests,
-    async source(rules, legacy = false) {
-      script = await bundle(rules, legacy)
+    async source(rules, options = {}) {
+      script = await bundle(rules, options)
       revision = rules.revision
-      console.log(JSON.stringify({ worker: legacy ? original : "production", revision: rules.revision, mode: rules.mode, sha256: hash(Buffer.from(script)) }))
+      console.log(JSON.stringify({ worker: options.legacy ? original : "production", revision: rules.revision, mode: rules.mode, observeUpdates: options.observeUpdates === true, sha256: hash(Buffer.from(script)) }))
     },
     failUpdate(value) { failUpdate = value },
     async context(originIndex = 0) {
@@ -251,6 +259,7 @@ export const stopWorker = async (context, page) => {
   await session.send("ServiceWorker.stopAllWorkers")
   await session.detach()
 }
+
 
 export const writeIdentity = (page) => page.evaluate(() => new Promise((resolve, reject) => {
   const request = indexedDB.open("cutover-identity", 1)
