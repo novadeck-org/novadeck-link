@@ -37,9 +37,15 @@ for (const browserName of browsers) describe(`production worker cutover on ${bro
   }
 
   const replaced = async (tab) => {
-    await tab.waitForEvent("framenavigated", {
-      predicate: (frame) => frame === tab.mainFrame() && new URL(frame.url()).pathname.startsWith("/app/"),
-    })
+    try {
+      await tab.waitForEvent("framenavigated", {
+        predicate: (frame) => frame === tab.mainFrame() && new URL(frame.url()).pathname.startsWith("/app/"),
+      })
+    } catch (error) {
+      const failure = await tab.evaluate(() => globalThis.bridgeFailure).catch(() => undefined)
+      console.log(JSON.stringify({ case: "document replacement failure", url: tab.url(), failure }))
+      throw error
+    }
     await tab.waitForLoadState("domcontentloaded")
     assert.equal(await tab.evaluate(() => globalThis.documentMarker), undefined)
   }
@@ -116,6 +122,7 @@ for (const browserName of browsers) describe(`production worker cutover on ${bro
 
   test("cold direct navigation rejects a forged kept envelope and preserves IndexedDB", async (t) => {
     if (browserName !== "chromium") return t.skip("Worker termination uses Chromium CDP")
+    await relay.source(await policy("release"))
     await register(page)
     await activate(page, build)
     await writeIdentity(page)
@@ -134,6 +141,7 @@ for (const browserName of browsers) describe(`production worker cutover on ${bro
   })
 
   test("forged or stale activation and altered signed bytes are refused", async () => {
+    await relay.source(await policy("release"))
     await register(page)
     const corrupted = { ...build.signed, signature: Buffer.alloc(64).toString("base64") }
     assert.equal((await ask(page, { type: "preflight", signed: corrupted })).type, "refused")

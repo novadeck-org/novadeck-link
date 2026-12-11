@@ -27,7 +27,8 @@ The checks cover the following cases.
 - Clean signed preflight and activation, exact file bytes, narrowing document CSP, unlisted path.
 - Cache replacement between two reads by one live worker and after worker termination.
 - Worker termination between preflight and activation.
-- Forged activation ids, signatures and persisted envelopes, including a cold direct navigation.
+- Forged activation ids, signatures and persisted envelopes under `release`, including a cold
+  direct navigation.
 - Floor and revocation enforcement in preflight and activation.
 - Unsigned format-2 state across `any` to `release`, two open tabs, and direct app access afterward.
 - Every qualifying tab receiving a replacement document while retaining its verified build,

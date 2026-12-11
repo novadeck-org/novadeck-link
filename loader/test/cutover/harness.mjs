@@ -54,6 +54,17 @@ history.replaceState(null, "", "/")
 void ensureWorker(Number(document.documentElement.dataset.revision)).then(() => {
   if (!target) throw new Error("incomplete adoption bridge")
   location.replace(target.href)
+}).catch(error => {
+  globalThis.bridgeFailure = { name: error.name, constructor: error.constructor.name, message: error.message, stack: error.stack }
+  void navigator.serviceWorker.getRegistration("/app/").then(registration => {
+    bridgeFailure.registration = {
+      active: registration?.active?.state,
+      script: registration?.active?.scriptURL,
+      waiting: registration?.waiting?.state,
+      installing: registration?.installing?.state,
+    }
+  }).catch(() => undefined)
+  throw error
 })`,
     resolveDir: root,
     loader: "ts",
@@ -175,7 +186,8 @@ export const start = async (browserName) => {
       }
       contexts.set(context, profile)
       if (process.env.CUTOVER_TRACE === "1") context.on("page", (tab) => {
-        tab.on("pageerror", (error) => console.log(JSON.stringify({ event: "pageerror", url: tab.url(), message: error.message })))
+        tab.on("pageerror", (error) => console.log(JSON.stringify({ event: "pageerror", url: tab.url(), message: error.message, stack: error.stack })))
+        tab.on("console", (message) => console.log(JSON.stringify({ event: "pageconsole", url: tab.url(), message: message.text() })))
         tab.on("framenavigated", (frame) => {
           if (frame === tab.mainFrame()) console.log(JSON.stringify({ event: "navigation", url: frame.url() }))
         })
