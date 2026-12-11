@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The loader in real browsers, against the stub relay and host (test/stub/server.mjs) and the
 // stub client. Run `pnpm test:e2e`, which builds with `--stub` first.
-import { expect, test, type Page } from "@playwright/test"
+import { expect, test, type Page } from "../steady.ts"
 // @ts-expect-error: plain JS module.
 import { appBuild, hostKeyA, hostKeyB, slotA, slotB, startStub } from "../stub/server.mjs"
 

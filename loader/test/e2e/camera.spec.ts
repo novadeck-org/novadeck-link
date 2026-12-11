@@ -2,7 +2,8 @@
 // Pairing by scanning a QR code inside the page (design §6, the iPhone home-screen path): Chromium's
 // fake camera plays a video of the QR code, and the loader's decoder reads it. Desktop Chromium on
 // Linux has no BarcodeDetector, so this runs the JS decoder, as iOS Safari would.
-import { chromium, expect, test } from "@playwright/test"
+import { chromium } from "@playwright/test"
+import { expect, test } from "../steady.ts"
 import { mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"

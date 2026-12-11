@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The loader end to end: the real `/client.js` in the browser, the Node relay serving the loader
 // and splicing, and a host on the channel library's host role answering bootstrap.
-import { expect, test, type Page } from "@playwright/test"
+import { expect, steady, test, type Page } from "../steady.ts"
 import { randomBytes } from "node:crypto"
 // @ts-expect-error: plain JS modules.
 import { appBuild } from "../stub/server.mjs"
@@ -171,7 +171,7 @@ test("a pin that can't be written: the code isn't spent, and the computer regist
   // So the same link still pairs, on a phone whose storage works.
   const other = await browser.newContext()
   try {
-    const second = await other.newPage()
+    const second = steady(await other.newPage())
     await follow(second, link)
     await expectApp(second)
   } finally {

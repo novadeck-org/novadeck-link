@@ -171,3 +171,10 @@ older computers.
   entry (a relay that takes a same-minute rebind, contract 1 draft 3 or later), and `pnpm build --client <guest entry>` builds against another client.
 - `pnpm test:ci`: what CI runs, after `pnpm -r build`: typecheck, units, then both browser suites on
   Chromium and WebKit (`playwright install --with-deps chromium webkit` first). Firefox stays local.
+
+Both browser suites take `test` from `test/steady.ts`, not from Playwright. On a busy machine,
+about one in a hundred times, Playwright's WebKit never finishes the first page load of a new
+browser context: the server answers the page in full and WebKit asks for nothing the page links
+to. The same page loads on a second try, so `steady.ts` starts a load again, once, when it hasn't
+finished in ten seconds, and the test's annotations and output say it did. A failed test in the
+stub suite also prints what reached the stub ("stub saw").

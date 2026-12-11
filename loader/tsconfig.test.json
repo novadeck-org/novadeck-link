@@ -9,6 +9,7 @@
     "test/unit",
     "test/e2e",
     "test/real",
+    "test/steady.ts",
     "playwright.config.ts",
     "playwright.real.config.ts",
     "vitest.config.ts"

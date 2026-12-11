@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { expect, test, type Page } from "@playwright/test"
+import { expect, test, type Page } from "../steady.ts"
 // @ts-expect-error: plain JS test fixtures
 import { startHost } from "./host.mjs"
 // @ts-expect-error: plain JS test fixtures
