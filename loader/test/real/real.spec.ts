@@ -66,6 +66,22 @@ const kept = (page: Page): Promise<{ devices: { id: string; state: string }[]; p
     })
   })
 
+/** The page's address as a shell holding it would see it: the path and what `replaceState` set. */
+const address = (page: Page) => {
+  const url = new URL(page.url())
+  return `${url.pathname}${url.search}`
+}
+/** Every address the page takes from here on, in order. */
+const addresses = (page: Page): string[] => {
+  const seen: string[] = []
+  page.on("framenavigated", (frame) => {
+    if (frame !== page.mainFrame()) return
+    const url = new URL(frame.url())
+    seen.push(`${url.pathname}${url.search}`)
+  })
+  return seen
+}
+
 const newDevices = (before: Set<string>) => [...host.state.devices.keys()].filter((id) => !before.has(id))
 
 // The pairing transitions (the mobile app's M1 list) a browser can go through.
@@ -77,9 +93,14 @@ test("a sign-in whose answer was lost: the next open, with no link, settles it a
   const [registered] = newDevices(before)
   expect(registered, "the computer registered the key").toBeTruthy()
   expect(await kept(page)).toEqual({ devices: [{ id: registered, state: "pending" }], pins: 1 })
+  expect(address(page), "nothing definite yet").toBe("/")
   // The page is closed and opened again, as the app does: no fragment, no second invite.
+  const seen = addresses(page)
   await page.goto(`${host.origin}/`)
   await expectApp(page)
+  expect(seen.indexOf("/?paired")).toBeGreaterThan(-1)
+  expect(seen.indexOf("/?paired")).toBeLessThan(seen.indexOf("/app/"))
+  expect(seen).not.toContain("/?unpaired")
   expect(newDevices(before), "one device on the computer, the original").toEqual([registered])
   expect((await kept(page)).devices).toEqual([{ id: registered, state: "active" }])
 })
@@ -94,8 +115,8 @@ test("a connection lost while settling keeps the pending key: the open after tha
   host.state.dropHellos = 1
   await page.goto(`${host.origin}/`)
   await expect.poll(() => host.state.dropHellos, { timeout: 20_000 }).toBe(0)
-  await expect(screen(page)).not.toHaveAttribute("data-screen", /^(starting|checking)$/, { timeout: 20_000 })
-  expect(page.url()).not.toContain("/app/")
+  await expect(page.getByRole("button", { name: "Try again" })).toBeVisible({ timeout: 20_000 })
+  expect(address(page), "a dropped connection is nothing definite").toBe("/")
   expect(await kept(page)).toEqual({ devices: [{ id: registered, state: "pending" }], pins: 1 })
   // The second recovers it.
   await page.goto(`${host.origin}/`)
@@ -117,6 +138,7 @@ test("a pin that can't be written: the code isn't spent, and the computer regist
   })
   await page.goto(link)
   await expect(screen(page)).toHaveAttribute("data-screen", "storage", { timeout: 20_000 })
+  expect(address(page), "a storage error is nothing definite").toBe("/")
   expect(host.state.codes.has(code), "the code is still good").toBe(true)
   expect(newDevices(before)).toEqual([])
   expect(await kept(page), "no key is left behind without a pin").toEqual({ devices: [], pins: 0 })
@@ -141,10 +163,45 @@ test("a failed pairing again on a paired phone leaves it as it was", async ({ pa
   host.state.codes.delete(code)
   await page.goto(`${host.origin}/#t1.${host.hostKey}.${code}`)
   await expect(screen(page)).toHaveAttribute("data-screen", "scan", { timeout: 20_000 })
+  expect(address(page), "still paired").toBe("/?paired")
   expect(await kept(page)).toEqual({ devices: [{ id: registered, state: "active" }], pins: 1 })
   await page.goto(`${host.origin}/`)
   await expectApp(page)
   expect(newDevices(before)).toEqual([registered])
+})
+
+test("an expired code ends in `/?unpaired`, with no key kept", async ({ page }) => {
+  const before = new Set(host.state.devices.keys())
+  const { code } = host.invite()
+  host.state.codes.delete(code)
+  await page.goto(`${host.origin}/#t1.${host.hostKey}.${code}`)
+  await expect(screen(page)).toHaveAttribute("data-screen", "scan", { timeout: 20_000 })
+  expect(address(page)).toBe("/?unpaired")
+  expect((await kept(page)).devices).toEqual([])
+  expect(newDevices(before)).toEqual([])
+})
+
+test("a pending key the computer signed out meanwhile: the next open says `/?unpaired` and drops it", async ({ page }) => {
+  const before = new Set(host.state.devices.keys())
+  host.state.loseAnswer = true
+  await page.goto(host.invite().link)
+  await expect(page.getByRole("button", { name: "Try again" })).toBeVisible({ timeout: 20_000 })
+  const [registered] = newDevices(before)
+  host.revoke(registered!)
+  await page.goto(`${host.origin}/`)
+  await expect(screen(page)).toHaveAttribute("data-screen", "scan", { timeout: 20_000 })
+  await expect(screen(page)).toContainText("Your computer signed this phone out.")
+  await expect(screen(page)).not.toContainText("This phone was removed.")
+  expect(address(page)).toBe("/?unpaired")
+  expect(await kept(page)).toEqual({ devices: [], pins: 1 })
+})
+
+test("opened with no link on a phone that holds nothing: `/?unpaired`; a reload of that address works", async ({ page }) => {
+  await page.goto(`${host.origin}/`)
+  await expect(screen(page)).toHaveAttribute("data-screen", "scan", { timeout: 20_000 })
+  expect(address(page)).toBe("/?unpaired")
+  await page.reload()
+  await expect(screen(page)).toHaveAttribute("data-screen", "scan", { timeout: 20_000 })
 })
 
 test("pairs from the QR link and loads the app over the channel", async ({ page }) => {

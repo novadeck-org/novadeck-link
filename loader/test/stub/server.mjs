@@ -71,6 +71,8 @@ export const startStub = async () => {
     channels: undefined,
     // Build files can't be fetched: the connection drops mid-download.
     filesDown: false,
+    // The next sign-in is registered, and its answer never reaches the phone.
+    loseAnswer: false,
     codes: new Set(["GOODCODE00000000"]),
     devices: new Set(),
     build: appBuild("build-1"),
@@ -142,6 +144,10 @@ export const startStub = async () => {
         if (!state.codes.delete(given)) return json(res, 200, { ok: false, reason: "code" })
         const id = randomBytes(16).toString("base64url")
         state.devices.add(id)
+        if (state.loseAnswer) {
+          state.loseAnswer = false
+          return json(res, 200, { ok: false, lost: true, id })
+        }
         return json(res, 200, { ok: true, id })
       }
       if (what === "hello") return json(res, 200, { ok: state.devices.has((await bodyOf(req)).id) })

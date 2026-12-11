@@ -23,6 +23,23 @@ type Where = {
 
 const triedKey = "nd-tried-app"
 
+// What became of pairing on this visit, written into the address as `/?paired` or `/?unpaired`.
+// It's for whatever holds this page and can see its address but nothing in it: the Novadeck app
+// keeps a computer in its list on `paired`, and lets a half-added one go on `unpaired`. So
+// `unpaired` is said only when it's certain this browser holds no key the computer took, and
+// anything unclear (a dropped connection, a store that can't be read) says nothing: the next
+// visit settles it. It changes nothing the loader does, and a reload clears it.
+type Mark = "paired" | "unpaired"
+const mark = (what: Mark | null): void => {
+  const address = what ? `/?${what}` : "/"
+  if (`${location.pathname}${location.search}` === address) return
+  try {
+    history.replaceState(null, "", address)
+  } catch {
+    // An address that can't be rewritten changes nothing here.
+  }
+}
+
 // What came with this visit: read once, then cleared from the address bar.
 const visit = (() => {
   const from = new URLSearchParams(location.search).get("from")
@@ -260,6 +277,11 @@ const pair = async (where: Where, client: GuestModule, worker: ServiceWorker, st
     return showEnding(ending, { label: "Try again", primary: true, run: () => void pair(where, client, worker, state, pairing) }, [scanAnew])
   }
   if (!result.ok) {
+    // The computer answered, and didn't take the code: this try is over, and the key made for it
+    // is gone. A phone that was paired before still holds its own key, and stays paired.
+    const kept = await guest.device().catch(() => undefined)
+    if (kept === null) mark("unpaired")
+    else if (kept?.state === "active") mark("paired")
     const words =
       result.reason === "refused"
         ? result.words
@@ -268,6 +290,7 @@ const pair = async (where: Where, client: GuestModule, worker: ServiceWorker, st
           : "This pairing code was already used or has expired."
     return scan(where, client, worker, state, `${words} Make a new QR code on your computer.`)
   }
+  mark("paired")
   // Asked once paired: browsers that grant it keep the device key through storage pressure.
   void navigator.storage?.persist?.().catch(() => false)
   return refresh(where, client, guest, worker, state, true)
@@ -341,16 +364,7 @@ const refresh = async (where: Where, client: GuestModule, guest: Guest, worker: 
     // The handshake with the key this phone pinned for the slot didn't check out: a relay changed
     // a byte, or the computer couldn't read it. A computer set up again, or another one, has
     // another slot, so this is never a reason to drop the pin: nothing changes.
-    if (kind === "handshake")
-      return show({
-        id: "not-checked",
-        title: "Couldn't check the connection to your computer",
-        lines: [
-          "Nothing was opened, and nothing on this phone was changed.",
-          "If it keeps happening, the relay may be faulty or changing what it passes along. You can also make a new QR code on your computer.",
-        ],
-        actions: [again(), scanAnew],
-      })
+    if (kind === "handshake") return notChecked()
     if (!fresh && state.current && fits(where, state) && (away || kind === "aborted" || kind === "network" || ["offline", "reconnect", "backoff", "paused"].includes(ending?.advice ?? "")))
       return goApp()
     return showEnding(ending, again())
@@ -358,6 +372,17 @@ const refresh = async (where: Where, client: GuestModule, guest: Guest, worker: 
   clearTimeout(patience)
   goApp()
 }
+
+const notChecked = (): void =>
+  show({
+    id: "not-checked",
+    title: "Couldn't check the connection to your computer",
+    lines: [
+      "Nothing was opened, and nothing on this phone was changed.",
+      "If it keeps happening, the relay may be faulty or changing what it passes along. You can also make a new QR code on your computer.",
+    ],
+    actions: [again(), scanAnew],
+  })
 
 const storageTrouble = (kind: string, retry?: Action): void =>
   show({
@@ -381,10 +406,30 @@ const pinned = async (client: GuestModule, slot: string): Promise<boolean> => {
   }
 }
 
+// Whether it's certain this browser holds nothing for `slot`: no pin and no device key. Only a
+// store that was read says so; one that can't be read, or a client that can't say, doesn't.
+const holdsNothing = async (client: GuestModule, slot: string): Promise<boolean> => {
+  try {
+    const held = await client.stored?.({ slot, origin: location.origin })
+    return held !== undefined && !held.pinned && held.device === null
+  } catch {
+    return false
+  }
+}
+
+// Why the computer didn't take a pending key, in the loader's own words.
+const rejectedWords: Record<"unknown" | "refused" | "bad-proof", string> = {
+  unknown: "This phone's pairing didn't finish.",
+  refused: "Your computer signed this phone out.",
+  "bad-proof": "Your computer couldn't check this phone's key.",
+}
+
 let started = 0
 
 export const start = async (options: { readonly scan?: boolean } = {}): Promise<void> => {
   const run = ++started
+  // A mark from an earlier try on this page says nothing about this one.
+  mark(null)
   show({ id: "checking", title: "Connecting to the relay…", busy: true })
   let version: RelayVersion | undefined
   try {
@@ -452,17 +497,62 @@ export const start = async (options: { readonly scan?: boolean } = {}): Promise<
     guest = await client.openGuest({ slot, origin: location.origin })
   } catch (error) {
     const { kind } = linkErrorOf(error)
-    if (kind === "unpaired") return scan(where, client, worker, state)
-    return storageTrouble(kind)
+    if (kind === "unpaired") {
+      // Opened with no link, and nothing here to go by: no invite ever reached a computer.
+      if (!visit.pairing && (await holdsNothing(client, slot))) mark("unpaired")
+      return scan(where, client, worker, state)
+    }
+    return storageTrouble(kind, again())
   }
-  let device = await guest.device().catch(() => null)
-  // A sign-in whose answer never came (a reload, a dropped connection): the computer says whether
-  // it holds this key. Only `paired` opens the app; the rest pair again, for now from the scanner.
-  if (device?.state === "pending") {
-    const settled = await settle(guest)
-    device = settled.outcome === "paired" ? settled.device : null
+  let device
+  try {
+    device = await guest.device()
+  } catch {
+    return storageTrouble("storage", again())
   }
-  if (!device || options.scan) return scan(where, client, worker, state)
+  // A sign-in whose answer never came (a closed page, a dropped connection): the computer says
+  // whether it holds this key, with no second code. Not when the person asked to pair anew.
+  if (device?.state === "pending" && !options.scan) {
+    // The relay holds a knock for a computer that's away, for minutes: the page says so, and
+    // pairing anew is one tap away, which lets go of the wait.
+    const aborter = new AbortController()
+    const settled = await settle(guest, {
+      signal: aborter.signal,
+      onState: (step) => {
+        if (step === "waiting")
+          show({
+            id: "waiting",
+            title: "Waiting for your computer",
+            busy: true,
+            lines: ["It isn't connected to the relay right now. Make sure Novadeck is running on it and it's awake.", "This page keeps waiting."],
+            actions: [{ label: scanAnew.label, run: () => (aborter.abort(), void start({ scan: true })) }],
+          })
+      },
+    })
+    if (aborter.signal.aborted || run !== started) return
+    switch (settled.outcome) {
+      case "paired":
+        device = settled.device
+        break
+      case "rejected":
+        // The computer's own answer: it doesn't hold this key, which is dropped.
+        mark("unpaired")
+        return scan(where, client, worker, state, `${rejectedWords[settled.reason] ?? rejectedWords.unknown} Make a new QR code on your computer.`)
+      case "pending":
+        // Not reached: the key is kept, and Try again, or the next visit, asks once more.
+        return showEnding(settled.ending, again(), [scanAnew])
+      case "error":
+        if (settled.kind === "storage") return storageTrouble("storage", again())
+        if (settled.kind === "handshake") return notChecked()
+        if (settled.kind === "unpaired") {
+          device = null
+          break
+        }
+        return showEnding(settled.ending, again(), [scanAnew])
+    }
+  }
+  if (device?.state === "active") mark("paired")
+  if (device?.state !== "active" || options.scan) return scan(where, client, worker, state)
   return refresh(where, client, guest, worker, state, false)
 }
 

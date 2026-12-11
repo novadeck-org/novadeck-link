@@ -33,6 +33,24 @@ self-contained throughput page (`client/bench/dist/bench.html`, from `pnpm -C cl
 `LOADER_BENCH_FILE` names another). Its inline script and style are allowed by their hashes, never
 `'unsafe-inline'`. Production builds leave it out.
 
+## What the address says of pairing
+
+The loader writes what became of pairing into its own address with `history.replaceState`, for
+whatever holds the page and can see its address but nothing in it. The Novadeck app keeps a
+computer in its list on the first, and lets a half-added one go on the second. It changes nothing
+the loader does, and a reload clears it.
+
+- **`/?paired`**: this browser holds a key the computer took. Set once a sign-in succeeds, once a
+  pending key settles, and on every later visit that finds the key, before the app opens.
+- **`/?unpaired`**: it's certain no pairing came of this visit, and nothing here is worth keeping:
+  - the computer refused the code (expired, spent or wrong), and no earlier key is held;
+  - the computer answered that it doesn't hold the pending key (`settle()`'s `rejected`);
+  - the page opened with no link, and the store, read, holds no pin and no key.
+- **Nothing** for anything unclear, which the next visit settles: a dropped connection, a computer
+  that's away, a pending key not yet answered for, a store that can't be read or written.
+
+A failed pairing again on a phone that's already paired says `/?paired`: it still is.
+
 ## The service worker's rules
 
 - A build activates only once every file is in its cache and its size and SHA-256 check, and every
