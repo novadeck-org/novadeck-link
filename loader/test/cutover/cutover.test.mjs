@@ -198,7 +198,7 @@ for (const browserName of browsers) describe(`production worker cutover on ${bro
     assert.equal((await ask(page, { type: "status" })).state.revision, 2)
   })
 
-  test("a reloaded tab keeps its older still-allowed selection while another tab keeps the current build", async () => {
+  test("a transient state-cache miss preserves both tabs' selections and the older tab's route", async () => {
     await register(page)
     await activate(page, build)
     const older = await app()
@@ -211,7 +211,7 @@ for (const browserName of browsers) describe(`production worker cutover on ${bro
     await older.evaluate(() => { globalThis.documentMarker = "older-selection-document" })
     await current.evaluate(() => { globalThis.documentMarker = "current-selection-document" })
     const replacements = [replaced(older), replaced(current)]
-    await relay.source({ ...await policy("release"), revision: 2 })
+    await relay.source({ ...await policy("release"), revision: 2 }, { missFirstStateRead: true })
     await update(page)
     await Promise.all(replacements)
     assert.equal(new URL(older.url()).pathname, "/app/history")
