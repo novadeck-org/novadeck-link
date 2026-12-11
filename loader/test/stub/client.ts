@@ -19,7 +19,13 @@ const database = "novadeck-link"
 
 const withStore = async <T>(mode: IDBTransactionMode, act: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> => {
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(database, 1)
+    let request: IDBOpenDBRequest
+    try {
+      request = indexedDB.open(database, 1)
+    } catch {
+      // A browser that won't open it at all: `storage`, as the real client says.
+      return reject(new LinkError("storage"))
+    }
     request.onupgradeneeded = () => request.result.createObjectStore("kv")
     request.onsuccess = () => resolve(request.result)
     request.onerror = () => reject(new LinkError("storage"))
@@ -77,6 +83,13 @@ export const deleteStorage = (): Promise<void> =>
     request.onerror = () => reject(request.error)
   })
 
+/** What's kept for a slot, read without a guest (client/API.md, `stored`). */
+export async function stored(options: { slot: string; origin?: string }) {
+  const pin = await get<string>(`pin:${options.slot}`)
+  const device = (await get<{ id: string; state: "active" | "pending"; name: string; createdAt: number }>("device")) ?? null
+  return { pinned: pin !== undefined, device }
+}
+
 export async function openGuest(options: { slot: string; origin?: string; hostKey?: string }) {
   const { slot } = options
   const pin = await get<string>(`pin:${slot}`)
@@ -91,7 +104,13 @@ export async function openGuest(options: { slot: string; origin?: string; hostKe
     if (!answer.ok) throw new LinkError("ended", { code: 4002, reason: "unknown-phone", advice: "not-this-relay" })
     if (!(await get(`pin:${slot}`))) await set(`pin:${slot}`, hostKey)
   }
-  const device = () => get<{ id: string; state: "active" | "pending"; name: string; createdAt: number }>("device").then((d) => d ?? null)
+  const device = () => get<{ id: string; state: "active" | "pending"; name: string; createdAt: number; code?: string }>("device").then((d) => d ?? null)
+  /** Whether the computer holds the key; a `hello` whose answer never came ends the connection. */
+  const hello = async (id: string, signal?: AbortSignal): Promise<boolean> => {
+    const answer = (await (await call("hello", { id }, signal)).json()) as { ok: boolean; lost?: boolean }
+    if (answer.lost) throw new LinkError("ended", { code: 4008, reason: "lost", advice: "reconnect" })
+    return answer.ok
+  }
   return {
     slot,
     origin: options.origin ?? location.origin,
@@ -100,18 +119,53 @@ export async function openGuest(options: { slot: string; origin?: string; hostKe
     },
     device,
     async signIn(o: { code: string; name: string; signal?: AbortSignal; onState?: (s: State) => void }) {
+      // As the real guest: a pending key for this same code is asked about first, and a new
+      // code drops a pending key unasked, since a fresh code gets a fresh key.
+      const earlier = await device()
+      if (earlier?.state === "pending" && earlier.code === o.code) {
+        await prepare(o.signal, o.onState)
+        await handshake(o.signal)
+        if (await hello(earlier.id, o.signal)) {
+          const active = { ...earlier, state: "active" as const }
+          await set("device", active)
+          return { ok: true, device: active }
+        }
+      } else if (earlier?.state === "pending") await drop("device")
       await prepare(o.signal, o.onState)
       await handshake(o.signal)
-      const answer = (await (await call("sign-in", { code: o.code, name: o.name }, o.signal)).json()) as { ok: boolean; reason?: string; id?: string }
+      const answer = (await (await call("sign-in", { code: o.code, name: o.name }, o.signal)).json()) as { ok: boolean; reason?: string; id?: string; lost?: boolean }
+      // The computer registered the key, and its answer never came: the key stays pending.
+      if (answer.lost) {
+        await set("device", { id: answer.id!, state: "pending" as const, name: o.name, createdAt: Date.now(), code: o.code })
+        throw new LinkError("ended", { code: 4008, reason: "lost", advice: "reconnect" })
+      }
+      // A refused code's key is dropped.
+      if (!answer.ok && (await device())?.state === "pending") await drop("device")
       if (!answer.ok) return { ok: false, reason: answer.reason ?? "code" }
       const made = { id: answer.id!, state: "active" as const, name: o.name, createdAt: Date.now() }
       await set("device", made)
       return { ok: true, device: made }
     },
-    // The stub's sign-in never leaves a key pending: there's one to report, or none.
-    async settle() {
-      const mine = await device()
-      return mine ? { outcome: "paired" as const, device: mine } : { outcome: "error" as const, kind: "unpaired" }
+    // The real guest's four outcomes: a pending key is settled by the computer's `hello`.
+    async settle(o: { signal?: AbortSignal; onState?: (s: State) => void } = {}) {
+      try {
+        const mine = await device()
+        if (!mine) return { outcome: "error" as const, kind: "unpaired" }
+        if (mine.state === "active") return { outcome: "paired" as const, device: mine }
+        await prepare(o.signal, o.onState)
+        await handshake(o.signal)
+        if (!(await hello(mine.id, o.signal))) {
+          await drop("device")
+          return { outcome: "rejected" as const, reason: "unknown" as const }
+        }
+        const active = { ...mine, state: "active" as const }
+        await set("device", active)
+        return { outcome: "paired" as const, device: active }
+      } catch (error) {
+        if (!(error instanceof LinkError)) throw error
+        if ((error.kind === "ended" || error.kind === "network") && error.ending) return { outcome: "pending" as const, ending: error.ending }
+        return { outcome: "error" as const, kind: error.kind }
+      }
     },
     async fetchBuild(o: {
       onManifest?: (signed: null) => Promise<void>
