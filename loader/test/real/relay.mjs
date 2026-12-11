@@ -26,7 +26,9 @@ const freePort = () =>
  * `RELAY_DIR` is the repo holding node/ (default: this one). `port` defaults to `RELAY_PORT`, else
  * a free one; the answer says which.
  */
-export const startRelay = async ({ port: given, layout = "wildcard", secret } = {}) => {
+export const startRelay = async ({ port: given, layout = "wildcard", secret,
+  policy = JSON.stringify({ format: 1, revision: 1, mode: "any", keys: [], floor: "0.0.0", revoked: [] }),
+} = {}) => {
   const port = given ?? (process.env.RELAY_PORT ? Number(process.env.RELAY_PORT) : await freePort())
   const repo = process.env.RELAY_DIR ?? join(root, "..")
   const env = {
@@ -34,6 +36,7 @@ export const startRelay = async ({ port: given, layout = "wildcard", secret } = 
     HOME: process.env.HOME,
     PORT: String(port),
     HOST: "::",
+    ...(policy === null ? {} : { RELAY_POLICY: policy }),
     LOADER_MODULE: join(root, "dist/serve.js"),
     STATE_DIR: mkdtempSync(join(process.env.SCRATCH ?? tmpdir(), "relay-state-")),
     // Every test's page and the test host reach the relay from one address, and a fast run of

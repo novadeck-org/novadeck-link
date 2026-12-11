@@ -8,9 +8,9 @@ import { loaderStub, type Loader } from "@novadeck-link/relay";
 async function load(): Promise<Loader> {
   if (process.env.LOADER_STUB === "1") return loaderStub;
   const path = process.env.LOADER_MODULE;
-  const m = (await import(path ? pathToFileURL(path).href : "@novadeck-link/loader/serve")) as Loader;
-  if (typeof m.serveLoader !== "function" || !m.loader) throw new Error(`not a loader module: ${path ?? "@novadeck-link/loader/serve"}`);
-  return { loader: m.loader, serveLoader: m.serveLoader };
+  const m = (await import(path ? pathToFileURL(path).href : "@novadeck-link/loader/serve")) as { configureLoader(raw: unknown): Promise<Loader> };
+  if (typeof m.configureLoader !== "function") throw new Error(`not a loader module: ${path ?? "@novadeck-link/loader/serve"}`);
+  return m.configureLoader(process.env.RELAY_POLICY);
 }
 
 export const loader: Loader = await load();

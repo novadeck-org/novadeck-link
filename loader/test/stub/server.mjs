@@ -55,7 +55,8 @@ out.dataset.build = asset
 }
 
 export const startStub = async () => {
-  const { serveLoader, loader } = await import(pathToFileURL(join(root, "dist-stub/serve.js")).href)
+  const { configureLoader } = await import(pathToFileURL(join(root, "dist-stub/serve.js")).href)
+  const { serveLoader, loader } = await configureLoader(JSON.stringify({ format: 1, revision: 1, mode: "any", keys: [], floor: "0.0.0", revoked: [] }))
   const state = {
     layout: "wildcard",
     slot: null,
@@ -75,7 +76,9 @@ export const startStub = async () => {
     loseAnswer: false,
     // How many `hello`s get no answer: the connection ends first.
     dropHellos: 0,
-    // The relay's policy, as /version says it (`{ mode: "any" | "release" }`); none when unset.
+    // What /version says of the relay's policy, over the stub loader's own (`{ mode: "any" |
+    // "release" | [key ids] }`): the page picks whose words a refusal shows by it. The worker
+    // keeps the loader's own policy, which opens the tests' unsigned builds.
     policy: undefined,
     // Words the computer refuses every sign-in with, as a host's `refused` answer carries them.
     refuseWords: undefined,
@@ -138,7 +141,8 @@ export const startStub = async () => {
         time: Date.now(),
         slot: state.layout === "single" ? state.slot : null,
         loader: loader.commit,
-        ...(state.policy ? { policy: state.policy } : {}),
+        // The loader's own policy, with what a test sets laid over it (its `mode`).
+        policy: state.policy ? { ...loader.policy, ...state.policy } : loader.policy,
       })
     }
     if (url.pathname.startsWith("/__stub/")) {

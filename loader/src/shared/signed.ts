@@ -69,7 +69,8 @@ export async function verifySigned(envelope: SignedEnvelope, policy: RelayPolicy
         break
       }
     }
-    if (!signed) refused()
+    // Open policy admits an unrecognised signer as an unsigned build.
+    if (!signed && policy.mode !== "any") refused()
   } else if (policy.mode !== "any") refused()
 
   const raw = JSON.parse(decoder.decode(bytes))

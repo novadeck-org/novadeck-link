@@ -168,6 +168,7 @@ export async function openGuest(options: { slot: string; origin?: string; hostKe
       }
     },
     async fetchBuild(o: {
+      onManifest?: (signed: null) => Promise<void>
       signal?: AbortSignal
       have?: (file: { path: string; sha256: string; size: number; headers: Record<string, string> }) => boolean | Promise<boolean>
       onState?: (s: State) => void
@@ -183,6 +184,7 @@ export async function openGuest(options: { slot: string; origin?: string; hostKe
         await drop("device")
         throw new LinkError("unpaired")
       }
+      await o.onManifest?.(null)
       const manifest = (await (await call("manifest", undefined, o.signal)).json()) as {
         files: { path: string; sha256: string; size: number; headers: Record<string, string> }[]
       }

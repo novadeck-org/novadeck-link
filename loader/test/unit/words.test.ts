@@ -1,18 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, it } from "vitest"
-import { buildWords, cameraWords, closeDetail, policyModeOf, rejectedWords, signInWords, storageWords, wordsAreFixed } from "../../src/page/words.ts"
+import { buildWords, cameraWords, closeDetail, rejectedWords, signInWords, storageWords, wordsAreFixed } from "../../src/page/words.ts"
 
 describe("whose words a refusal shows", () => {
   it("is the loader's unless the relay says it opens any build", () => {
     expect(wordsAreFixed("any")).toBe(false)
-    for (const mode of ["release", undefined, null, "", "ANY", "any ", 1, {}, ["any"]]) expect(wordsAreFixed(mode), String(mode)).toBe(true)
-  })
-  it("reads the mode from /version by shape, and nothing else as one", () => {
-    expect(policyModeOf({ policy: { mode: "any" } })).toBe("any")
-    expect(policyModeOf({ policy: { mode: "release", keys: 2 } })).toBe("release")
-    for (const version of [undefined, null, "any", {}, { policy: null }, { policy: "any" }, { mode: "any" }]) expect(policyModeOf(version)).toBeUndefined()
-    // A relay that doesn't say is one that keeps to the loader's words.
-    expect(wordsAreFixed(policyModeOf({ api: 1 }))).toBe(true)
+    // `release`, a list of the keys it takes, and a relay that doesn't say.
+    for (const mode of ["release", ["key-1"], ["any"], undefined, null, "", "ANY", "any ", 1, {}]) expect(wordsAreFixed(mode), String(mode)).toBe(true)
   })
 })
 

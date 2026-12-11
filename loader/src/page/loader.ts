@@ -9,8 +9,8 @@ import type { WorkerState } from "../shared/worker-messages.ts"
 import { linkErrorOf, loadClient, settle, type Ending, type Guest, type GuestModule } from "./client-api.ts"
 import { element, progress, show, type Action } from "./screen.ts"
 import { deleteEverything, holdsData } from "./storage.ts"
-import { buildWords, cameraWords, closeDetail, policyModeOf, rejectedWords, signInWords, storageWords, wordsAreFixed } from "./words.ts"
-import { ask, BuildRefused, ensureWorker, install, statusOf } from "./worker.ts"
+import { buildWords, cameraWords, closeDetail, rejectedWords, signInWords, storageWords, wordsAreFixed } from "./words.ts"
+import { ask, BuildRefused, UpdateTimeout, ensureWorker, install, resumeTarget, statusOf } from "./worker.ts"
 
 // The address the phone shows, under the intro, as the app's sign-in screen names it.
 const address = document.getElementById("address")
@@ -53,6 +53,7 @@ const mark = (what: Mark | null): void => {
 const visit = (() => {
   const query = new URLSearchParams(location.search)
   const from = query.get("from")
+  const resume = from === "adopt" ? resumeTarget(location.hash, location.origin) : undefined
   const pairing = readFragment(location.hash)
   // Whether this is the first page this tab or view has loaded here: the session's storage says
   // so, and where it can't, it isn't taken as one. That's first for this origin: a view sent on
@@ -71,7 +72,7 @@ const visit = (() => {
   // carrying `?add` is asked, as is anything outside the app.
   const added = pairing !== undefined && query.has("add") && inApp && first
   if (location.hash || location.search) history.replaceState(null, "", "/")
-  return { from, pairing, added }
+  return { from, pairing, added, resume }
 })()
 // Used once: the waiver is the first try's, not the page's.
 let addWaiver = visit.added
@@ -397,6 +398,8 @@ const fits = (where: Where, state: WorkerState): boolean => where.mode !== "sing
 // Fetches the computer's current build into the worker's cache, then opens the app. With a
 // build already cached and the computer away, the app opens on the cached build.
 const refresh = async (where: Where, client: GuestModule, guest: Guest, worker: ServiceWorker, state: WorkerState, fresh: boolean): Promise<void> => {
+  // A retry after this pairing uses the device key. The invite's code was spent at sign-in.
+  if (fresh) visit.pairing = undefined
   const aborter = new AbortController()
   let away = false
   // With a build to fall back on, a computer that's away doesn't hold the app back: the app says
@@ -412,8 +415,9 @@ const refresh = async (where: Where, client: GuestModule, guest: Guest, worker: 
     await install(
       worker,
       state,
-      (have) =>
+      (have, onManifest) =>
         guest.fetchBuild({
+          onManifest,
           signal: aborter.signal,
           // The manifest is in once the files are being checked: from there on, the cached build
           // isn't waited for, as on the first file's progress. Checking a large build's kept files
@@ -434,12 +438,22 @@ const refresh = async (where: Where, client: GuestModule, guest: Guest, worker: 
     )
   } catch (error) {
     clearTimeout(patience)
-    // A failed build changes nothing (§6, Delivery): the last one that checked out is still
-    // current, so it stays one tap away. Not right after pairing, as nowhere else in refresh: a
-    // build from before a new pairing isn't offered in its place.
+    // A worker update during the download can withdraw the previous build. Ask the
+    // current worker before offering it or automatically opening it on a network failure.
+    const canOpenLast = async (): Promise<boolean> => {
+      if (fresh || !state.current) return false
+      try {
+        const registration = await navigator.serviceWorker.getRegistration("/app/")
+        const active = registration?.active
+        if (!active || active.scriptURL !== new URL("/sw.js", location.href).href) return false
+        const current = await statusOf(active)
+        return registration.active === active && current.revision >= state.revision &&
+          current.current === state.current && fits(where, current)
+      } catch { return false }
+    }
     if (error instanceof BuildRefused) {
-      const last = !fresh && state.current !== null && fits(where, state)
-      const words = where.fixedWords ? buildWords((error as { code?: unknown }).code) : error.message
+      const last = await canOpenLast()
+      const words = where.fixedWords ? buildWords(error.code) : error.message
       return show({
         id: "build-refused",
         title: "This build can't be opened",
@@ -460,7 +474,7 @@ const refresh = async (where: Where, client: GuestModule, guest: Guest, worker: 
     // a byte, or the computer couldn't read it. A computer set up again, or another one, has
     // another slot, so this is never a reason to drop the pin: nothing changes.
     if (kind === "handshake") return notChecked()
-    if (!fresh && state.current && fits(where, state) && (away || kind === "aborted" || kind === "network" || ["offline", "reconnect", "backoff", "paused"].includes(ending?.advice ?? "")))
+    if ((away || kind === "aborted" || kind === "network" || ["offline", "reconnect", "backoff", "paused"].includes(ending?.advice ?? "")) && await canOpenLast())
       return goApp()
     return showEnding(where, ending, again())
   }
@@ -521,14 +535,9 @@ export const start = async (options: { readonly scan?: boolean } = {}): Promise<
   mark(null)
   show({ id: "checking", title: "Connecting to the relay…", busy: true })
   let version: RelayVersion | undefined
-  // The relay's policy mode, which decides whose words a refusal shows (words.ts). Read from the
-  // answer by shape until `RelayVersion` carries the policy itself.
-  let policyMode: unknown
   try {
     const answer = await fetch("/version", { cache: "no-store" })
-    const said: unknown = answer.ok ? await answer.json() : undefined
-    version = said === undefined ? undefined : readVersion(said)
-    policyMode = policyModeOf(said)
+    version = answer.ok ? readVersion(await answer.json()) : undefined
   } catch {
     version = undefined
   }
@@ -547,16 +556,30 @@ export const start = async (options: { readonly scan?: boolean } = {}): Promise<
         ? { id: "no-computer", title: "No computer uses this relay yet", lines: ["Turn on “Reach this computer from anywhere” on your computer first."], actions: [again()] }
         : { id: "not-a-slot", title: "This address isn't a Novadeck computer's", lines: ["Scan the QR code on your computer again."] },
     )
-  const where: Where = { version, slot, mode, fixedWords: wordsAreFixed(policyMode) }
+  // Whose words a refusal shows (words.ts): the relay's policy says, in `/version`.
+  const where: Where = { version, slot, mode, fixedWords: wordsAreFixed(version.policy?.mode) }
 
   if (!("serviceWorker" in navigator) || workerDidntTakeOver()) return openInBrowser(visit.pairing)
   let worker: ServiceWorker
   let state: WorkerState
   try {
-    worker = await ensureWorker()
-    state = await statusOf(worker)
-  } catch {
+    if (!version.policy) throw new UpdateTimeout()
+    const ready = await ensureWorker(version.policy.revision)
+    if (run !== started) return
+    worker = ready.worker
+    state = ready.state
+  } catch (error) {
+    if (run !== started) return
+    if (error instanceof UpdateTimeout) return show({
+      id: "worker-update", title: "Couldn't update this page",
+      lines: ["Check your connection and try again."], actions: [again()],
+    })
     return openInBrowser(visit.pairing)
+  }
+
+  if (visit.resume) {
+    location.replace(visit.resume.href)
+    return
   }
 
   const client = await loadClient()

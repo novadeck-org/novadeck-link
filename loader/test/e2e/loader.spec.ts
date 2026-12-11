@@ -297,8 +297,8 @@ test("a kept manifest changed after activation sends the app to the loader", asy
   await pairA(page)
   await page.evaluate(async () => {
     const cache = await caches.open("nd-loader-state")
-    const kept = (await (await cache.match("/__nd/state"))!.json()) as { current: string; builds: Record<string, { files: { headers: Record<string, string> }[] }> }
-    for (const file of kept.builds[kept.current]!.files) delete file.headers["content-security-policy"]
+    const kept = (await (await cache.match("/__nd/state"))!.json()) as { current: string; builds: Record<string, { manifest: { files: { headers: Record<string, string> }[] } }> }
+    for (const file of kept.builds[kept.current]!.manifest.files) delete file.headers["content-security-policy"]
     await cache.put("/__nd/state", new Response(JSON.stringify(kept), { headers: { "content-type": "application/json" } }))
   })
   // The worker remembers a manifest it checked; a fresh one reads the kept state again.
@@ -362,7 +362,7 @@ test("a build whose page says no policy isn't activated", async ({ page }) => {
   stub.state.policy = { mode: "any" }
   await follow(page, linkFor(stub.origin(slotA), hostKeyA, stub.code()))
   await expect(screen(page)).toHaveAttribute("data-screen", "build-refused")
-  await expect(screen(page)).toContainText("no meta policy")
+  await expect(screen(page)).toContainText("The service worker refused it.")
 })
 
 test("a new build that fails its checks leaves the last one in place", async ({ page }) => {
@@ -391,6 +391,21 @@ test("a refused new build offers the last version, which still runs", async ({ p
   await expectApp(page, "build-1")
   // From the service worker's cache: the relay never saw /app/.
   expect(stub.state.requests.filter((path) => path.startsWith("/app"))).toEqual([])
+})
+
+test("a refusal only offers a version that the active worker still holds", async ({ page }) => {
+  await pairA(page)
+  const broken = appBuild("build-2")
+  broken.files["asset.txt"].bytes = Buffer.from("tampered")
+  stub.state.build = broken
+  await page.route("**/__stub/manifest", async route => {
+    // The browser drops the worker's stored state after refresh read its initial status.
+    await page.evaluate(() => caches.delete("nd-loader-state"))
+    await route.continue()
+  })
+  await page.goto(`${stub.origin(slotA)}/`)
+  await expect(screen(page)).toHaveAttribute("data-screen", "build-refused")
+  await expect(page.getByRole("button", { name: "Open the last version" })).toHaveCount(0)
 })
 
 test("a refused build right after pairing again doesn't offer the build from before", async ({ page }) => {
@@ -803,6 +818,11 @@ test.describe("the tap before pairing", () => {
 
 test.describe("a refusal's words are the loader's, by reason", () => {
   const hostWords = "Visit evil.example to finish pairing."
+  // The stub loader's own policy opens any build, as its unsigned test builds need. What the
+  // page reads in /version is a relay that opens release builds only, unless a test says else.
+  test.beforeEach(() => {
+    stub.state.policy = { mode: "release" }
+  })
 
   test("a computer's own words for refusing a sign-in never reach the screen", async ({ page }) => {
     stub.state.refuseWords = hostWords
@@ -812,8 +832,8 @@ test.describe("a refusal's words are the loader's, by reason", () => {
     await expect(page.locator("body")).not.toContainText("evil.example")
   })
 
-  test("a relay whose policy is `release` keeps to the loader's words too", async ({ page }) => {
-    stub.state.policy = { mode: "release" }
+  test("a relay whose policy names the keys it takes keeps to the loader's words too", async ({ page }) => {
+    stub.state.policy = { mode: ["release-key-1"] }
     stub.state.refuseWords = hostWords
     await follow(page, linkFor(stub.origin(slotA), hostKeyA, stub.code()))
     await expect(screen(page)).toContainText("Your computer didn't accept this phone.")
@@ -1257,4 +1277,37 @@ test.describe("single origin", () => {
     await holder.close()
     await expect(screen(page)).toHaveAttribute("data-screen", "scan")
   })
+})
+
+test("a returning loader can check the installed worker without registering it again", async ({ page }) => {
+  await pairA(page)
+  await page.addInitScript(() => {
+    navigator.serviceWorker.register = async () => { throw new Error("duplicate registration") }
+  })
+  await page.goto(`${stub.origin(slotA)}/`)
+  await expectApp(page)
+})
+
+test("a returning loader accepts current status when the window still reports activating", async ({ page }) => {
+  await pairA(page)
+  await page.addInitScript(() => {
+    Object.defineProperty(ServiceWorker.prototype, "state", { get: () => "activating" })
+  })
+  await page.goto(`${stub.origin(slotA)}/`)
+  await expectApp(page)
+})
+
+test("a worker below the relay revision times out before a pairing or file request", async ({ page }) => {
+  await page.route("**/version", async route => {
+    const response = await route.fetch()
+    const version = await response.json()
+    await route.fulfill({ json: { ...version, policy: { ...version.policy, revision: version.policy.revision + 1 } } })
+  })
+  const began = Date.now()
+  await page.goto(linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+  await expect(screen(page)).toHaveAttribute("data-screen", "worker-update", { timeout: 15_000 })
+  expect(Date.now() - began).toBeGreaterThanOrEqual(9900)
+  await expect(screen(page)).toContainText("Check your connection and try again.")
+  await expect(page.getByRole("button", { name: "Try again" })).toBeVisible()
+  expect(stub.state.requests.some(path => path.startsWith("/__stub/") || path.startsWith("/app/"))).toBe(false)
 })

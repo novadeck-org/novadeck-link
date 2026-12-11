@@ -13,6 +13,8 @@ import { randomBytes } from "node:crypto";
 
 export const DOMAIN = "novadeck.link";
 export const TARGET = process.env.RELAY_TARGET ?? "node";
+/** Ordinary contract cases exercise a configured relay. Omit only in explicit absence tests. */
+export const TEST_POLICY = JSON.stringify({ format: 1, revision: 1, mode: "any", keys: [], floor: "0.0.0", revoked: [] }) + "\n";
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 
 export interface Relay {
@@ -23,11 +25,12 @@ export interface Relay {
 }
 
 /** Start a relay with these settings (PROTOCOL.md §1.12). */
-export async function startRelay(env: Record<string, string>, stateDir?: string): Promise<Relay> {
+export async function startRelay(env: Record<string, string>, stateDir?: string, options: { policy?: string | null } = {}): Promise<Relay> {
   const dir = stateDir ?? mkdtempSync(join(tmpdir(), "relay-state-"));
   let child: ChildProcess | null = null;
   let port = 0;
-  const launch = async (e: Record<string, string>) => {
+  const launch = async (requested: Record<string, string>) => {
+    const e = options.policy === null ? requested : { RELAY_POLICY: options.policy ?? TEST_POLICY, ...requested };
     if (TARGET === "cloudflare") {
       const { launchWrangler } = await import("./wrangler.ts");
       const r = await launchWrangler(e, dir);

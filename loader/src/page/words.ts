@@ -9,13 +9,6 @@
  *  that opens release builds only. */
 export const wordsAreFixed = (policyMode: unknown): boolean => policyMode !== "any"
 
-/** The mode in `/version`'s `policy`, read by shape: undefined when the relay doesn't say. */
-export const policyModeOf = (version: unknown): unknown => {
-  if (typeof version !== "object" || version === null) return undefined
-  const policy = (version as { policy?: unknown }).policy
-  return typeof policy === "object" && policy !== null ? (policy as { mode?: unknown }).mode : undefined
-}
-
 const pick = <K extends string>(words: Readonly<Record<K, string>>, code: unknown, otherwise: NoInfer<K>): string =>
   words[typeof code === "string" && Object.hasOwn(words, code) ? (code as K) : otherwise]
 

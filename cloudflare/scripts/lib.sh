@@ -6,7 +6,8 @@ ZONE=novadeck.link
 RECORD="*.$ZONE"
 ROUTE="*.$ZONE/*"
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-ROOT=$(cd "$HERE/.." && pwd)
+ROOT=${DEPLOY_ROOT:-$(cd "$HERE/.." && pwd)}
+HERE="$ROOT/cloudflare"
 ENV_FILE=${1:-$HOME/.config/tunnel-test/cf.env}
 
 die() { echo "error: $*" >&2; exit 1; }
