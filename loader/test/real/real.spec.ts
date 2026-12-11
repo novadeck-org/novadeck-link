@@ -252,6 +252,27 @@ test("a visit to a pairing link with no tap opens no connection: the code isn't 
   expect(newDevices(before)).toHaveLength(1)
 })
 
+test("a store that can't be read is neither known nor unknown: storage recovery, and no connection", async ({ page }) => {
+  const before = new Set(host.state.devices.keys())
+  const { link, code } = host.invite()
+  const sockets: string[] = []
+  page.on("websocket", (socket) => sockets.push(socket.url()))
+  await page.addInitScript(() => {
+    IDBFactory.prototype.open = () => {
+      throw new DOMException("The operation is insecure.", "SecurityError")
+    }
+  })
+  await page.goto(link)
+  await expect(screen(page)).toHaveAttribute("data-screen", "storage", { timeout: 20_000 })
+  await page.getByRole("button", { name: "Try again" }).click()
+  await expect(screen(page)).toHaveAttribute("data-screen", "storage")
+  await page.waitForTimeout(1500)
+  expect(sockets).toEqual([])
+  expect(host.state.codes.has(code)).toBe(true)
+  expect(newDevices(before)).toEqual([])
+  expect(address(page)).toBe("/")
+})
+
 test("a computer this phone has pinned isn't asked about again", async ({ page }) => {
   await follow(page, host.invite().link)
   await expectApp(page)

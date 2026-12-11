@@ -83,6 +83,9 @@ export const storageWords = (kind: unknown): string =>
 // contract 2): the first word of a reason is shown in the small print only when it's one of these.
 const closeWords: ReadonlySet<string> = new Set([
   "aborted",
+  "ack",
+  "backlog",
+  "binary",
   "busy",
   "denied",
   "device-limit",
@@ -93,14 +96,17 @@ const closeWords: ReadonlySet<string> = new Set([
   "full",
   "handshake",
   "heartbeat",
+  "knock",
   "lost",
   "no-progress",
+  "not-this-relay",
   "off",
   "offline",
   "origin",
   "pairs",
   "proof",
   "protocol",
+  "rate",
   "rebound",
   "refused",
   "relay-limits",
@@ -110,9 +116,11 @@ const closeWords: ReadonlySet<string> = new Set([
   "signed-out",
   "size",
   "superseded",
+  "text",
   "timeout",
   "unconfigured",
   "unknown-phone",
+  "update",
   "update-host",
   "update-page",
   "ws",
@@ -122,7 +130,8 @@ const closeWords: ReadonlySet<string> = new Set([
  *  one. With `fixed` off, the reason as it came. */
 export const closeDetail = (ending: { readonly code: number; readonly reason: string }, fixed: boolean): string => {
   const code = Number.isInteger(ending.code) ? String(ending.code) : ""
-  const first = ending.reason.split(" ").find((each) => each.length > 0) ?? ""
-  const reason = fixed ? (closeWords.has(first) ? first : "") : ending.reason
+  const said = typeof ending.reason === "string" ? ending.reason : ""
+  const first = said.split(" ").find((each) => each.length > 0) ?? ""
+  const reason = fixed ? (closeWords.has(first) ? first : "") : said
   return [code, reason].filter((each) => each.length > 0).join(" ")
 }

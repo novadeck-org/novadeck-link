@@ -54,6 +54,11 @@ describe("the small print under an ending", () => {
     expect(closeDetail({ code: 4000, reason: "offline" }, true)).toBe("4000 offline")
     expect(closeDetail({ code: 4002, reason: "unknown-phone" }, true)).toBe("4002 unknown-phone")
     expect(closeDetail({ code: 4005, reason: "update-host 3" }, true)).toBe("4005 update-host")
+    // The relay's own closes carry a retry hint after the word (contract 1 §1.8).
+    expect(closeDetail({ code: 4006, reason: "rate retry=10" }, true)).toBe("4006 rate")
+    expect(closeDetail({ code: 4006, reason: "backlog retry=5" }, true)).toBe("4006 backlog")
+    expect(closeDetail({ code: 4003, reason: "not-this-relay" }, true)).toBe("4003 not-this-relay")
+    expect(closeDetail({ code: 4005, reason: "update" }, true)).toBe("4005 update")
   })
   it("drops anything else a close's reason carries", () => {
     expect(closeDetail({ code: 4008, reason: "call 555-0100 now" }, true)).toBe("4008")
@@ -61,6 +66,7 @@ describe("the small print under an ending", () => {
     expect(closeDetail({ code: 4000, reason: "" }, true)).toBe("4000")
     expect(closeDetail({ code: 4000, reason: "constructor" }, true)).toBe("4000")
     expect(closeDetail({ code: Number.NaN, reason: "lost" }, true)).toBe("lost")
+    expect(closeDetail({ code: 4008 } as unknown as { code: number; reason: string }, true)).toBe("4008")
   })
   it("shows the reason as it came only where the relay opens any build", () => {
     expect(closeDetail({ code: 4008, reason: "call 555-0100 now" }, false)).toBe("4008 call 555-0100 now")

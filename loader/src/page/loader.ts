@@ -55,7 +55,10 @@ const visit = (() => {
   const from = query.get("from")
   const pairing = readFragment(location.hash)
   // Whether this is the first page this tab or view has loaded here: the session's storage says
-  // so, and where it can't, it isn't taken as one.
+  // so, and where it can't, it isn't taken as one. That's first for this origin: a view sent on
+  // from another computer's address is on a first load here too, and nothing a page can read
+  // tells the two apart (the relay's pages send no referrer, and a view's history length differs
+  // by who hosts it). The app holds that line: it keeps each view on its own computer's origin.
   let first = false
   try {
     first = sessionStorage.getItem(loadedKey) === null
@@ -263,9 +266,23 @@ const scan = (where: Where, client: GuestModule, worker: ServiceWorker, state: W
   })
 }
 
+/** An action that runs once, however often its button is tapped before the screen changes. */
+const once = (run: () => void): (() => void) => {
+  let ran = false
+  return () => {
+    if (ran) return
+    ran = true
+    run()
+  }
+}
+
 // `asked`: the person has tapped Connect for this link already (a Try again after it).
 const pair = async (where: Where, client: GuestModule, worker: ServiceWorker, state: WorkerState, pairing: Pairing, asked = false): Promise<void> => {
-  const retry: Action = { label: "Try again", primary: true, run: () => void pair(where, client, worker, state, pairing, true) }
+  // Whether the person has said yes to this link, here or on the app's Add screen. A slot that
+  // skipped the tap because its pin was read hasn't been asked about: if the pin is gone by a
+  // Try again, that try asks.
+  let confirmed = asked
+  const retry: Action = { label: "Try again", primary: true, run: once(() => void pair(where, client, worker, state, pairing, confirmed)) }
   // A new try: what an earlier one on this page came to (a refused code's `unpaired`) isn't its.
   mark(null)
   let guest: Guest
@@ -281,7 +298,7 @@ const pair = async (where: Where, client: GuestModule, worker: ServiceWorker, st
       })
     // A store that can't be read isn't a slot this phone doesn't know, nor one it does: nothing is
     // sent on a guess either way.
-    return storageTrouble(kind, { ...retry, run: () => void pair(where, client, worker, state, pairing, asked) })
+    return storageTrouble(kind, retry)
   }
   // The tap before pairing (signed-builds design §1). A slot this phone holds no pin for is a
   // computer it has never met: nothing reaches that computer, and the code isn't spent, until the
@@ -289,12 +306,15 @@ const pair = async (where: Where, client: GuestModule, worker: ServiceWorker, st
   // Skipped only for a slot whose pin was read, and once for the app's own Add (`visit.added`).
   const waived = addWaiver && pairing === visit.pairing
   addWaiver = false
-  if (!guest.pinned && !asked && !waived)
+  if (waived) confirmed = true
+  if (!guest.pinned && !confirmed)
     return show({
       id: "connect",
       title: "Connect this phone to a computer?",
       lines: ["Only continue if it's your own computer.", "If someone sent you this link, close this page."],
-      actions: [{ label: "Connect", primary: true, run: () => void pair(where, client, worker, state, pairing, true) }],
+      // One tap, one sign-in: a second tap before the screen changes would start another, with
+      // the same code and a second key.
+      actions: [{ label: "Connect", primary: true, run: once(() => void pair(where, client, worker, state, pairing, true)) }],
     })
   const aborter = new AbortController()
   const cancel: Action = { label: "Cancel", run: () => aborter.abort() }

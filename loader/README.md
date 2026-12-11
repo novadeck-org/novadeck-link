@@ -76,13 +76,20 @@ else's link and closed) doesn't spend the code or reach the computer. It's frict
 - **A computer this browser knows skips it**, on a positive read of its pin only. A store that
   can't be read is neither known nor unknown: it goes to the storage screen, never to sign-in.
 - **Try again after the tap doesn't ask twice**: the tap covers that link for as long as the page
-  stays.
+  stays. Two taps on Connect start one sign-in.
 - **The Novadeck app's own Add skips it, once.** The app has asked on its own Add screen, and
   opens its view at `/?add#t1.…`. The loader takes `?add` only when the user agent carries
   `NovadeckApp/1`, only on the first page this view has loaded for this origin (the session's
   storage says so; where it can't be read, it isn't the first), and only for the link that page
-  was opened with. A later navigation, a reload, a link pasted or scanned on the page, a deep
-  link without `?add`, and `?add` in any browser all get the tap.
+  was opened with. A later navigation to this
+  address, a link pasted or scanned on the page, a deep link without `?add`, and `?add` in any
+  browser all get the tap.
+- **What the app owes for that.** The page can only tell "first for this origin": a view that
+  was at one computer's address and is sent on to another's with `?add` is on a first load
+  there, and nothing the page can read gives that away. So the app keeps each view on its own
+  computer's origin, as its design says. And a native path that opens a fresh
+  view from an address it was handed (a deep link, an app link) never passes `?add` through:
+  a fresh view's first load with it is waived.
 
 In the app (`NovadeckApp/1`) the loader also never offers "Open in Chrome" or a link to copy to
 another browser, says nothing of adding to the home screen, and names the phone

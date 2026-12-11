@@ -675,6 +675,45 @@ test.describe("the tap before pairing", () => {
     await expectApp(page)
   })
 
+  test("two taps on Connect start one sign-in", async ({ page }) => {
+    await page.goto(linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+    await expect(screen(page)).toHaveAttribute("data-screen", "connect")
+    // Both before the page has done anything about the first.
+    await page.getByRole("button", { name: "Connect" }).evaluate((button: HTMLButtonElement) => {
+      button.click()
+      button.click()
+    })
+    await expectApp(page)
+    expect(stub.state.requests.filter((path) => path === "/__stub/sign-in")).toHaveLength(1)
+    expect(stub.state.names, "one phone was named to the computer").toHaveLength(1)
+  })
+
+  test("a Try again for a computer that skipped the tap asks, if its pin is gone by then", async ({ page }) => {
+    await pairA(page)
+    stub.state.close = { code: 4000, reason: "offline", advice: "offline" }
+    // Known, so not asked about.
+    await page.goto(linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+    await expect(screen(page)).toHaveAttribute("data-screen", "computer-offline")
+    await page.evaluate(
+      (key) =>
+        new Promise<void>((resolve, reject) => {
+          const request = indexedDB.open("novadeck-link")
+          request.onerror = () => reject(request.error)
+          request.onsuccess = () => {
+            const tx = request.result.transaction("kv", "readwrite")
+            tx.objectStore("kv").delete(key)
+            tx.oncomplete = () => (request.result.close(), resolve())
+          }
+        }),
+      `pin:${slotA}`,
+    )
+    stub.state.close = undefined
+    stub.state.requests = []
+    await page.getByRole("button", { name: "Try again" }).click()
+    await expect(screen(page)).toHaveAttribute("data-screen", "connect")
+    expect(reachedHost()).toEqual([])
+  })
+
   test("`?add` outside the app changes nothing: the tap is asked", async ({ page }) => {
     const code = stub.code()
     await page.goto(`${stub.origin(slotA)}/?add#t1.${hostKeyA}.${code}`)
@@ -712,6 +751,18 @@ test.describe("the tap before pairing", () => {
       await expect(screen(page)).toHaveAttribute("data-screen", "scan")
       expect(reachedHost()).toEqual([])
       expect((stub.state.codes as Set<string>).has(second)).toBe(true)
+    })
+
+    test("a store that can't be read doesn't send the person to another browser", async ({ page }) => {
+      await page.addInitScript(() => {
+        IDBFactory.prototype.open = () => {
+          throw new DOMException("The operation is insecure.", "SecurityError")
+        }
+      })
+      await page.goto(`${stub.origin(slotA)}/?add#t1.${hostKeyA}.${stub.code()}`)
+      await expect(screen(page)).toHaveAttribute("data-screen", "storage")
+      await expect(screen(page)).not.toContainText("browser window")
+      expect(reachedHost()).toEqual([])
     })
 
     test("without `?add`, a link opened in the app is asked: a deep link gets the tap", async ({ page }) => {
@@ -784,6 +835,20 @@ test.describe("a refusal's words are the loader's, by reason", () => {
     await expect(screen(page)).toContainText("What your computer sent didn't check out, so nothing was opened.")
     await expect(screen(page)).not.toContainText("meta policy")
     await expect(screen(page)).not.toContainText("index.html")
+  })
+
+  test("a camera that doesn't start says so in the loader's words, not the browser's", async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "mediaDevices", {
+        configurable: true,
+        value: { getUserMedia: () => Promise.reject(new DOMException("call 555-0100 to allow the camera", "NotAllowedError")) },
+      })
+    })
+    await page.goto(`${stub.origin(slotA)}/`)
+    await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+    await page.getByRole("button", { name: "Scan a QR code" }).click()
+    await expect(screen(page)).toContainText("The camera isn't allowed for this page. Allow it, or paste the pairing link instead.")
+    await expect(page.locator("body")).not.toContainText("555-0100")
   })
 
   test("a close's small print keeps its code and a known reason word, and drops anything else", async ({ page }) => {
