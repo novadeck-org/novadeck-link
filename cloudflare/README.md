@@ -38,22 +38,25 @@ Found under `wrangler dev`:
 
 ## Deploys from CI (only on the owner's go)
 
-`.github/workflows/deploy.yml` deploys from a `relay-*` tag, and only from a tag: CI on the tagged
-commit, the loader built on a runner that never holds a credential, then on a fresh runner: install
-with `--ignore-scripts`, the token written to a file for `scripts/spacing.sh` (waits until the last
+`.github/workflows/deploy.yml` deploys by hand only: Actions → Deploy → Run workflow on main, or
+`gh workflow run deploy.yml` for main's head and `gh workflow run deploy.yml -f commit=<sha>` for a
+given commit on main (a routine rollback is the commit before). It resolves the commit, runs CI on it, builds the
+loader on a runner that never holds a credential, then on a fresh runner: install with
+`--ignore-scripts`, the token written to a file for `scripts/spacing.sh` (waits until the last
 deployment is 10 minutes old) and `scripts/deploy.sh --built`, removed again before the smoke check.
 Wrangler itself runs with the token, as any deploy must; the frozen lockfile bounds what that is. It's inert until the repository's `novadeck-link`
 environment holds `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`; without them the deploy job
 stops with a notice. The token's scopes are the table below.
 
-- **Only commits on `main` deploy:** the job checks the tagged commit is on it. Who may push a
-  `relay-*` tag is the repository's settings: a tag ruleset, and a deployment-tag rule or required
-  reviewers on the `novadeck-link` environment. Keep the secrets there, not at the repository level,
-  where every workflow would see them.
+- **Only commits on `main` deploy,** from a run on `main`: the workflow checks both, and checks the
+  commit again on the runner that deploys it. `/version` shows the commit deployed.
+- **The owner's go is the environment's:** the `novadeck-link` environment takes deployments from
+  `main` only and holds each run for its required reviewer, the owner. Keep the secrets there, not
+  at the repository level, where every workflow would see them.
 - **What it doesn't do:** the design's exemptions from the spacing, a setting-only deploy such as
   drain and an incident's forced update or rollback, stay a manual `scripts/deploy.sh` on the
-  owner's go. A `wrangler secret put` counts as a deployment, so the next tag waits 10 minutes.
-- **Tags in quick succession:** one deploy runs at a time. A third tag while one runs and one waits
+  owner's go. A `wrangler secret put` counts as a deployment, so the next run waits 10 minutes.
+- **Runs in quick succession:** one deploy runs at a time. A third run while one runs and one waits
   cancels the waiting one, and the newest deploys.
 
 ## The test deploy (only on the owner's go)
