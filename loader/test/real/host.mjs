@@ -18,7 +18,15 @@ export const startHost = async ({ relay, originOf, build, signed, secret, rebind
   const slot = lib.slotOf(slotKey.publicKey)
   const origin = originOf(slot)
   const ws = origin.replace(/^http/, "ws")
-  const state = { build, codes: new Set(), devices: new Map(), events: [], fileRequests: [], here: false }
+  // `loseAnswer`: the next sign-in is registered, and its answer never reaches the phone.
+  // `dropHellos`: that many `hello`s end with their connection dropped, unanswered.
+  const state = { build, codes: new Set(), devices: new Map(), events: [], fileRequests: [], here: false, loseAnswer: false, dropHellos: 0 }
+  // The connection drops before the answer is sent (4008, as a lost one reads), and the answer
+  // never comes.
+  const dropped = () => {
+    queueMicrotask(() => host.closeAll(4008, "lost"))
+    return new Promise(() => {})
+  }
   const instance = randomBytes(16)
 
   const version = await (await fetch(`${origin}/version`)).json()
@@ -34,6 +42,10 @@ export const startHost = async ({ relay, originOf, build, signed, secret, rebind
     onEvent: (event) => state.events.push(event),
     bootstrap: {
       device: (id) => {
+        if (state.dropHellos > 0) {
+          state.dropHellos -= 1
+          return dropped()
+        }
         const device = state.devices.get(id)
         if (!device) return { refused: "unknown" }
         if (device.revoked) return { refused: "refused", words: "This phone was removed." }
@@ -44,6 +56,10 @@ export const startHost = async ({ relay, originOf, build, signed, secret, rebind
         if (known && Buffer.compare(Buffer.from(known.publicKey), Buffer.from(request.publicKey)) === 0) return { refused: "known-key" }
         if (!state.codes.delete(request.code)) return { refused: "code" }
         state.devices.set(request.deviceId, { publicKey: request.publicKey, name: request.name })
+        if (state.loseAnswer) {
+          state.loseAnswer = false
+          return dropped()
+        }
         return { ok: true }
       },
       ...(signed && { signed: () => signed }),

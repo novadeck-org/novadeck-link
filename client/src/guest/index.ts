@@ -85,6 +85,20 @@ export type Waits = {
 }
 export type Prepared = { readonly abort: () => void }
 
+/** How a pending device stands with its computer, as `settle()` found it. */
+export type Settled =
+  /** The computer knows this device: it's active here now. */
+  | { readonly outcome: "paired"; readonly device: Device }
+  /** The computer answered, and doesn't take the pending key: it's dropped here. */
+  | { readonly outcome: "rejected"; readonly reason: "unknown" | "refused" | "bad-proof" }
+  /** The computer couldn't be reached: the pending key is kept for the next try. */
+  | { readonly outcome: "pending"; readonly ending: Ending }
+  /** Nothing was learned (`kind` is the `LinkError`'s): what's stored is as it was. */
+  | { readonly outcome: "error"; readonly kind: LinkErrorKind; readonly ending?: Ending }
+
+/** What this browser holds for a slot and its origin, read without opening a guest. */
+export type Stored = { readonly pinned: boolean; readonly device: Device | null }
+
 export type SignInResult =
   | { readonly ok: true; readonly device: Device }
   | { readonly ok: false; readonly reason: "code" }
@@ -145,7 +159,7 @@ export interface Guest {
     readonly signal?: AbortSignal
     readonly onState?: (state: PrepareState) => void
   }): Promise<SignInResult>
-  settle(options?: Waits): Promise<Device | null>
+  settle(options?: Waits): Promise<Settled>
   signOut(options?: Waits): Promise<{ readonly told: boolean }>
   bootstrap(options?: { readonly prepared?: Prepared } & Waits): Promise<BootstrapSession>
   fetchBuild(options?: Waits & {
@@ -163,6 +177,12 @@ const decodeHostKey = (key: Uint8Array | string): Bytes => {
 }
 
 const publicDevice = (r: DeviceRecord): Device => ({ id: r.id, state: r.state, name: r.name, createdAt: r.createdAt })
+
+/** The newest active and the newest pending device among an origin's records. */
+const newestOf = (all: readonly DeviceRecord[]): { active: DeviceRecord | undefined; pending: DeviceRecord | undefined } => {
+  const newest = (state: "active" | "pending") => all.filter((d) => d.state === state).sort((a, b) => b.createdAt - a.createdAt)[0]
+  return { active: newest("active"), pending: newest("pending") }
+}
 
 const sign = async (key: CryptoKey, message: Uint8Array): Promise<Bytes> =>
   new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, message as Bytes))
@@ -188,6 +208,21 @@ export const openGuest = async (options: GuestOptions): Promise<Guest> => {
   const hostKey = pin ? own(pin.hostKey) : candidate
   if (hostKey === null) throw new LinkError("unpaired")
   return new GuestImpl(options, origin, storage, hostKey, pin !== undefined)
+}
+
+/** What's stored for `slot` and its origin: whether the slot's host key is pinned, and the origin's
+ *  device (`pending` = a sign-in that hasn't settled). It opens no guest and no connection, so it
+ *  answers where `openGuest` can't: a slot with no pin. A store that can't be read is
+ *  `LinkError("storage")`, never "nothing here". */
+export const stored = async (options: { readonly slot: string; readonly origin?: string; readonly storage?: GuestStorage }): Promise<Stored> => {
+  const given = options.origin ?? (globalThis as { location?: { origin?: string } }).location?.origin
+  const origin = given === undefined ? null : serializeOrigin(given)
+  if (origin === null) throw new LinkError("bad-link")
+  const storage = guarded(options.storage ?? indexedDbStorage())
+  const pin = await storage.getPin(options.slot)
+  const { active, pending } = newestOf(await storage.devices(origin))
+  const record = active ?? pending
+  return { pinned: pin !== undefined, device: record ? publicDevice(record) : null }
 }
 
 /** The storage as the guest uses it: any failure, read or write, is `LinkError("storage")`. */
@@ -249,10 +284,7 @@ class GuestImpl implements Guest {
   }
 
   async #records(): Promise<{ active: DeviceRecord | undefined; pending: DeviceRecord | undefined }> {
-    const all = await this.#storage.devices(this.origin)
-    const newest = (state: "active" | "pending") =>
-      all.filter((d) => d.state === state).sort((a, b) => b.createdAt - a.createdAt)[0]
-    return { active: newest("active"), pending: newest("pending") }
+    return newestOf(await this.#storage.devices(this.origin))
   }
 
   async device(): Promise<Device | null> {
@@ -439,7 +471,8 @@ class GuestImpl implements Guest {
         await this.#storage.setPin({ slot: this.slot, hostKey: this.hostKey, pinnedAt: Date.now() })
         this.#pinned = true
       } catch {
-        // Unpinned stays unpinned; the next handshake tries again.
+        // Unpinned stays unpinned; the next handshake tries again. A sign-in stops on it before
+        // it makes a key or sends its code (#pinnedSession).
       }
     }
     return connection
@@ -447,7 +480,8 @@ class GuestImpl implements Guest {
 
   /** This origin's active device, after settling a pending one with `hello`. Undefined when there's
    *  none, or the computer refused the pending one (then it's dropped). A pending device whose
-   *  `hello` couldn't reach the computer is kept for later: that throws `ended` with its Ending. */
+   *  `hello` couldn't reach the computer is kept for later: that throws `ended` with its Ending.
+   *  So is one whose `hello` the computer failed on (`protocol`). */
   async #pendingSettled(waits: Waits): Promise<DeviceRecord | undefined> {
     const { active, pending } = await this.#records()
     if (active) return active
@@ -459,16 +493,31 @@ class GuestImpl implements Guest {
     return undefined
   }
 
-  async settle(options: Waits = {}): Promise<Device | null> {
-    let record: DeviceRecord | undefined
+  async settle(options: Waits = {}): Promise<Settled> {
     try {
-      record = await this.#pendingSettled(options)
-    } catch (error) {
+      const { active, pending } = await this.#records()
+      if (!pending) {
+        // An active key isn't asked about here: `connect` and `bootstrap` do that. And with no
+        // device at all there's nothing to settle, which is what `unpaired` says elsewhere.
+        return active ? { outcome: "paired", device: publicDevice(active) } : { outcome: "error", kind: "unpaired" }
+      }
+      // A pending key is asked about even beside an active one: a pairing again whose answer was
+      // lost may have replaced the active key on the computer already.
+      const result = await this.#hello(pending, options)
+      if (result.ok) return { outcome: "paired", device: publicDevice(await this.#promote(pending)) }
       // Not settled yet: the pending key is kept for the next try.
-      if (error instanceof LinkError && error.kind === "ended") return null
-      throw error
+      if (result.refused === "ended") return { outcome: "pending", ending: result.ending }
+      // The computer's own answer, inside the channel: it doesn't take this key.
+      await this.#storage.deleteDevice(pending.id)
+      // The pairing again never reached it, so the key from before is still the phone's.
+      if (active && result.refused === "unknown") return { outcome: "paired", device: publicDevice(active) }
+      return { outcome: "rejected", reason: result.refused }
+    } catch (error) {
+      if (!(error instanceof LinkError)) throw error
+      // A connection that ended before the computer's answer: the same as never reaching it.
+      if (error.kind === "ended" && error.ending) return { outcome: "pending", ending: error.ending }
+      return { outcome: "error", kind: error.kind, ...(error.ending && { ending: error.ending }) }
     }
-    return record ? publicDevice(record) : null
   }
 
   async #promote(pending: DeviceRecord): Promise<DeviceRecord> {
@@ -556,7 +605,11 @@ class GuestImpl implements Guest {
     const refused = answer.header["refused"]
     if (refused === "unknown") return { ok: false, refused: "unknown" }
     if (refused === "bad-proof") return { ok: false, refused: "bad-proof" }
-    return { ok: false, refused: "refused", words: typeof answer.header["words"] === "string" ? answer.header["words"] : "" }
+    if (refused === "refused") return { ok: false, refused: "refused", words: typeof answer.header["words"] === "string" ? answer.header["words"] : "" }
+    // Anything else (`error`: the computer failed while looking the key up) says nothing of the
+    // key, which the computer may well hold: a caller that dropped it here would leave a device
+    // on the computer that this phone could never open again.
+    throw new LinkError("protocol")
   }
 
   async signIn(options: {
@@ -583,25 +636,36 @@ class GuestImpl implements Guest {
     } else {
       // A fresh code always gets a fresh key.
       if (pending) await this.#storage.deleteDevice(pending.id)
-      const key = await makeKey()
-      pending = {
-        id: deviceIdOf(key.publicKey),
-        origin: this.origin,
-        state: "pending",
-        name,
-        createdAt: Date.now(),
-        publicKey: key.publicKey,
-        privateKey: key.privateKey,
-        codeHash,
-      }
-      await this.#storage.putDevice(pending)
+      pending = undefined
     }
-    let redeemed = await this.#redeem(pending, active, code, name, signal, options.onState)
+    // The connection, and with it the pin, comes before the key: a key is only ever kept beside
+    // the pin that leads back to its computer, so a browser with no pin holds nothing to settle.
+    const session = await this.#pinnedSession(signal, options.onState)
+    if (!pending) {
+      try {
+        const key = await makeKey()
+        pending = {
+          id: deviceIdOf(key.publicKey),
+          origin: this.origin,
+          state: "pending",
+          name,
+          createdAt: Date.now(),
+          publicKey: key.publicKey,
+          privateKey: key.privateKey,
+          codeHash,
+        }
+        await this.#storage.putDevice(pending)
+      } catch (error) {
+        session.close()
+        throw error
+      }
+    }
+    let redeemed = await this.#redeem(session, pending, active, code, name)
     if (!redeemed.ok && redeemed.reason === "bad-proof" && active) {
       // The computer wouldn't let our old device be replaced (revoked, or not this origin's): the
       // code wasn't spent. That key is no good here any more; sign in without it.
       await this.#storage.deleteDevice(active.id)
-      redeemed = await this.#redeem(pending, undefined, code, name, signal, options.onState)
+      redeemed = await this.#redeem(await this.#pinnedSession(signal, options.onState), pending, undefined, code, name)
     }
     if (redeemed.ok) return { ok: true, device: publicDevice(await this.#promote(pending)) }
     if (redeemed.reason === "known-key") {
@@ -619,16 +683,27 @@ class GuestImpl implements Guest {
     return redeemed
   }
 
+  /** A bootstrap connection for a sign-in, open only with the pin on disk: the pin is written
+   *  before the code is spent, or the code isn't spent. So a computer never registers a device
+   *  this browser couldn't find its way back to. */
+  async #pinnedSession(signal: AbortSignal | undefined, onState: ((state: PrepareState) => void) | undefined): Promise<BootstrapSessionImpl> {
+    const prepared = await this.prepare({ signal, onState })
+    const session = await this.#openSession(prepared, { signal })
+    if (!this.#pinned) {
+      session.close()
+      throw new LinkError("storage")
+    }
+    return session
+  }
+
+  /** Spends `code` for `pending` on `session`, which it closes. */
   async #redeem(
+    session: BootstrapSessionImpl,
     pending: DeviceRecord,
     active: DeviceRecord | undefined,
     code: string,
     name: string,
-    signal: AbortSignal | undefined,
-    onState: ((state: PrepareState) => void) | undefined,
   ): Promise<SignInResult> {
-    const prepared = await this.prepare({ signal, onState })
-    const session = await this.#openSession(prepared, { signal })
     const h = session.handshakeHash
     const request: Record<string, unknown> = {
       op: "sign-in",
@@ -645,7 +720,10 @@ class GuestImpl implements Guest {
     if (answer.header["ok"] === true) return { ok: true, device: publicDevice(pending) }
     const refused = answer.header["refused"]
     if (refused === "code" || refused === "known-key" || refused === "bad-proof") return { ok: false, reason: refused }
-    return { ok: false, reason: "refused", words: typeof answer.header["words"] === "string" ? answer.header["words"] : "" }
+    if (refused === "refused") return { ok: false, reason: "refused", words: typeof answer.header["words"] === "string" ? answer.header["words"] : "" }
+    // `error` and the like: the computer failed part-way, and may have registered the key before
+    // it did. The key stays pending, so the same code again asks with `hello` first.
+    throw new LinkError("protocol")
   }
 
   async bootstrap(options: { readonly prepared?: Prepared } & Waits = {}): Promise<BootstrapSession> {

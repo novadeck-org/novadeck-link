@@ -64,7 +64,10 @@ const run = async <T>(
 ): Promise<T> => {
   const db = await open()
   try {
-    const tx = db.transaction(stores, mode)
+    // A write answers only once it's on disk ("strict"), not merely handed to the system, which is
+    // all some engines promise by default: the pin and a pending key are written before a pairing
+    // code is spent, and must outlive a crash or a power cut right after.
+    const tx = mode === "readonly" ? db.transaction(stores, mode) : db.transaction(stores, mode, { durability: "strict" })
     const done = new Promise<void>((resolve, reject) => {
       tx.oncomplete = () => resolve()
       tx.onerror = () => reject(tx.error)

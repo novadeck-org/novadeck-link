@@ -6,7 +6,7 @@
 import { readFragment, readLink, slotOfHost, type Pairing } from "../shared/link.ts"
 import { readVersion, type RelayVersion } from "../shared/version.ts"
 import type { WorkerState } from "../shared/worker-messages.ts"
-import { linkErrorOf, loadClient, type Ending, type Guest, type GuestModule } from "./client-api.ts"
+import { linkErrorOf, loadClient, settle, type Ending, type Guest, type GuestModule } from "./client-api.ts"
 import { element, progress, show, type Action } from "./screen.ts"
 import { deleteEverything, holdsData } from "./storage.ts"
 import { ask, BuildRefused, UpdateTimeout, ensureWorker, install, resumeTarget, statusOf } from "./worker.ts"
@@ -248,6 +248,9 @@ const pair = async (where: Where, client: GuestModule, worker: ServiceWorker, st
     const { kind, ending } = linkErrorOf(error)
     if (kind === "aborted") return scan(where, client, worker, state)
     if (kind === "pin-mismatch") return show({ id: "wrong-computer", title: "This link is for a different computer", lines: ["Nothing was changed."] })
+    // The browser wouldn't keep what pairing needs. The client stops before the code is sent when
+    // the computer's key can't be written, so the same link is still good.
+    if (kind === "storage") return storageTrouble(kind, { label: "Try again", primary: true, run: () => void pair(where, client, worker, state, pairing) })
     // The handshake with the link's key didn't check out, or the relay refused the link's knock
     // (`not-this-relay`, `unknown-phone`: the key isn't its computer's), or the computer refused
     // it: most likely a QR code from an earlier setup of the computer. Nothing was deleted; a pin
@@ -370,14 +373,15 @@ const refresh = async (where: Where, client: GuestModule, guest: Guest, worker: 
   goApp()
 }
 
-const storageTrouble = (kind: string): void =>
+const storageTrouble = (kind: string, retry?: Action): void =>
   show({
     id: "storage",
     title: "This browser won't keep Novadeck",
     lines: [
-      kind === "storage" ? "Its storage is off, as in a private window." : `Something went wrong (${kind}).`,
+      kind === "storage" ? "Its storage is off, as in a private window, or full." : `Something went wrong (${kind}).`,
       "Open the link in a normal browser window.",
     ],
+    ...(retry ? { actions: [retry] } : {}),
   })
 
 // Whether this phone holds a pin for `slot`: a guest opens without a link's key only then. A
@@ -479,7 +483,12 @@ export const start = async (options: { readonly scan?: boolean } = {}): Promise<
     return storageTrouble(kind)
   }
   let device = await guest.device().catch(() => null)
-  if (device?.state === "pending") device = await guest.settle().catch(() => null)
+  // A sign-in whose answer never came (a reload, a dropped connection): the computer says whether
+  // it holds this key. Only `paired` opens the app; the rest pair again, for now from the scanner.
+  if (device?.state === "pending") {
+    const settled = await settle(guest)
+    device = settled.outcome === "paired" ? settled.device : null
+  }
   if (!device || options.scan) return scan(where, client, worker, state)
   return refresh(where, client, guest, worker, state, false)
 }
