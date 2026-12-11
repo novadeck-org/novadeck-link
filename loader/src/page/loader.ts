@@ -7,12 +7,10 @@ import { readFragment, readLink, slotOfHost, type Pairing } from "../shared/link
 import { readVersion, type RelayVersion } from "../shared/version.ts"
 import type { WorkerState } from "../shared/worker-messages.ts"
 import { linkErrorOf, loadClient, type Ending, type Guest, type GuestModule } from "./client-api.ts"
-import { applyScheme } from "./scheme.ts"
 import { element, progress, show, type Action } from "./screen.ts"
 import { deleteEverything, holdsData } from "./storage.ts"
 import { ask, BuildRefused, ensureWorker, install, statusOf } from "./worker.ts"
 
-applyScheme()
 // The address the phone shows, under the intro, as the app's sign-in screen names it.
 const address = document.getElementById("address")
 if (address) address.textContent = location.host

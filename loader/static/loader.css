@@ -5,7 +5,7 @@
    words on a wide screen and above them on a phone, and a running line while something is under
    way. The colours are Coolant's tokens resolved to plain values, as the page targets browsers
    without relative colours. The scheme follows the system's, or the one the app saved on this
-   phone (`data-scheme`, from scheme.ts). */
+   phone (`data-scheme`, set before the first paint by scheme.ts). */
 
 @font-face {
   font-family: "Loader Inter";
@@ -132,7 +132,9 @@ body {
 
 /* The Nova pattern: across the page's ground, fading toward the middle so the card reads clean,
    and in the intro's top right, fading toward the words. */
-.defs { position: absolute; width: 0; height: 0; overflow: hidden; }
+/* The pattern's marks take the colour of the svg that holds the pattern, not of the one that
+   draws it: the defs carry it for both. */
+.defs { position: absolute; width: 0; height: 0; overflow: hidden; color: var(--line-strong); }
 .ground {
   position: fixed;
   inset: 0;

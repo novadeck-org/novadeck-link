@@ -527,6 +527,43 @@ test("serves the loader with its policy", async ({ request }) => {
   expect((await request.post(`${stub.origin(slotA)}/`)).status()).toBe(405)
 })
 
+test("serves the fonts by their contents, kept for good, with no policy breach", async ({ page, request }) => {
+  stub.state.hostHere = false
+  const breaches: string[] = []
+  await page.exposeFunction("__breach", (what: string) => breaches.push(what))
+  await page.addInitScript(() => document.addEventListener("securitypolicyviolation", (event) => (window as unknown as { __breach: (what: string) => void }).__breach(event.violatedDirective)))
+  await page.goto(`${stub.origin(slotA)}/`)
+  await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+  const fonts = await page.evaluate(async () => {
+    await document.fonts.ready
+    return [...document.fonts].filter((face) => face.status === "loaded").map((face) => face.family.replaceAll('"', ""))
+  })
+  expect(fonts).toEqual(expect.arrayContaining(["Loader Inter", "Loader Archivo"]))
+  const css = await (await request.get(`${stub.origin(slotA)}/loader/loader.css`)).text()
+  const paths = [...css.matchAll(/\/loader\/fonts\/[\w-]+\.woff2/g)].map((match) => match[0])
+  expect(paths).toHaveLength(3)
+  for (const path of paths) {
+    const answer = await request.get(`${stub.origin(slotA)}${path}`)
+    expect(answer.status()).toBe(200)
+    expect(answer.headers()["content-type"]).toBe("font/woff2")
+    expect(answer.headers()["cache-control"]).toContain("immutable")
+  }
+  expect(breaches).toEqual([])
+})
+
+test("takes the scheme the app saved on this phone, and draws the pattern in the line colour", async ({ page }) => {
+  stub.state.hostHere = false
+  await page.emulateMedia({ colorScheme: "light" })
+  await page.goto(`${stub.origin(slotA)}/loader/icon.svg`)
+  await page.evaluate(() => localStorage.setItem("novadeck.theme-boot", JSON.stringify({ v: 2, scheme: "dark", theme: "coolant", schemes: ["light", "dark"] })))
+  await page.goto(`${stub.origin(slotA)}/`)
+  await expect(page.locator("html")).toHaveAttribute("data-scheme", "dark")
+  expect(await page.locator("body").evaluate((body) => getComputedStyle(body).backgroundColor)).toBe("rgb(17, 19, 22)")
+  expect(await page.locator('meta[name="theme-color"]').first().getAttribute("content")).toBe("#111316")
+  // The marks take the defs' colour, Coolant's strong line, not the ink.
+  expect(await page.locator("#pattern-mark polyline").first().evaluate((line) => getComputedStyle(line).stroke)).toBe("rgb(110, 113, 121)")
+})
+
 test("a worker that registers but doesn't take the app's page means opening a browser", async ({ page }) => {
   // The loader sent the page to /app/ a moment ago, and the relay, not a worker, answered it.
   await page.goto(`${stub.origin(slotA)}/loader/icon.svg`)
