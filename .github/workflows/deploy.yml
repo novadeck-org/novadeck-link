@@ -1,20 +1,33 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Deploys the relay to novadeck.link from a tag, and only from a tag (design §8, "Deploys"):
-#   git tag relay-<yyyy-mm-dd>-<n> <commit> && git push origin <tag>     (the owner's go only)
-# 1. CI on the tagged commit (the same jobs as every pull request).
-# 2. The loader built on its own runner, which never holds a credential.
-# 3. On a fresh runner: install with no scripts and no cache, the token for two steps only, at
+# Deploys the relay to novadeck.link, by hand only (design §8, "Deploys"): Actions → Deploy → Run
+# workflow on main, or from a terminal:
+#   gh workflow run deploy.yml                       main's head
+#   gh workflow run deploy.yml -f commit=<sha>       a commit on main, such as the one before for a routine rollback
+# A given commit runs with main's workflows and scripts, not its own, and GitHub's deployment record
+# names main's head; /version names the commit deployed.
+# The `novadeck-link` environment holds every run for the owner's approval (its required reviewer),
+# and takes runs from main only.
+# 1. The commit resolved: main's head, or the one given, which must be on main.
+# 2. CI on that commit (the same jobs as every pull request).
+# 3. The loader built on its own runner, which never holds a credential.
+# 4. On a fresh runner: install with no scripts and no cache, the token for two steps only, at
 #    least 10 minutes since the last deployment, then cloudflare/scripts/deploy.sh --built: bundle
 #    check, the DNS record if missing, then `wrangler deploy --env novadeck-link --var COMMIT:<sha>`,
 #    with Cloudflare's default deferral.
-# 4. The token removed, then the smoke check against the live relay.
+# 5. The token removed, then the smoke check against the live relay.
 # Inert until the repository has the CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets, in the
 # `novadeck-link` environment: without them the deploy job says so and stops, green.
 name: Deploy
+run-name: Deploy ${{ inputs.commit || 'main' }} to novadeck.link
 
 on:
-  push:
-    tags: ["relay-*"]
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "Commit on main to deploy (full or short sha). Empty: main's head."
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -25,19 +38,56 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The commit to deploy, as a full sha: main's head when none is given. Run from main only, so the
+  # workflow that deploys is main's own.
+  commit:
+    name: The commit to deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: resolve
+        env:
+          GIVEN: ${{ inputs.commit }}
+        run: |
+          [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::Run the deploy from main."; exit 1; }
+          given=$(printf '%s' "$GIVEN" | tr -d '[:space:]' | tr 'A-F' 'a-f')
+          if [ -z "$given" ]; then sha=$GITHUB_SHA
+          else
+            # What was typed is never echoed: only a sha it resolved to is.
+            printf '%s' "$given" | grep -Eq '^[0-9a-f]{7,40}$' || { echo "::error::The commit input isn't a sha (7 to 40 hex digits)."; exit 1; }
+            sha=$(git rev-parse --verify --quiet "$given^{commit}") || { echo "::error::No single commit here matches the commit input."; exit 1; }
+          fi
+          git merge-base --is-ancestor "$sha" origin/main || { echo "::error::$sha isn't on main."; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          subject=$(git log -1 --format=%s "$sha" | tr -d '\r' | head -c 200)
+          echo "::notice::Deploying $sha"
+          # The run's page says what the approval deploys, main's head included.
+          printf '### Deploying %s\n\n%s\n\n%s\n' "\`$sha\`" "$subject" "$([ "$sha" = "$GITHUB_SHA" ] && echo "main's head" || echo "An earlier commit on main, run with main's workflows (the deployment record names main's head; /version names this one).")" >> "$GITHUB_STEP_SUMMARY"
+
   ci:
+    needs: commit
     uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.commit.outputs.sha }}
 
   # The loader the Worker bundles, built on a runner that never holds a credential: what its
   # dependencies' install and build scripts run there (a process, a PATH entry, an env line) can't
   # reach the deploy job, which runs on a fresh runner.
   build:
     name: Build the loader (no secrets)
-    needs: ci
+    needs: [commit, ci]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.commit.outputs.sha }}
       - uses: pnpm/setup@fa36a5ef7dcdefc3a7cb25655c122e00cf6e636e # v3.1.2
         with:
           runtime: node@26
@@ -54,7 +104,7 @@ jobs:
 
   deploy:
     name: Deploy to novadeck.link
-    needs: build
+    needs: [commit, build]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: novadeck-link
@@ -67,11 +117,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.HAS_TOKEN == 'true'
         with:
+          ref: ${{ needs.commit.outputs.sha }}
           fetch-depth: 0
-      # Only a commit that's on main deploys, whoever pushed the tag.
-      - name: The tagged commit is on main
+      # Only a commit that's on main deploys, checked again on the runner that deploys it.
+      - name: The commit is on main
         if: env.HAS_TOKEN == 'true'
-        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::$GITHUB_REF_NAME isn't on main"; exit 1; }
+        env:
+          SHA: ${{ needs.commit.outputs.sha }}
+        run: |
+          [ "$(git rev-parse HEAD)" = "$SHA" ] || { echo "::error::checked out $(git rev-parse HEAD), not $SHA"; exit 1; }
+          git merge-base --is-ancestor "$SHA" origin/main || { echo "::error::$SHA isn't on main"; exit 1; }
       # Its own install (on by default) would run install scripts here, and a store restored from a
       # cache other runners saved could carry their changes: neither, on this runner.
       - uses: pnpm/setup@fa36a5ef7dcdefc3a7cb25655c122e00cf6e636e # v3.1.2
