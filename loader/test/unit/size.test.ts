@@ -24,7 +24,12 @@ describe.skipIf(!built)("the loader's size, gzipped", () => {
   it("the scanner, loaded only when the camera opens", () => {
     expect(gz("loader/qr.js")).toBeLessThan(56 * KiB)
   })
-  it("the service worker", () => {
-    expect(gz("sw.js")).toBeLessThan(6 * KiB)
+  it("the service worker served under the relay policy", async () => {
+    const { configureLoader } = await import(new URL("../../dist/serve.js", import.meta.url).href)
+    const raw = readFileSync(new URL("../../../policy/relay.json", import.meta.url), "utf8")
+    const { serveLoader } = await configureLoader(raw)
+    const response = serveLoader("GET", "/sw.js")
+    expect(response.status).toBe(200)
+    expect(gzipSync(response.body, { level: 9 }).length).toBeLessThanOrEqual(7_695)
   })
 })

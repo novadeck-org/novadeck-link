@@ -10,7 +10,7 @@ import { pathToFileURL } from "node:url"
  * Starts a host on the relay at `relay` (its http base, e.g. http://localhost:8787), for the
  * origin `originOf(slot)` gives. `build` is `{ manifest, files }` as test/stub/server.mjs makes.
  */
-export const startHost = async ({ relay, originOf, build, secret, rebind, hostKey: givenHostKey, slotKey: givenSlotKey }) => {
+export const startHost = async ({ relay, originOf, build, signed, secret, rebind, hostKey: givenHostKey, slotKey: givenSlotKey }) => {
   // LINK_CLIENT_HOST names the host role's entry when the package isn't in this workspace yet.
   const lib = await import(process.env.LINK_CLIENT_HOST ? pathToFileURL(process.env.LINK_CLIENT_HOST).href : "@novadeck/link-client/host")
   const slotKey = givenSlotKey ?? lib.generateSlotKey()
@@ -18,7 +18,7 @@ export const startHost = async ({ relay, originOf, build, secret, rebind, hostKe
   const slot = lib.slotOf(slotKey.publicKey)
   const origin = originOf(slot)
   const ws = origin.replace(/^http/, "ws")
-  const state = { build, codes: new Set(), devices: new Map(), events: [], here: false }
+  const state = { build, codes: new Set(), devices: new Map(), events: [], fileRequests: [], here: false }
   const instance = randomBytes(16)
 
   const version = await (await fetch(`${origin}/version`)).json()
@@ -46,8 +46,10 @@ export const startHost = async ({ relay, originOf, build, secret, rebind, hostKe
         state.devices.set(request.deviceId, { publicKey: request.publicKey, name: request.name })
         return { ok: true }
       },
+      ...(signed && { signed: () => signed }),
       manifest: () => state.build.manifest,
-      file: (_device, path) => {
+      file: (_device, path, buildId) => {
+        state.fileRequests.push({ path, buildId })
         const file = state.build.files[path]
         return file ? new Uint8Array(file.bytes) : undefined
       },

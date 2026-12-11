@@ -2,6 +2,8 @@
 // What the loader uses of `/client.js`, the channel library's guest role
 // (`client/API.md`, version 1). This is the one file that knows its shape.
 
+import type { SignedEnvelope } from "../shared/signed.ts"
+
 export type Advice =
   | "reconnect"
   | "backoff"
@@ -66,6 +68,7 @@ export type Guest = {
   }): Promise<SignInResult>
   settle(options?: { readonly signal?: AbortSignal }): Promise<Device | null>
   fetchBuild(options?: {
+    readonly onManifest?: (signed: SignedEnvelope | null) => Promise<void>
     readonly signal?: AbortSignal
     readonly have?: (file: ClientManifestFile) => boolean | Promise<boolean>
     /** Asked of the client (not in API.md draft 1): the prepare states, as `signIn` gives them. */

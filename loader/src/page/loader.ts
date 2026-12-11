@@ -9,7 +9,7 @@ import type { WorkerState } from "../shared/worker-messages.ts"
 import { linkErrorOf, loadClient, type Ending, type Guest, type GuestModule } from "./client-api.ts"
 import { element, progress, show, type Action } from "./screen.ts"
 import { deleteEverything, holdsData } from "./storage.ts"
-import { ask, BuildRefused, ensureWorker, install, statusOf } from "./worker.ts"
+import { ask, BuildRefused, UpdateTimeout, ensureWorker, install, resumeTarget, statusOf } from "./worker.ts"
 
 // The address the phone shows, under the intro, as the app's sign-in screen names it.
 const address = document.getElementById("address")
@@ -26,9 +26,10 @@ const triedKey = "nd-tried-app"
 // What came with this visit: read once, then cleared from the address bar.
 const visit = (() => {
   const from = new URLSearchParams(location.search).get("from")
+  const resume = from === "adopt" ? resumeTarget(location.hash, location.origin) : undefined
   const pairing = readFragment(location.hash)
   if (location.hash || location.search) history.replaceState(null, "", "/")
-  return { from, pairing }
+  return { from, pairing, resume }
 })()
 
 const again = (label = "Try again"): Action => ({ label, run: () => void start(), primary: true })
@@ -277,6 +278,8 @@ const fits = (where: Where, state: WorkerState): boolean => where.mode !== "sing
 // Fetches the computer's current build into the worker's cache, then opens the app. With a
 // build already cached and the computer away, the app opens on the cached build.
 const refresh = async (where: Where, client: GuestModule, guest: Guest, worker: ServiceWorker, state: WorkerState, fresh: boolean): Promise<void> => {
+  // A retry after this pairing uses the device key. The invite's code was spent at sign-in.
+  if (fresh) visit.pairing = undefined
   const aborter = new AbortController()
   let away = false
   // With a build to fall back on, a computer that's away doesn't hold the app back: the app says
@@ -292,8 +295,9 @@ const refresh = async (where: Where, client: GuestModule, guest: Guest, worker: 
     await install(
       worker,
       state,
-      (have) =>
+      (have, onManifest) =>
         guest.fetchBuild({
+          onManifest,
           signal: aborter.signal,
           // The manifest is in once the files are being checked: from there on, the cached build
           // isn't waited for, as on the first file's progress. Checking a large build's kept files
@@ -410,10 +414,23 @@ export const start = async (options: { readonly scan?: boolean } = {}): Promise<
   let worker: ServiceWorker
   let state: WorkerState
   try {
-    worker = await ensureWorker()
-    state = await statusOf(worker)
-  } catch {
+    if (!version.policy) throw new UpdateTimeout()
+    const ready = await ensureWorker(version.policy.revision)
+    if (run !== started) return
+    worker = ready.worker
+    state = ready.state
+  } catch (error) {
+    if (run !== started) return
+    if (error instanceof UpdateTimeout) return show({
+      id: "worker-update", title: "Couldn't update this page",
+      lines: ["Check your connection and try again."], actions: [again()],
+    })
     return openInBrowser(visit.pairing)
+  }
+
+  if (visit.resume) {
+    location.replace(visit.resume.href)
+    return
   }
 
   const client = await loadClient()

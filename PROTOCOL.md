@@ -422,6 +422,7 @@ Open mode is never single layout (§1.12).
   "relay": "novadeck-link",
   "commit": "<build commit, or \"dev\">",
   "loader": "<the loader build's id>",
+  "policy": {"format": 1, "revision": 1, "digest": "<policy file SHA-256>", "mode": "any", "keys": []},
   "protocols": ["r1"],
   "channels": [1],
   "mode": "open",
@@ -437,6 +438,9 @@ Open mode is never single layout (§1.12).
 }
 ```
 
+- `policy` identifies the policy embedded in the served worker. Its digest covers the exact
+  UTF-8 bytes of the policy file, including its final newline. The keys are public key ids.
+  A missing or invalid policy produces `null` and the relay refuses its loader and worker paths.
 - `channels`: the channel versions the served loader speaks (from the loader package).
 - `mode`: `open` or `owner` (`owner` when the setting is missing; the setting's raw value is never
   echoed, so an unknown mode shows `owner` with `configured: false`).
@@ -499,6 +503,7 @@ The same names in both builds (Worker vars and secrets; environment variables fo
 | `NO_NEW_SLOTS` | `1` or not | not | wildcard layout: refuse hosts of slots not admitted before (§1.11) |
 | `HSTS` | `1` or not | not | every answer the relay makes carries `Strict-Transport-Security: max-age=31536000; includeSubDomains` (no `preload`). In the wildcard layout only answers for slot names do, never the bare domain's or another name's, so it pins each slot's name and the names under it, nothing else of the domain. Set it only where those names are https for good: a browser then refuses plain http to them for a year. Node sends it only with `TRUST_PROXY=1`, as it serves no TLS itself. On Cloudflare, answers the platform makes (its rate rule's `429`, its error pages) don't carry it |
 | `RATE`, `BURST`, `CAP` | bytes | 8 MiB/s, 4 MiB, 4 MiB | `CAP` under 2.5 MiB, `RATE` or `BURST` under 64 KiB: unconfigured |
+| `RELAY_POLICY` | JSON text | absent | build verification policy supplied at deploy or Node startup |
 | `COMMIT` | text | `dev` | set by CI |
 | `DENY_SLOTS` | slots, separated by commas or whitespace, each as a slot, its hostname or its URL | none | wildcard layout (the single layout ignores it): each answers `403 denied` on every path, a guest's upgrade `4003 denied` (§1.3). Its live sockets close `4003 denied` at the slot's next event that names it (a control socket's), or when a request to the slot under `/r1/` reaches the front, which tells the slot's object; from then on it admits nothing, even from a front on older settings. An entry that is none of these: unconfigured. For a slot serving abuse; on Cloudflare a change is a new deploy of settings, no code |
 | `PORT`, `HOST`, `STATE_DIR` | Node only | 8787, 127.0.0.1, none | `STATE_DIR` keeps what slots store across restarts: the single layout's binding, and which wildcard slots are known (one file per slot; `NO_NEW_SLOTS` needs it) |
@@ -621,6 +626,16 @@ Common to all three:
   file, or your password manager). Until it's set, the relay refuses every host with
   `503 unconfigured`. That matters because on a single-layout relay the first host admitted takes the
   relay (§1.9).
+- **Choose a build policy.** An owner relay can serve unsigned source builds with `any`.
+  An open relay serving official releases uses `release` with its approved signing keys.
+  Supply the same complete JSON on every deployment. For the examples below, set and export
+  `RELAY_POLICY` from the repository root, preserving the file's final newline:
+
+  ```sh
+  RELAY_POLICY=$(cat policy/relay.json; printf '.')
+  export RELAY_POLICY=${RELAY_POLICY%.}
+  ```
+
 - **Check the relay** with `curl <address>/version`. It should show `"configured": true`, the
   `mode` you chose and the `layout`: `single` for A and the one-origin case of C, `wildcard` for B and
   the wildcard case of C. A wildcard relay answers only on slot-shaped names (26 of `[a-z2-7]`, §1.2),
@@ -646,13 +661,13 @@ git clone https://github.com/novadeck-org/novadeck-link && cd novadeck-link
 pnpm install --frozen-lockfile && pnpm -r build
 cd cloudflare
 npx wrangler login
-npx wrangler deploy --env=""             # the top level; prints https://novadeck-link-relay.<you>.workers.dev
+npx wrangler deploy --var "RELAY_POLICY:$RELAY_POLICY" --env=""             # the top level; prints https://novadeck-link-relay.<you>.workers.dev
 npx wrangler secret put ADMIT_SECRET --env=""     # paste the secret
 ```
 
 Wait a minute after setting the secret, then paste the address `wrangler deploy` printed into
 Novadeck > **My own**, with the secret. For a second
-computer, deploy a second relay: `npx wrangler deploy --env="" --name novadeck-link-relay-2`, then
+computer, deploy a second relay: `npx wrangler deploy --var "RELAY_POLICY:$RELAY_POLICY" --env="" --name novadeck-link-relay-2`, then
 `npx wrangler secret put ADMIT_SECRET --env="" --name novadeck-link-relay-2`. Each name gets its own
 address and its own slot storage.
 
@@ -685,7 +700,7 @@ Then:
 
 1. In the zone's DNS, add `*` as an `AAAA` record to `100::`, proxied (orange cloud). The address
    is never reached: the route answers first. Cloudflare's Universal SSL covers `*.example.com`.
-2. `npx wrangler deploy --env mine`, then `npx wrangler secret put ADMIT_SECRET --env mine`.
+2. `npx wrangler deploy --var "RELAY_POLICY:$RELAY_POLICY" --env mine`, then `npx wrangler secret put ADMIT_SECRET --env mine`.
 3. Optional, against abuse: a rate-limiting rule on the zone for `/r1/` per IP, since the per-IP
    limit on Cloudflare is a rule, not code (§1.3).
 
@@ -734,13 +749,13 @@ its own origin.
 2. **Serve the relay at a new address, and stop serving the old one.** While the old address still
    reaches the relay, a page left open there can still open guest sockets on it (`/r1/guest` checks
    no origin).
-   - **Cloudflare (A), a new Worker** (no domain needed): `npx wrangler deploy --env="" --name
+   - **Cloudflare (A), a new Worker** (no domain needed): `npx wrangler deploy --var "RELAY_POLICY:$RELAY_POLICY" --env="" --name
      <new name>`, then `npx wrangler secret put ADMIT_SECRET --env="" --name <new name>` (a secret
      belongs to one Worker; without it the new relay answers `503 unconfigured`), then remove the
      old one: `npx wrangler delete --env="" --name <old name>`. The new Worker has its own Durable
      Object and no binding, so the first host admitted takes it: skip step 3.
    - **Cloudflare (A), a custom domain on the same Worker** (a zone on your account, and a name with
-     no DNS record yet): `npx wrangler deploy --env="" --name <that relay> --domain
+     no DNS record yet): `npx wrangler deploy --var "RELAY_POLICY:$RELAY_POLICY" --env="" --name <that relay> --domain
      relay2.example.com`, then turn its `workers.dev` address off under **Domains & Routes** in the
      dashboard. Editing `routes` or `workers_dev` at the top level of `wrangler.jsonc` instead
      changes every relay you deploy from it.
