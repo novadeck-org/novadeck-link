@@ -76,8 +76,16 @@ export const startStub = async () => {
     loseAnswer: false,
     // How many `hello`s get no answer: the connection ends first.
     dropHellos: 0,
+    // What /version says of the relay's policy, over the stub loader's own (`{ mode: "any" |
+    // "release" | [key ids] }`): the page picks whose words a refusal shows by it. The worker
+    // keeps the loader's own policy, which opens the tests' unsigned builds.
+    policy: undefined,
+    // Words the computer refuses every sign-in with, as a host's `refused` answer carries them.
+    refuseWords: undefined,
     codes: new Set(["GOODCODE00000000"]),
     devices: new Set(),
+    // The name each sign-in gave for its phone.
+    names: [],
     build: appBuild("build-1"),
     requests: [],
   }
@@ -132,7 +140,9 @@ export const startStub = async () => {
         drained: state.drained,
         time: Date.now(),
         slot: state.layout === "single" ? state.slot : null,
-        loader: loader.commit, policy: loader.policy,
+        loader: loader.commit,
+        // The loader's own policy, with what a test sets laid over it (its `mode`).
+        policy: state.policy ? { ...loader.policy, ...state.policy } : loader.policy,
       })
     }
     if (url.pathname.startsWith("/__stub/")) {
@@ -143,7 +153,9 @@ export const startStub = async () => {
         return json(res, 200, { ok: (await bodyOf(req)).hostKey === state.hostKey })
       }
       if (what === "sign-in") {
-        const { code: given } = await bodyOf(req)
+        const { code: given, name } = await bodyOf(req)
+        state.names.push(name)
+        if (state.refuseWords) return json(res, 200, { ok: false, reason: "refused", words: state.refuseWords })
         if (!state.codes.delete(given)) return json(res, 200, { ok: false, reason: "code" })
         const id = randomBytes(16).toString("base64url")
         state.devices.add(id)

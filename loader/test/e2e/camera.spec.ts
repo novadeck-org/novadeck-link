@@ -42,6 +42,9 @@ test("pairs from a QR code read with the camera", async ({ browserName }) => {
     await page.goto(`${stub.origin(slotA)}/`)
     await expect(page.locator("main")).toHaveAttribute("data-screen", "scan")
     await page.getByRole("button", { name: "Scan a QR code" }).click()
+    // A scanned code for a computer this phone has never met is asked about, as a link is.
+    await expect(page.locator("main")).toHaveAttribute("data-screen", "connect", { timeout: 20_000 })
+    await page.getByRole("button", { name: "Connect" }).click()
     await page.waitForURL(/\/app\/$/, { timeout: 20_000 })
     await expect(page.locator("#app")).toHaveText("App running build-1")
   } finally {

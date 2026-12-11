@@ -47,8 +47,11 @@ test.beforeEach(() => {
     filesDown: false,
     loseAnswer: false,
     dropHellos: 0,
+    policy: undefined,
+    refuseWords: undefined,
     build: appBuild("build-1"),
     requests: [],
+    names: [],
   })
 })
 
@@ -79,8 +82,16 @@ const clientRecords = (page: Page): Promise<string[]> =>
       }),
   )
 
+/** Opens a pairing link for a computer this browser has never met, and taps Connect, as a person
+ *  would: nothing is sent to the computer before that tap. */
+const follow = async (page: Page, link: string) => {
+  await page.goto(link)
+  await expect(screen(page)).toHaveAttribute("data-screen", "connect")
+  await page.getByRole("button", { name: "Connect" }).click()
+}
+
 const pairA = async (page: Page, origin = stub.origin(slotA)) => {
-  await page.goto(linkFor(origin, hostKeyA, stub.code()))
+  await follow(page, linkFor(origin, hostKeyA, stub.code()))
   await expectApp(page)
 }
 
@@ -108,7 +119,7 @@ test("the footer says what whoever runs the relay could do, not only that it can
 
 test("clears the fragment at once", async ({ page }) => {
   stub.state.hostHere = false
-  await page.goto(linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+  await follow(page, linkFor(stub.origin(slotA), hostKeyA, stub.code()))
   await expect(screen(page)).toHaveAttribute("data-screen", "waiting")
   expect(page.url()).toBe(`${stub.origin(slotA)}/`)
   stub.state.hostHere = true
@@ -116,7 +127,7 @@ test("clears the fragment at once", async ({ page }) => {
 })
 
 test("a spent code asks for a new one", async ({ page }) => {
-  await page.goto(linkFor(stub.origin(slotA), hostKeyA, "SPENTCODE0000000"))
+  await follow(page, linkFor(stub.origin(slotA), hostKeyA, "SPENTCODE0000000"))
   await expect(screen(page)).toHaveAttribute("data-screen", "scan")
   await expect(screen(page)).toContainText("already used or has expired")
 })
@@ -132,20 +143,20 @@ test("a link with another host key for a pinned slot is refused, and the pin hol
 })
 
 test("a failed handshake leaves a new slot unpinned, and asks for a new QR code rather than retry the link", async ({ page }) => {
-  await page.goto(linkFor(stub.origin(slotB), hostKeyB, stub.code()))
+  await follow(page, linkFor(stub.origin(slotB), hostKeyB, stub.code()))
   await expect(screen(page)).toHaveAttribute("data-screen", "scan")
   await expect(screen(page)).toContainText("doesn't match your computer")
-  await page.goto(linkFor(stub.origin(slotB), hostKeyA, stub.code()))
+  await follow(page, linkFor(stub.origin(slotB), hostKeyA, stub.code()))
   await expectApp(page)
 })
 
 test("a QR code from an earlier setup of the computer asks for a new one, pinning nothing", async ({ page }) => {
   stub.state.unreadable = true
-  await page.goto(linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+  await follow(page, linkFor(stub.origin(slotA), hostKeyA, stub.code()))
   await expect(screen(page)).toHaveAttribute("data-screen", "scan")
   await expect(screen(page)).toContainText("doesn't match your computer")
   stub.state.unreadable = false
-  await page.goto(linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+  await follow(page, linkFor(stub.origin(slotA), hostKeyA, stub.code()))
   await expectApp(page)
 })
 
@@ -347,7 +358,9 @@ test("an old build no page runs is dropped once a new one is current", async ({ 
 
 test("a build whose page says no policy isn't activated", async ({ page }) => {
   stub.state.build = appBuild("bad", { policy: false })
-  await page.goto(linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+  // Only a relay whose policy opens any build shows why in the worker's own words.
+  stub.state.policy = { mode: "any" }
+  await follow(page, linkFor(stub.origin(slotA), hostKeyA, stub.code()))
   await expect(screen(page)).toHaveAttribute("data-screen", "build-refused")
   await expect(screen(page)).toContainText("The service worker refused it.")
 })
@@ -410,7 +423,7 @@ test("a refused build right after pairing again doesn't offer the build from bef
 
 test("a refused first build has no last version to offer", async ({ page }) => {
   stub.state.build = appBuild("bad", { policy: false })
-  await page.goto(linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+  await follow(page, linkFor(stub.origin(slotA), hostKeyA, stub.code()))
   await expect(screen(page)).toHaveAttribute("data-screen", "build-refused")
   await expect(page.getByRole("button", { name: "Open the last version" })).toHaveCount(0)
 })
@@ -433,7 +446,7 @@ test.describe("the address says what became of pairing", () => {
   /** A sign-in the computer registered, whose answer never came: the key is left pending. */
   const pairWithLostAnswer = async (page: Page) => {
     stub.state.loseAnswer = true
-    await page.goto(linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+    await follow(page, linkFor(stub.origin(slotA), hostKeyA, stub.code()))
     await expect(screen(page)).toHaveAttribute("data-screen", "lost")
     expect(address(page), "a lost answer is nothing definite").toBe("/")
     expect((await clientRecords(page)).sort()).toEqual(["device", `pin:${slotA}`])
@@ -453,7 +466,7 @@ test.describe("the address says what became of pairing", () => {
   })
 
   test("a code the computer refused: `/?unpaired`, which a reload clears", async ({ page }) => {
-    await page.goto(linkFor(stub.origin(slotA), hostKeyA, "SPENTCODE0000000"))
+    await follow(page, linkFor(stub.origin(slotA), hostKeyA, "SPENTCODE0000000"))
     await expect(screen(page)).toHaveAttribute("data-screen", "scan")
     await expect(screen(page)).toContainText("already used or has expired")
     expect(address(page)).toBe("/?unpaired")
@@ -470,7 +483,7 @@ test.describe("the address says what became of pairing", () => {
 
   test("a link that never reached the computer says nothing; the next open, with nothing kept, says `/?unpaired`", async ({ page }) => {
     // The link's key isn't this computer's: no pin, no key, and the code was never sent.
-    await page.goto(linkFor(stub.origin(slotB), hostKeyB, stub.code()))
+    await follow(page, linkFor(stub.origin(slotB), hostKeyB, stub.code()))
     await expect(screen(page)).toHaveAttribute("data-screen", "scan")
     await expect(screen(page)).toContainText("doesn't match your computer")
     expect(address(page)).toBe("/")
@@ -481,7 +494,7 @@ test.describe("the address says what became of pairing", () => {
 
   test("waiting for the computer with the link says nothing", async ({ page }) => {
     stub.state.hostHere = false
-    await page.goto(linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+    await follow(page, linkFor(stub.origin(slotA), hostKeyA, stub.code()))
     await expect(screen(page)).toHaveAttribute("data-screen", "waiting")
     expect(address(page)).toBe("/")
   })
@@ -567,7 +580,7 @@ test.describe("the address says what became of pairing", () => {
   })
 
   test("after `/?unpaired`, a new try on the same page clears it: the address never says more than the try under way", async ({ page }) => {
-    await page.goto(linkFor(stub.origin(slotA), hostKeyA, "SPENTCODE0000000"))
+    await follow(page, linkFor(stub.origin(slotA), hostKeyA, "SPENTCODE0000000"))
     await expect(screen(page)).toHaveAttribute("data-screen", "scan")
     expect(address(page)).toBe("/?unpaired")
     stub.state.hostHere = false
@@ -614,6 +627,273 @@ test.describe("the address says what became of pairing", () => {
   })
 })
 
+test.describe("the tap before pairing", () => {
+  const appAgent = "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/140.0 Mobile Safari/537.36 NovadeckApp/1"
+  /** What the stub host was asked for a pairing: nothing reaches it before the tap. */
+  const reachedHost = () => stub.state.requests.filter((path) => path.startsWith("/__stub/"))
+
+  test("a visit to a link for an unknown computer, with no interaction, never spends the code or reaches the computer", async ({ page }) => {
+    const code = stub.code()
+    await page.goto(linkFor(stub.origin(slotA), hostKeyA, code))
+    await expect(screen(page)).toHaveAttribute("data-screen", "connect")
+    // Left alone, as a crawler or a link preview would leave it.
+    await page.waitForTimeout(2500)
+    await expect(screen(page)).toHaveAttribute("data-screen", "connect")
+    expect(reachedHost()).toEqual([])
+    expect((stub.state.codes as Set<string>).has(code), "the code is unspent").toBe(true)
+    expect(await clientRecords(page), "no pin, no key").toEqual([])
+    expect(new URL(page.url()).hash, "and the code isn't left in the address").toBe("")
+  })
+
+  test("its words are the loader's own, with one button: Connect, which pairs", async ({ page }) => {
+    await page.goto(linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+    await expect(screen(page)).toHaveAttribute("data-screen", "connect")
+    await expect(screen(page).locator("h1")).toHaveText("Connect this phone to a computer?")
+    await expect(screen(page).locator("p")).toHaveText(["Only continue if it's your own computer.", "If someone sent you this link, close this page."])
+    await expect(screen(page).getByRole("button")).toHaveText(["Connect"])
+    await expect(screen(page).getByRole("link")).toHaveCount(0)
+    await page.getByRole("button", { name: "Connect" }).click()
+    await expectApp(page)
+  })
+
+  test("a computer this phone knows isn't asked about again: its pin was read", async ({ page }) => {
+    await pairA(page)
+    ;(stub.state.devices as Set<string>).clear()
+    await page.goto(`${stub.origin(slotA)}/`)
+    await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+    await page.goto(linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+    await expectApp(page)
+  })
+
+  test("a store that can't be read is neither known nor unknown: storage recovery, and nothing is sent", async ({ page }) => {
+    const code = stub.code()
+    await page.addInitScript(() => {
+      IDBFactory.prototype.open = () => {
+        throw new DOMException("The operation is insecure.", "SecurityError")
+      }
+    })
+    await page.goto(linkFor(stub.origin(slotA), hostKeyA, code))
+    await expect(screen(page)).toHaveAttribute("data-screen", "storage")
+    await expect(screen(page).locator("h1")).toHaveText("This browser won't keep Novadeck")
+    await expect(page.getByRole("button", { name: "Try again" })).toBeVisible()
+    await page.getByRole("button", { name: "Try again" }).click()
+    await expect(screen(page)).toHaveAttribute("data-screen", "storage")
+    expect(reachedHost()).toEqual([])
+    expect((stub.state.codes as Set<string>).has(code)).toBe(true)
+  })
+
+  test("a Try again after the tap doesn't ask twice", async ({ page }) => {
+    stub.state.close = { code: 4000, reason: "offline", advice: "offline" }
+    await follow(page, linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+    await expect(screen(page)).toHaveAttribute("data-screen", "computer-offline")
+    stub.state.close = undefined
+    await page.getByRole("button", { name: "Try again" }).click()
+    await expectApp(page)
+  })
+
+  test("two taps on Connect start one sign-in", async ({ page }) => {
+    await page.goto(linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+    await expect(screen(page)).toHaveAttribute("data-screen", "connect")
+    // Both before the page has done anything about the first.
+    await page.getByRole("button", { name: "Connect" }).evaluate((button: HTMLButtonElement) => {
+      button.click()
+      button.click()
+    })
+    await expectApp(page)
+    expect(stub.state.requests.filter((path) => path === "/__stub/sign-in")).toHaveLength(1)
+    expect(stub.state.names, "one phone was named to the computer").toHaveLength(1)
+  })
+
+  test("a Try again for a computer that skipped the tap asks, if its pin is gone by then", async ({ page }) => {
+    await pairA(page)
+    stub.state.close = { code: 4000, reason: "offline", advice: "offline" }
+    // Known, so not asked about.
+    await page.goto(linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+    await expect(screen(page)).toHaveAttribute("data-screen", "computer-offline")
+    await page.evaluate(
+      (key) =>
+        new Promise<void>((resolve, reject) => {
+          const request = indexedDB.open("novadeck-link")
+          request.onerror = () => reject(request.error)
+          request.onsuccess = () => {
+            const tx = request.result.transaction("kv", "readwrite")
+            tx.objectStore("kv").delete(key)
+            tx.oncomplete = () => (request.result.close(), resolve())
+          }
+        }),
+      `pin:${slotA}`,
+    )
+    stub.state.close = undefined
+    stub.state.requests = []
+    await page.getByRole("button", { name: "Try again" }).click()
+    await expect(screen(page)).toHaveAttribute("data-screen", "connect")
+    expect(reachedHost()).toEqual([])
+  })
+
+  test("`?add` outside the app changes nothing: the tap is asked", async ({ page }) => {
+    const code = stub.code()
+    await page.goto(`${stub.origin(slotA)}/?add#t1.${hostKeyA}.${code}`)
+    await expect(screen(page)).toHaveAttribute("data-screen", "connect")
+    expect(page.url(), "the marker is cleared with the code").toBe(`${stub.origin(slotA)}/`)
+    expect((stub.state.codes as Set<string>).has(code)).toBe(true)
+  })
+
+  test.describe("in the Novadeck app", () => {
+    test.use({ userAgent: appAgent })
+
+    test("the app's own Add (`?add` on the view's first load) skips the tap, once", async ({ page }) => {
+      await page.goto(`${stub.origin(slotA)}/?add#t1.${hostKeyA}.${stub.code()}`)
+      await expectApp(page)
+      expect(stub.state.names, "and the phone is named as the app").toEqual(["Novadeck app on Android"])
+    })
+
+    test("a later navigation with `?add` in the same view is asked", async ({ page }) => {
+      // The first load uses the waiver, and never reaches the computer: it's away.
+      stub.state.hostHere = false
+      const first = stub.code()
+      await page.goto(`${stub.origin(slotA)}/?add#t1.${hostKeyA}.${first}`)
+      await expect(screen(page)).toHaveAttribute("data-screen", "waiting")
+      // A second link in the same view, whoever sent the view there.
+      stub.state.hostHere = true
+      stub.state.requests = []
+      const second = stub.code()
+      await page.goto(`${stub.origin(slotA)}/?add#t1.${hostKeyA}.${second}`)
+      await expect(screen(page)).toHaveAttribute("data-screen", "connect")
+      await page.waitForTimeout(1500)
+      expect(reachedHost()).toEqual([])
+      expect((stub.state.codes as Set<string>).has(second)).toBe(true)
+      // A reload of the page is asked as well.
+      await page.reload()
+      await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+      expect(reachedHost()).toEqual([])
+      expect((stub.state.codes as Set<string>).has(second)).toBe(true)
+    })
+
+    test("a store that can't be read doesn't send the person to another browser", async ({ page }) => {
+      await page.addInitScript(() => {
+        IDBFactory.prototype.open = () => {
+          throw new DOMException("The operation is insecure.", "SecurityError")
+        }
+      })
+      await page.goto(`${stub.origin(slotA)}/?add#t1.${hostKeyA}.${stub.code()}`)
+      await expect(screen(page)).toHaveAttribute("data-screen", "storage")
+      await expect(screen(page).locator("h1")).toHaveText("Novadeck can't keep its data on this phone right now")
+      await expect(screen(page)).toContainText("The phone's storage may be full. Free up some space, then try again.")
+      await expect(screen(page)).not.toContainText(/browser|private window/)
+      expect(reachedHost()).toEqual([])
+    })
+
+    test("without `?add`, a link opened in the app is asked: a deep link gets the tap", async ({ page }) => {
+      const code = stub.code()
+      await page.goto(linkFor(stub.origin(slotA), hostKeyA, code))
+      await expect(screen(page)).toHaveAttribute("data-screen", "connect")
+      expect((stub.state.codes as Set<string>).has(code)).toBe(true)
+    })
+
+    test("the waiver is the link's, not the page's: a link pasted later in the same page is asked", async ({ page }) => {
+      await page.goto(`${stub.origin(slotB)}/?add#t1.${hostKeyB}.${stub.code()}`)
+      // The link's key isn't this computer's, so nothing was pinned: back at the scanner.
+      await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+      stub.state.hostKey = hostKeyB
+      await page.getByRole("button", { name: "Paste a pairing link" }).click()
+      await page.locator("textarea").fill(linkFor(stub.origin(slotB), hostKeyB, stub.code()))
+      await expect(screen(page)).toHaveAttribute("data-screen", "connect")
+    })
+
+    test("the scanner doesn't speak of a home-screen app", async ({ page }) => {
+      await page.goto(`${stub.origin(slotA)}/`)
+      await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+      await expect(screen(page)).not.toContainText("home screen")
+    })
+  })
+
+  test.describe("in the Novadeck app, without service workers", () => {
+    test.use({ serviceWorkers: "block", userAgent: appAgent })
+    test("there's no Open in Chrome, and no link to copy to another browser", async ({ page }) => {
+      await page.goto(`${stub.origin(slotA)}/?add#t1.${hostKeyA}.${stub.code()}`)
+      await expect(screen(page)).toHaveAttribute("data-screen", "app-view")
+      await expect(page.getByRole("link", { name: "Open in Chrome" })).toHaveCount(0)
+      await expect(page.locator("input.link")).toHaveCount(0)
+      await expect(screen(page)).not.toContainText("browser")
+    })
+  })
+})
+
+test.describe("a refusal's words are the loader's, by reason", () => {
+  const hostWords = "Visit evil.example to finish pairing."
+  // The stub loader's own policy opens any build, as its unsigned test builds need. What the
+  // page reads in /version is a relay that opens release builds only, unless a test says else.
+  test.beforeEach(() => {
+    stub.state.policy = { mode: "release" }
+  })
+
+  test("a computer's own words for refusing a sign-in never reach the screen", async ({ page }) => {
+    stub.state.refuseWords = hostWords
+    await follow(page, linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+    await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+    await expect(screen(page)).toContainText("Your computer didn't accept this phone. Make a new QR code on your computer.")
+    await expect(page.locator("body")).not.toContainText("evil.example")
+  })
+
+  test("a relay whose policy names the keys it takes keeps to the loader's words too", async ({ page }) => {
+    stub.state.policy = { mode: ["release-key-1"] }
+    stub.state.refuseWords = hostWords
+    await follow(page, linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+    await expect(screen(page)).toContainText("Your computer didn't accept this phone.")
+    await expect(page.locator("body")).not.toContainText("evil.example")
+  })
+
+  test("only a relay whose policy opens any build shows the computer's words", async ({ page }) => {
+    stub.state.policy = { mode: "any" }
+    stub.state.refuseWords = hostWords
+    await follow(page, linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+    await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+    await expect(screen(page)).toContainText(`${hostWords} Make a new QR code on your computer.`)
+  })
+
+  test("a refused build says so in the loader's words, not the worker's or the build's", async ({ page }) => {
+    stub.state.build = appBuild("bad", { policy: false })
+    await follow(page, linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+    await expect(screen(page)).toHaveAttribute("data-screen", "build-refused")
+    await expect(screen(page)).toContainText("What your computer sent didn't check out, so nothing was opened.")
+    await expect(screen(page)).not.toContainText("meta policy")
+    await expect(screen(page)).not.toContainText("index.html")
+  })
+
+  test("a camera that doesn't start says so in the loader's words, not the browser's", async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "mediaDevices", {
+        configurable: true,
+        value: { getUserMedia: () => Promise.reject(new DOMException("call 555-0100 to allow the camera", "NotAllowedError")) },
+      })
+    })
+    await page.goto(`${stub.origin(slotA)}/`)
+    await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+    await page.getByRole("button", { name: "Scan a QR code" }).click()
+    await expect(screen(page)).toContainText("The camera isn't allowed for this page. Allow it, or paste the pairing link instead.")
+    await expect(page.locator("body")).not.toContainText("555-0100")
+  })
+
+  test("a close's small print keeps its code and a known reason word, and drops anything else", async ({ page }) => {
+    stub.state.close = { code: 4000, reason: "offline <b>call 555-0100</b>", advice: "offline" }
+    await follow(page, linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+    await expect(screen(page)).toHaveAttribute("data-screen", "computer-offline")
+    await expect(screen(page).locator("p.detail")).toHaveText("4000 offline")
+    stub.state.close = { code: 4008, reason: "call-555-0100 now", advice: "reconnect" }
+    await page.getByRole("button", { name: "Try again" }).click()
+    await expect(screen(page)).toHaveAttribute("data-screen", "lost")
+    await expect(screen(page).locator("p.detail")).toHaveText("4008")
+    await expect(page.locator("body")).not.toContainText("555-0100")
+  })
+
+  test("a retry-after never shows more than an hour, whatever the close says", async ({ page }) => {
+    stub.state.close = { code: 4009, reason: "rate", advice: "retry-after", retryAfterMs: 9e12 }
+    await follow(page, linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+    await expect(screen(page)).toHaveAttribute("data-screen", "limit")
+    await expect(screen(page)).toContainText("Try again in 3600 s.")
+  })
+})
+
 test.describe("what the relay and the computer say", () => {
   test("a relay that isn't set up says so", async ({ page }) => {
     stub.state.configured = false
@@ -630,17 +910,17 @@ test.describe("what the relay and the computer say", () => {
   test("no shared channel version (4005) says which side needs an update; the link pairs once they meet", async ({ page }) => {
     const code = stub.code()
     stub.state.close = { code: 4005, reason: "versions", advice: "update-host" }
-    await page.goto(linkFor(stub.origin(slotA), hostKeyA, code))
+    await follow(page, linkFor(stub.origin(slotA), hostKeyA, code))
     await expect(screen(page)).toHaveAttribute("data-screen", "host-update")
     await expect(screen(page)).toContainText("4005")
     stub.state.close = { code: 4005, reason: "versions", advice: "update-page" }
-    await page.goto(linkFor(stub.origin(slotA), hostKeyA, code))
+    await follow(page, linkFor(stub.origin(slotA), hostKeyA, code))
     await expect(screen(page)).toHaveAttribute("data-screen", "relay-update")
     await expect(screen(page)).toContainText("newer than this relay's page")
     // Whether the code was spent is the client's and the host's to keep (contract 2); here the
     // same link pairs once the versions meet.
     stub.state.close = undefined
-    await page.goto(linkFor(stub.origin(slotA), hostKeyA, code))
+    await follow(page, linkFor(stub.origin(slotA), hostKeyA, code))
     await expectApp(page)
   })
 
@@ -669,10 +949,10 @@ test.describe("what the relay and the computer say", () => {
 
   test("a relay that isn't set up closes the connection with 4003 unconfigured, and the phone says so", async ({ page }) => {
     stub.state.close = { code: 4003, reason: "unconfigured", advice: "not-this-relay" }
-    await page.goto(linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+    await follow(page, linkFor(stub.origin(slotA), hostKeyA, stub.code()))
     await expect(screen(page)).toHaveAttribute("data-screen", "unconfigured")
     stub.state.close = { code: 4003, reason: "slot", advice: "not-this-relay" }
-    await page.goto(linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+    await follow(page, linkFor(stub.origin(slotA), hostKeyA, stub.code()))
     await expect(screen(page)).toHaveAttribute("data-screen", "not-this-relay")
     // Its way out is a new QR code, not only the same link again.
     await page.getByRole("button", { name: "Pair with a new QR code" }).click()
@@ -681,7 +961,7 @@ test.describe("what the relay and the computer say", () => {
 
   test("a drain closing the connection (4007) says the relay is paused while pairing", async ({ page }) => {
     stub.state.close = { code: 4007, reason: "drained", advice: "paused" }
-    await page.goto(linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+    await follow(page, linkFor(stub.origin(slotA), hostKeyA, stub.code()))
     await expect(screen(page)).toHaveAttribute("data-screen", "paused")
   })
 
@@ -717,6 +997,9 @@ test("pairs from a pasted link", async ({ page }) => {
   await page.locator("textarea").fill(`${stub.origin(slotB)}/#t1.${hostKeyA}.${stub.code()}`)
   await expect(screen(page)).toContainText(`That link is for ${stub.origin(slotB)}`)
   await page.locator("textarea").fill(linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+  // A pasted link for a computer this phone has never met is asked about too.
+  await expect(screen(page)).toHaveAttribute("data-screen", "connect")
+  await page.getByRole("button", { name: "Connect" }).click()
   await expectApp(page)
 })
 
@@ -895,7 +1178,7 @@ test.describe("single origin", () => {
     expect(await clientRecords(page)).toEqual([])
     // Nothing is held now, but on the relay's word alone: that's not `unpaired`.
     expect(`${new URL(page.url()).pathname}${new URL(page.url()).search}`).toBe("/")
-    await page.goto(linkFor(stub.origin(null), hostKeyB, stub.code()))
+    await follow(page, linkFor(stub.origin(null), hostKeyB, stub.code()))
     await expectApp(page)
   })
 
@@ -947,7 +1230,7 @@ test.describe("single origin", () => {
       })
     })
     Object.assign(stub.state, { slot: slotB, hostKey: hostKeyB })
-    await page.goto(linkFor(stub.origin(null), hostKeyB, stub.code()))
+    await follow(page, linkFor(stub.origin(null), hostKeyB, stub.code()))
     await expectApp(page)
     expect(await page.evaluate(() => localStorage.getItem("left"))).toBeNull()
   })

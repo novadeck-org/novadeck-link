@@ -40,6 +40,13 @@ test.beforeEach(async () => {
 })
 
 const screen = (page: Page) => page.locator("main")
+/** Opens a pairing link for a computer this browser has never met and taps Connect, as a person
+ *  would: nothing goes to the computer before that tap. */
+const follow = async (page: Page, link: string) => {
+  await page.goto(link)
+  await expect(screen(page)).toHaveAttribute("data-screen", "connect", { timeout: 20_000 })
+  await page.getByRole("button", { name: "Connect" }).click()
+}
 const expectApp = async (page: Page, label = "build-1") => {
   await page.waitForURL(/\/app\/$/)
   await expect(page.locator("#app")).toHaveText(`App running ${label}`)
@@ -88,7 +95,7 @@ const newDevices = (before: Set<string>) => [...host.state.devices.keys()].filte
 test("a sign-in whose answer was lost: the next open, with no link, settles it as the same device", async ({ page }) => {
   const before = new Set(host.state.devices.keys())
   host.state.loseAnswer = true
-  await page.goto(host.invite().link)
+  await follow(page, host.invite().link)
   await expect(page.getByRole("button", { name: "Try again" })).toBeVisible({ timeout: 20_000 })
   const [registered] = newDevices(before)
   expect(registered, "the computer registered the key").toBeTruthy()
@@ -108,7 +115,7 @@ test("a sign-in whose answer was lost: the next open, with no link, settles it a
 test("a pending key and a new link whose code is no good: the key is asked about first, and the phone is paired as that device", async ({ page }) => {
   const before = new Set(host.state.devices.keys())
   host.state.loseAnswer = true
-  await page.goto(host.invite().link)
+  await follow(page, host.invite().link)
   await expect(page.getByRole("button", { name: "Try again" })).toBeVisible({ timeout: 20_000 })
   const [registered] = newDevices(before)
   expect(await kept(page)).toEqual({ devices: [{ id: registered, state: "pending" }], pins: 1 })
@@ -127,7 +134,7 @@ test("a pending key and a new link whose code is no good: the key is asked about
 test("a connection lost while settling keeps the pending key: the open after that recovers the same device", async ({ page }) => {
   const before = new Set(host.state.devices.keys())
   host.state.loseAnswer = true
-  await page.goto(host.invite().link)
+  await follow(page, host.invite().link)
   await expect(page.getByRole("button", { name: "Try again" })).toBeVisible({ timeout: 20_000 })
   const [registered] = newDevices(before)
   // The first recovery is cut off before the computer's answer.
@@ -155,7 +162,7 @@ test("a pin that can't be written: the code isn't spent, and the computer regist
       return put.apply(this, args)
     }
   })
-  await page.goto(link)
+  await follow(page, link)
   await expect(screen(page)).toHaveAttribute("data-screen", "storage", { timeout: 20_000 })
   expect(address(page), "a storage error is nothing definite").toBe("/")
   expect(host.state.codes.has(code), "the code is still good").toBe(true)
@@ -165,7 +172,7 @@ test("a pin that can't be written: the code isn't spent, and the computer regist
   const other = await browser.newContext()
   try {
     const second = await other.newPage()
-    await second.goto(link)
+    await follow(second, link)
     await expectApp(second)
   } finally {
     await other.close()
@@ -175,7 +182,7 @@ test("a pin that can't be written: the code isn't spent, and the computer regist
 
 test("a failed pairing again on a paired phone leaves it as it was", async ({ page }) => {
   const before = new Set(host.state.devices.keys())
-  await page.goto(host.invite().link)
+  await follow(page, host.invite().link)
   await expectApp(page)
   const [registered] = newDevices(before)
   const { code } = host.invite()
@@ -193,7 +200,7 @@ test("an expired code ends in `/?unpaired`, with no key kept", async ({ page }) 
   const before = new Set(host.state.devices.keys())
   const { code } = host.invite()
   host.state.codes.delete(code)
-  await page.goto(`${host.origin}/#t1.${host.hostKey}.${code}`)
+  await follow(page, `${host.origin}/#t1.${host.hostKey}.${code}`)
   await expect(screen(page)).toHaveAttribute("data-screen", "scan", { timeout: 20_000 })
   expect(address(page)).toBe("/?unpaired")
   expect((await kept(page)).devices).toEqual([])
@@ -203,7 +210,7 @@ test("an expired code ends in `/?unpaired`, with no key kept", async ({ page }) 
 test("a pending key the computer signed out meanwhile: the next open says `/?unpaired` and drops it", async ({ page }) => {
   const before = new Set(host.state.devices.keys())
   host.state.loseAnswer = true
-  await page.goto(host.invite().link)
+  await follow(page, host.invite().link)
   await expect(page.getByRole("button", { name: "Try again" })).toBeVisible({ timeout: 20_000 })
   const [registered] = newDevices(before)
   host.revoke(registered!)
@@ -223,8 +230,94 @@ test("opened with no link on a phone that holds nothing: `/?unpaired`; a reload 
   await expect(screen(page)).toHaveAttribute("data-screen", "scan", { timeout: 20_000 })
 })
 
-test("pairs from the QR link and loads the app over the channel", async ({ page }) => {
+test("a visit to a pairing link with no tap opens no connection: the code isn't spent, and nothing is kept", async ({ page }) => {
+  const before = new Set(host.state.devices.keys())
+  const { link, code } = host.invite()
+  const sockets: string[] = []
+  page.on("websocket", (socket) => sockets.push(socket.url()))
+  await page.goto(link)
+  await expect(screen(page)).toHaveAttribute("data-screen", "connect", { timeout: 20_000 })
+  // Left alone, as a link preview or a crawler leaves it.
+  await page.waitForTimeout(3000)
+  await expect(screen(page)).toHaveAttribute("data-screen", "connect")
+  expect(sockets, "not even a knock").toEqual([])
+  expect(host.state.codes.has(code), "the code is unspent").toBe(true)
+  expect(newDevices(before)).toEqual([])
+  expect(await kept(page)).toEqual({ devices: [], pins: 0 })
+  expect(new URL(page.url()).hash, "the code isn't left in the address").toBe("")
+  expect(address(page), "and nothing is said of pairing yet").toBe("/")
+  // The tap is what pairs.
+  await page.getByRole("button", { name: "Connect" }).click()
+  await expectApp(page)
+  expect(newDevices(before)).toHaveLength(1)
+})
+
+test("a store that can't be read is neither known nor unknown: storage recovery, and no connection", async ({ page }) => {
+  const before = new Set(host.state.devices.keys())
+  const { link, code } = host.invite()
+  const sockets: string[] = []
+  page.on("websocket", (socket) => sockets.push(socket.url()))
+  await page.addInitScript(() => {
+    IDBFactory.prototype.open = () => {
+      throw new DOMException("The operation is insecure.", "SecurityError")
+    }
+  })
+  await page.goto(link)
+  await expect(screen(page)).toHaveAttribute("data-screen", "storage", { timeout: 20_000 })
+  await page.getByRole("button", { name: "Try again" }).click()
+  await expect(screen(page)).toHaveAttribute("data-screen", "storage")
+  await page.waitForTimeout(1500)
+  expect(sockets).toEqual([])
+  expect(host.state.codes.has(code)).toBe(true)
+  expect(newDevices(before)).toEqual([])
+  expect(address(page)).toBe("/")
+})
+
+test("a computer this phone has pinned isn't asked about again", async ({ page }) => {
+  await follow(page, host.invite().link)
+  await expectApp(page)
+  const [id] = (await kept(page)).devices.map((each) => each.id)
+  host.revoke(id!)
+  await page.goto(`${host.origin}/`)
+  await expect(screen(page)).toHaveAttribute("data-screen", "scan", { timeout: 20_000 })
+  // The pin was read, so this link pairs with no tap.
   await page.goto(host.invite().link)
+  await expectApp(page)
+})
+
+test.describe("in the Novadeck app", () => {
+  test.use({ userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/140.0 Mobile Safari/537.36 NovadeckApp/1" })
+
+  test("the app's own Add (`?add`, on the view's first load) pairs with no tap", async ({ page }) => {
+    const before = new Set(host.state.devices.keys())
+    await page.goto(`${host.origin}/?add#t1.${host.hostKey}.${host.invite().code}`)
+    await expectApp(page)
+    expect(newDevices(before)).toHaveLength(1)
+  })
+
+  test("a later navigation in that view is asked, `?add` or not, and spends nothing", async ({ page }) => {
+    const before = new Set(host.state.devices.keys())
+    const first = host.invite()
+    const second = host.invite()
+    await host.leave()
+    try {
+      // The first load uses the waiver, and waits: the computer is away, so nothing is pinned.
+      await page.goto(`${host.origin}/?add#t1.${host.hostKey}.${first.code}`)
+      await expect(screen(page)).toHaveAttribute("data-screen", "waiting", { timeout: 20_000 })
+      await page.goto(`${host.origin}/?add#t1.${host.hostKey}.${second.code}`)
+      await expect(screen(page)).toHaveAttribute("data-screen", "connect", { timeout: 20_000 })
+    } finally {
+      await host.back()
+    }
+    await page.waitForTimeout(2000)
+    await expect(screen(page)).toHaveAttribute("data-screen", "connect")
+    expect([host.state.codes.has(first.code), host.state.codes.has(second.code)]).toEqual([true, true])
+    expect(newDevices(before)).toEqual([])
+  })
+})
+
+test("pairs from the QR link and loads the app over the channel", async ({ page }) => {
+  await follow(page, host.invite().link)
   await expectApp(page)
   expect(host.state.devices.size).toBeGreaterThan(0)
   const app = await page.evaluate(() => (window as unknown as { __app: { controlled: boolean; api: number } }).__app)
@@ -237,7 +330,7 @@ test("pairs from the QR link and loads the app over the channel", async ({ page 
 })
 
 test("an old pin and a QR for the same slot with another host key: refused, pin kept", async ({ page }) => {
-  await page.goto(host.invite().link)
+  await follow(page, host.invite().link)
   await expectApp(page)
   const other = randomBytes(32).toString("base64url")
   await page.goto(`${host.origin}/#t1.${other}.${host.invite().code}`)
@@ -249,20 +342,20 @@ test("an old pin and a QR for the same slot with another host key: refused, pin 
 test("a new slot's pin is written only after the handshake succeeds", async ({ page }) => {
   // A wrong host key never gets past the relay's knock: nothing is pinned.
   const wrong = randomBytes(32).toString("base64url")
-  await page.goto(`${host.origin}/#t1.${wrong}.${host.invite().code}`)
+  await follow(page, `${host.origin}/#t1.${wrong}.${host.invite().code}`)
   // The relay refuses its knock (`not-this-relay`, `unknown-phone`), which says only that the
   // link's key isn't this computer's: the phone offers a new QR code, and deletes nothing.
   await expect(screen(page)).toHaveAttribute("data-screen", /^(scan|not-this-relay|unknown-phone)$/, { timeout: 20_000 })
   await expect(page.getByRole("button", { name: /Scan a QR code|Pair with a new QR code/ })).toBeVisible()
   // So the right link still pairs.
-  await page.goto(host.invite().link)
+  await follow(page, host.invite().link)
   await expectApp(page)
 })
 
 test("a spent code asks for a new one", async ({ page }) => {
   const { code } = host.invite()
   host.state.codes.delete(code)
-  await page.goto(`${host.origin}/#t1.${host.hostKey}.${code}`)
+  await follow(page, `${host.origin}/#t1.${host.hostKey}.${code}`)
   await expect(screen(page)).toHaveAttribute("data-screen", "scan", { timeout: 20_000 })
   await expect(screen(page)).toContainText("already used or has expired")
 })
@@ -271,7 +364,7 @@ test("waits for the computer, then pairs when it's back", async ({ page }) => {
   const { link } = host.invite()
   await host.leave()
   try {
-    await page.goto(link)
+    await follow(page, link)
     await expect(screen(page)).toHaveAttribute("data-screen", "waiting", { timeout: 20_000 })
     expect(page.url()).toBe(`${host.origin}/`)
   } finally {
@@ -281,7 +374,7 @@ test("waits for the computer, then pairs when it's back", async ({ page }) => {
 })
 
 test("a paired phone opens its cached build while the computer is away", async ({ page }) => {
-  await page.goto(host.invite().link)
+  await follow(page, host.invite().link)
   await expectApp(page)
   await host.leave()
   try {
@@ -294,7 +387,7 @@ test("a paired phone opens its cached build while the computer is away", async (
 
 test("a removed phone is asked to pair again", async ({ page }) => {
   const before = new Set(host.state.devices.keys())
-  await page.goto(host.invite().link)
+  await follow(page, host.invite().link)
   await expectApp(page)
   const id = [...host.state.devices.keys()].find((key) => !before.has(key))!
   host.revoke(id)

@@ -22,6 +22,14 @@ test.afterAll(async () => {
   await relay?.stop()
 })
 
+/** Opens a pairing link and taps Connect: nothing goes to a computer this browser hasn't met
+ *  before that tap. */
+const follow = async (page: Page, link: string) => {
+  await page.goto(link)
+  await expect(page.locator("main")).toHaveAttribute("data-screen", "connect", { timeout: 20_000 })
+  await page.getByRole("button", { name: "Connect" }).click()
+}
+
 const expectApp = async (page: Page, label: string) => {
   await page.waitForURL(/\/app\/$/)
   await expect(page.locator("#app")).toHaveText(`App running ${label}`)
@@ -30,7 +38,7 @@ const expectApp = async (page: Page, label: string) => {
 test("pairs with the bound computer, and is cleared when the relay is rebound", async ({ page }) => {
   const first = await startHost({ relay: origin, originOf: () => origin, build: appBuild("first"), secret })
   try {
-    await page.goto(first.invite().link)
+    await follow(page, first.invite().link)
     await expectApp(page, "first")
   } finally {
     await first.stop()
@@ -42,7 +50,7 @@ test("pairs with the bound computer, and is cleared when the relay is rebound", 
     await page.reload()
     // The worker sees the new binding, the loader clears the old computer's data: scan again.
     await expect(page.locator("main")).toHaveAttribute("data-screen", "scan", { timeout: 20_000 })
-    await page.goto(second.invite().link)
+    await follow(page, second.invite().link)
     await expectApp(page, "second")
   } finally {
     await second.stop()

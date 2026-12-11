@@ -1,11 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { expect, test } from "@playwright/test"
+import { expect, test, type Page } from "@playwright/test"
 // @ts-expect-error: plain JS test fixtures
 import { startHost } from "./host.mjs"
 // @ts-expect-error: plain JS test fixtures
 import { startRelay } from "./relay.mjs"
 // @ts-expect-error: shared signer vector
 import { hash, policy, readVector } from "../signed/fixture.mjs"
+
+/** Opens a pairing link for a computer this browser has never met and taps Connect: nothing goes
+ *  to the computer before that tap. */
+const follow = async (page: Page, link: string) => {
+  await page.goto(link)
+  await expect(page.locator("main")).toHaveAttribute("data-screen", "connect", { timeout: 20_000 })
+  await page.getByRole("button", { name: "Connect" }).click()
+}
 
 for (const [mode, sign, accepted] of [
   ["release", true, true], ["release", false, false], ["any", false, true],
@@ -26,7 +34,7 @@ for (const [mode, sign, accepted] of [
         signed,
       })
       try {
-        await page.goto(host.invite().link)
+        await follow(page, host.invite().link)
         if (accepted) {
           await page.waitForURL(/\/app\/$/)
           await expect(page.locator("body")).toHaveText("Probe S")
@@ -81,7 +89,7 @@ for (const [title, alreadySigned, removeKey] of [
         relay: `http://localhost:${port}`, originOf: (slot: string) => `http://${slot}.localhost:${port}`,
         build: { manifest, files }, signed,
       })
-      await page.goto(host.invite().link)
+      await follow(page, host.invite().link)
       await expect(page.locator("body")).toHaveText("Probe S")
       if (alreadySigned && !removeKey) {
         await page.goto(`${host.origin}/app/work?view=one#active`)
