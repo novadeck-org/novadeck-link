@@ -60,6 +60,8 @@ jobs:
         run: node --test loader/test/signed/*.test.mjs
       - name: Loader (unit)
         run: pnpm --filter ./loader test
+      - name: Policy rollback and smoke guardrails
+        run: node --test cloudflare/scripts/policy.test.mjs
       - name: Node build tests
         run: pnpm --filter ./node test
       - name: Contract suite against the Node relay
@@ -104,6 +106,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
+          fetch-depth: 0
       - uses: pnpm/setup@fa36a5ef7dcdefc3a7cb25655c122e00cf6e636e # v3.1.2
         with:
           runtime: node@26
@@ -147,6 +150,10 @@ jobs:
       - name: Loader end to end (Chromium, WebKit)
         run: pnpm --filter ./loader exec sh -c 'node scripts/build.mjs --stub && playwright test --project=chromium --project=webkit'
       # The real client.js through the Node relay, with a test host on the channel library.
+      - name: Service worker policy cutover
+        run: node --test --test-concurrency=1 loader/test/cutover/*.test.mjs
+        env:
+          CUTOVER_BROWSERS: chromium,webkit,firefox
       - name: Loader through the Node relay (Chromium, WebKit)
         run: pnpm --filter ./loader exec playwright test -c playwright.real.config.ts --project=chromium --project=webkit
       - name: Channel library in a browser (Chromium)
@@ -184,12 +191,15 @@ jobs:
       # Open mode on {slot}.localhost, published on the runner's loopback only.
       - name: Smoke check against the container
         run: |
+          export RELAY_POLICY
+          RELAY_POLICY=$(cat policy/relay.json; printf '.')
+          RELAY_POLICY=${RELAY_POLICY%.}
           docker run -d --name relay -p 127.0.0.1:8787:8787 \
-            -e MODE=open -e DOMAIN=localhost -e 'ORIGIN=http://{slot}.localhost:8787' -e IP_RATE=1000 \
+            -e "COMMIT=$GITHUB_SHA" -e RELAY_POLICY -e MODE=open -e DOMAIN=localhost -e 'ORIGIN=http://{slot}.localhost:8787' -e IP_RATE=1000 \
             novadeck-link
           # Listening once it answers at all (a non-slot host gets 404 not-a-slot).
           for _ in $(seq 1 30); do curl -s -o /dev/null http://127.0.0.1:8787/ && break; sleep 1; done
-          pnpm --filter ./contract-tests exec node scripts/smoke.ts --origin 'http://{slot}.localhost:8787' --connect 127.0.0.1:8787
+          pnpm --filter ./contract-tests exec node scripts/smoke.ts --origin 'http://{slot}.localhost:8787' --connect 127.0.0.1:8787 --commit "$GITHUB_SHA" --policy "$GITHUB_WORKSPACE/policy/relay.json"
           # The admitted slot was recorded as known in the volume, written as the image's user.
           docker exec relay sh -c 'ls -l /data && ls /data | grep -q "^[a-z2-7]\{26\}\.json$"'
         timeout-minutes: 5

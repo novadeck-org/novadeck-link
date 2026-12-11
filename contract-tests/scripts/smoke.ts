@@ -8,10 +8,13 @@
 //   node scripts/smoke.ts --origin 'https://{slot}.example.net'
 //   node scripts/smoke.ts --origin 'http://{slot}.localhost:8789' --connect 127.0.0.1:8789
 //
+// --commit and --policy name the deployed artifact and the exact policy snapshot. They default to HEAD and origin/main.
 // --connect sends every request to that address with the slot's Host header (local runs only).
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import WebSocket from "ws";
 import { admitHeader, b64u, knockOf, minuteNow, newSlotKey, slotOf } from "../src/r1.ts";
 
@@ -21,6 +24,12 @@ const arg = (name: string, fallback: string | null = null): string | null => {
 };
 const template = arg("--origin", "https://{slot}.novadeck.link")!;
 const connect = arg("--connect");
+const expectedCommit = arg("--commit") ?? execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+const policyPath = arg("--policy");
+const policyBytes = policyPath ? readFileSync(policyPath) : execFileSync("git", ["show", "origin/main:policy/relay.json"]);
+const expectedPolicy = JSON.parse(policyBytes.toString("utf8")) as { format: number; revision: number };
+const expectedDigest = createHash("sha256").update(policyBytes).digest("hex");
+if (!/^[0-9a-f]{40}$/.test(expectedCommit)) throw new Error("--commit must be a full commit SHA");
 
 const key = newSlotKey();
 const slot = slotOf(key.publicKey);
@@ -139,15 +148,30 @@ let failed = false;
 const open: Sock[] = [];
 try {
   await step("version", async () => {
-    // A route that just went up can answer Cloudflare's 1104 for ~10 s (P5): retry for a minute.
-    let r = await get("/version").catch((e) => ({ status: 0, headers: {} as Record<string, unknown>, body: String(e) }));
-    for (let tries = 1; r.status !== 200 && tries < 12; tries++) {
-      await sleep(5000);
-      r = await get("/version").catch((e) => ({ status: 0, headers: {} as Record<string, unknown>, body: String(e) }));
+    // A new route or an old edge replica can lag the deployment. Recheck at the fixed 180s interval.
+    let last = "";
+    let nextDelay = 180_000;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0) await sleep(nextDelay);
+      try {
+        const r = await get("/version");
+        const retryAfter = r.headers["retry-after"];
+        if (typeof retryAfter === "string") {
+          const required = /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now();
+          nextDelay = Number.isFinite(required) ? Math.max(180_000, required) : 180_000;
+        } else nextDelay = 180_000;
+        const v = JSON.parse(r.status === 200 ? r.body : "{}");
+        if (r.status !== 200 || v.relay !== "novadeck-link" || !v.configured || v.drained || v.layout !== "wildcard")
+          throw new Error(`${r.status} ${r.body.slice(0, 300)}`);
+        if (typeof v.commit !== "string" || !/^[0-9a-f]{7,40}$/.test(v.commit) || !expectedCommit.startsWith(v.commit))
+          throw new Error(`expected commit ${expectedCommit}, got ${String(v.commit)}`);
+        if (v.policy?.format !== expectedPolicy.format || v.policy?.revision !== expectedPolicy.revision || v.policy?.digest !== expectedDigest)
+          throw new Error(`expected policy ${expectedPolicy.revision} ${expectedDigest}, got ${JSON.stringify(v.policy)}`);
+        return { commit: v.commit, loader: v.loader, policy: v.policy, mode: v.mode, rate: v.rate, cap: v.cap,
+          skewMs: Number(r.headers["novadeck-tunnel-time"]) - Date.now() };
+      } catch (error) { last = String(error); }
     }
-    const v = JSON.parse(r.status === 200 ? r.body : "{}");
-    if (r.status !== 200 || v.relay !== "novadeck-link" || !v.configured || v.drained || v.layout !== "wildcard") throw new Error(`${r.status} ${r.body.slice(0, 300)}`);
-    return { commit: v.commit, loader: v.loader, mode: v.mode, rate: v.rate, cap: v.cap, skewMs: Number(r.headers["novadeck-tunnel-time"]) - Date.now() };
+    throw new Error(last);
   });
   await step("state", async () => {
     const r = await get("/r1/state");

@@ -10,9 +10,9 @@
 # 1. The commit resolved: main's head, or the one given, which must be on main.
 # 2. CI on that commit (the same jobs as every pull request).
 # 3. The loader built on its own runner, which never holds a credential.
-# 4. On a fresh runner: install with no scripts and no cache, the token for two steps only, at
-#    least 10 minutes since the last deployment, then cloudflare/scripts/deploy.sh --built: bundle
-#    check, the DNS record if missing, then `wrangler deploy --env novadeck-link --var COMMIT:<sha>`,
+# 4. On a fresh runner: install with no scripts and no cache, the token for the deploy step only;
+#    main's scripts validate the artifact against main's policy and live revision, then enforce
+#    the ten-minute spacing (policy-only changes bypass it), check the bundle and DNS, and deploy
 #    with Cloudflare's default deferral.
 # 5. The token removed, then the smoke check against the live relay.
 # Inert until the repository has the CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets, in the
@@ -25,6 +25,11 @@ on:
     inputs:
       commit:
         description: "Commit on main to deploy (full or short sha). Empty: main's head."
+        required: false
+        default: ""
+        type: string
+      allow_unreadable_version:
+        description: "Outage only. A reason permits deployment when live /version cannot be read. Recorded in the run."
         required: false
         default: ""
         type: string
@@ -119,7 +124,14 @@ jobs:
         with:
           ref: ${{ needs.commit.outputs.sha }}
           fetch-depth: 0
-      # Only a commit that's on main deploys, checked again on the runner that deploys it.
+      # A rollback uses main's tools and parser, with the selected artifact as DEPLOY_ROOT.
+      - name: Main's deploy and smoke tools
+        if: env.HAS_TOKEN == 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/relay-main"
+          git archive origin/main cloudflare/scripts contract-tests loader/src/serve/relay-policy.ts | tar -x -C "$RUNNER_TEMP/relay-main"
+          ln -s "$GITHUB_WORKSPACE/contract-tests/node_modules" "$RUNNER_TEMP/relay-main/contract-tests/node_modules"
+      # Only a commit on main deploys, checked again on the runner that deploys it.
       - name: The commit is on main
         if: env.HAS_TOKEN == 'true'
         env:
@@ -147,7 +159,7 @@ jobs:
           name: loader-dist
           path: loader/dist
       # The scripts read the token from a file (mode 600) and never print it. It exists only for the
-      # two steps after this one. Wrangler, which deploys, still runs with it, as any deploy must.
+      # deploy step after this one. Wrangler, which deploys, still runs with it, as any deploy must.
       - name: Cloudflare credentials
         if: env.HAS_TOKEN == 'true'
         env:
@@ -156,18 +168,23 @@ jobs:
         run: |
           umask 077
           printf 'CLOUDFLARE_API_TOKEN=%s\nCLOUDFLARE_ACCOUNT_ID=%s\n' "$CLOUDFLARE_API_TOKEN" "$CLOUDFLARE_ACCOUNT_ID" > "$RUNNER_TEMP/cf.env"
-      - name: Ten minutes since the last deploy
-        if: env.HAS_TOKEN == 'true'
-        run: cloudflare/scripts/spacing.sh "$RUNNER_TEMP/cf.env"
-        timeout-minutes: 12
       - name: Deploy
         if: env.HAS_TOKEN == 'true'
-        run: cloudflare/scripts/deploy.sh --built "$RUNNER_TEMP/cf.env"
+        env:
+          DEPLOY_ROOT: ${{ github.workspace }}
+          POLICY_SNAPSHOT: ${{ runner.temp }}/relay-policy.json
+          OUTAGE_REASON: ${{ inputs.allow_unreadable_version }}
+        run: |
+          args=(--built)
+          if [ -n "$OUTAGE_REASON" ]; then args+=(--allow-unreadable-version "$OUTAGE_REASON"); fi
+          bash "$RUNNER_TEMP/relay-main/cloudflare/scripts/deploy.sh" "${args[@]}" "$RUNNER_TEMP/cf.env"
       # Gone before the smoke check, which needs no token; always(), so a failed step removes it too.
       - name: Remove credentials
         if: always() && env.HAS_TOKEN == 'true'
         run: rm -f "$RUNNER_TEMP/cf.env"
       - name: Smoke check
         if: env.HAS_TOKEN == 'true'
-        run: pnpm --filter ./contract-tests exec node scripts/smoke.ts
-        timeout-minutes: 5
+        env:
+          DEPLOY_COMMIT: ${{ needs.commit.outputs.sha }}
+        run: node "$RUNNER_TEMP/relay-main/contract-tests/scripts/smoke.ts" --commit "$DEPLOY_COMMIT" --policy "$RUNNER_TEMP/relay-policy.json"
+        timeout-minutes: 10

@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const CLOUDFLARE = fileURLToPath(new URL("../../cloudflare/", import.meta.url));
-const KEYS = ["MODE", "ADMIT_SECRET", "DOMAIN", "ORIGIN", "DRAIN", "RATE", "BURST", "CAP", "COMMIT", "TEST_TIMESCALE", "IP_RATE", "NO_NEW_SLOTS", "HSTS", "DENY_SLOTS"];
+const KEYS = ["RELAY_POLICY", "MODE", "ADMIT_SECRET", "DOMAIN", "ORIGIN", "DRAIN", "RATE", "BURST", "CAP", "COMMIT", "TEST_TIMESCALE", "IP_RATE", "NO_NEW_SLOTS", "HSTS", "DENY_SLOTS"];
 
 async function freePort(): Promise<number> {
   return new Promise((resolve) => {
@@ -25,7 +25,7 @@ export async function launchWrangler(env: Record<string, string>, stateDir: stri
   const port = await freePort();
   const home = join(stateDir, "home");
   mkdirSync(home, { recursive: true });
-  const vars = KEYS.flatMap((k) => ["--var", `${k}:${env[k] ?? ""}`]);
+  const vars = KEYS.flatMap((k) => k === "RELAY_POLICY" && env[k] === undefined ? [] : ["--var", `${k}:${env[k] ?? ""}`]);
   const child = spawn(
     join(CLOUDFLARE, "node_modules/.bin/wrangler"),
     ["dev", "--port", String(port), "--ip", "127.0.0.1", "--persist-to", join(stateDir, "wrangler"), "--show-interactive-dev-session=false", ...vars],

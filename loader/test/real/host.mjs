@@ -10,7 +10,7 @@ import { pathToFileURL } from "node:url"
  * Starts a host on the relay at `relay` (its http base, e.g. http://localhost:8787), for the
  * origin `originOf(slot)` gives. `build` is `{ manifest, files }` as test/stub/server.mjs makes.
  */
-export const startHost = async ({ relay, originOf, build, secret, rebind, hostKey: givenHostKey, slotKey: givenSlotKey }) => {
+export const startHost = async ({ relay, originOf, build, signed, secret, rebind, hostKey: givenHostKey, slotKey: givenSlotKey }) => {
   // LINK_CLIENT_HOST names the host role's entry when the package isn't in this workspace yet.
   const lib = await import(process.env.LINK_CLIENT_HOST ? pathToFileURL(process.env.LINK_CLIENT_HOST).href : "@novadeck/link-client/host")
   const slotKey = givenSlotKey ?? lib.generateSlotKey()
@@ -20,7 +20,7 @@ export const startHost = async ({ relay, originOf, build, secret, rebind, hostKe
   const ws = origin.replace(/^http/, "ws")
   // `loseAnswer`: the next sign-in is registered, and its answer never reaches the phone.
   // `dropHellos`: that many `hello`s end with their connection dropped, unanswered.
-  const state = { build, codes: new Set(), devices: new Map(), events: [], here: false, loseAnswer: false, dropHellos: 0 }
+  const state = { build, codes: new Set(), devices: new Map(), events: [], fileRequests: [], here: false, loseAnswer: false, dropHellos: 0 }
   // The connection drops before the answer is sent (4008, as a lost one reads), and the answer
   // never comes.
   const dropped = () => {
@@ -62,8 +62,10 @@ export const startHost = async ({ relay, originOf, build, secret, rebind, hostKe
         }
         return { ok: true }
       },
+      ...(signed && { signed: () => signed }),
       manifest: () => state.build.manifest,
-      file: (_device, path) => {
+      file: (_device, path, buildId) => {
+        state.fileRequests.push({ path, buildId })
         const file = state.build.files[path]
         return file ? new Uint8Array(file.bytes) : undefined
       },

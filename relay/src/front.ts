@@ -9,6 +9,7 @@ import type { Settings } from "./settings.ts";
 export interface LoaderMeta {
   commit: string;
   channelVersions: readonly number[];
+  policy?: { format: number; revision: number; digest: string; mode: "any" | "release" | readonly string[]; keys: readonly string[] } | null;
 }
 
 export type LoaderAnswer = { status: number; headers: Record<string, string>; body: Uint8Array | null } | null;
@@ -89,6 +90,7 @@ export function versionBody(settings: Settings, loader: LoaderMeta, now: number,
     relay: "novadeck-link",
     commit: settings.commit,
     loader: loader.commit,
+    policy: loader.policy ?? null,
     protocols: ["r1"],
     channels: loader.channelVersions,
     mode: settings.mode,
