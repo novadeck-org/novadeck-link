@@ -3,6 +3,8 @@
 # workflow on main, or from a terminal:
 #   gh workflow run deploy.yml                       main's head
 #   gh workflow run deploy.yml -f commit=<sha>       a commit on main, such as the one before for a routine rollback
+# A given commit runs with main's workflows and scripts, not its own, and GitHub's deployment record
+# names main's head; /version names the commit deployed.
 # The `novadeck-link` environment holds every run for the owner's approval (its required reviewer),
 # and takes runs from main only.
 # 1. The commit resolved: main's head, or the one given, which must be on main.
@@ -53,15 +55,20 @@ jobs:
         env:
           GIVEN: ${{ inputs.commit }}
         run: |
-          [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::Run the deploy from main, not $GITHUB_REF."; exit 1; }
-          if [ -z "$GIVEN" ]; then sha=$GITHUB_SHA
+          [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::Run the deploy from main."; exit 1; }
+          given=$(printf '%s' "$GIVEN" | tr -d '[:space:]' | tr 'A-F' 'a-f')
+          if [ -z "$given" ]; then sha=$GITHUB_SHA
           else
-            printf '%s' "$GIVEN" | grep -Eq '^[0-9a-f]{7,40}$' || { echo "::error::'$GIVEN' isn't a commit sha."; exit 1; }
-            sha=$(git rev-parse --verify --quiet "$GIVEN^{commit}") || { echo "::error::No commit $GIVEN here."; exit 1; }
+            # What was typed is never echoed: only a sha it resolved to is.
+            printf '%s' "$given" | grep -Eq '^[0-9a-f]{7,40}$' || { echo "::error::The commit input isn't a sha (7 to 40 hex digits)."; exit 1; }
+            sha=$(git rev-parse --verify --quiet "$given^{commit}") || { echo "::error::No single commit here matches the commit input."; exit 1; }
           fi
           git merge-base --is-ancestor "$sha" origin/main || { echo "::error::$sha isn't on main."; exit 1; }
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "::notice::Deploying $sha ($(git log -1 --format=%s "$sha"))"
+          subject=$(git log -1 --format=%s "$sha" | tr -d '\r' | head -c 200)
+          echo "::notice::Deploying $sha"
+          # The run's page says what the approval deploys, main's head included.
+          printf '### Deploying %s\n\n%s\n\n%s\n' "\`$sha\`" "$subject" "$([ "$sha" = "$GITHUB_SHA" ] && echo "main's head" || echo "An earlier commit on main, run with main's workflows (the deployment record names main's head; /version names this one).")" >> "$GITHUB_STEP_SUMMARY"
 
   ci:
     needs: commit

@@ -50,6 +50,10 @@ stops with a notice. The token's scopes are the table below.
 
 - **Only commits on `main` deploy,** from a run on `main`: the workflow checks both, and checks the
   commit again on the runner that deploys it. `/version` shows the commit deployed.
+- **A given commit runs with main's workflows,** CI and deploy steps alike, not its own. A rollback
+  to before a change in them (a new CI step, a script's interface) can fail on that; deploy that one
+  with `scripts/deploy.sh` instead. GitHub's deployment record names main's head; the run's summary
+  and `/version` name the commit deployed.
 - **The owner's go is the environment's:** the `novadeck-link` environment takes deployments from
   `main` only and holds each run for its required reviewer, the owner. Keep the secrets there, not
   at the repository level, where every workflow would see them.
