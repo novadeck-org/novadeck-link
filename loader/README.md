@@ -62,6 +62,51 @@ nothing. Each try (a link, a scan, a paste, Try again) clears the mark first, so
 says more than the try under way. After `/?unpaired` the page still shows the scanner, and a
 pairing made there says `/?paired`: whoever reads the mark decides whether to wait for that.
 
+## The tap before pairing
+
+A link or a scanned code for a computer this browser has never met isn't acted on by itself. The
+loader first shows its own screen, **"Connect this phone to a computer?"**, with "Only continue if
+it's your own computer. If someone sent you this link, close this page." and one button,
+**Connect**. Until that tap the page opens no connection: no knock, no handshake, and the code
+isn't sent. So a visit with no interaction (a link preview, a crawler, a page opened by someone
+else's link and closed) doesn't spend the code or reach the computer. It's friction, not a wall.
+
+- **The words are the loader's own.** Nothing on that screen comes from the link, the relay or a
+  computer, and it shows no name.
+- **A computer this browser knows skips it**, on a positive read of its pin only. A store that
+  can't be read is neither known nor unknown: it goes to the storage screen, never to sign-in.
+- **Try again after the tap doesn't ask twice**: the tap covers that link for as long as the page
+  stays.
+- **The Novadeck app's own Add skips it, once.** The app has asked on its own Add screen, and
+  opens its view at `/?add#t1.…`. The loader takes `?add` only when the user agent carries
+  `NovadeckApp/1`, only on the first page this view has loaded for this origin (the session's
+  storage says so; where it can't be read, it isn't the first), and only for the link that page
+  was opened with. A later navigation, a reload, a link pasted or scanned on the page, a deep
+  link without `?add`, and `?add` in any browser all get the tap.
+
+In the app (`NovadeckApp/1`) the loader also never offers "Open in Chrome" or a link to copy to
+another browser, says nothing of adding to the home screen, and names the phone
+"Novadeck app on Android" (or iPhone, iPad).
+
+## Whose words a refusal shows
+
+On a relay that opens only release builds, nothing a computer or a relay sent is shown as it came,
+and no raw error text either. Each refusal has a bounded reason code, and the code picks one of the
+loader's own sentences in `src/page/words.ts`; a code it doesn't know gets the plain one.
+
+| What was refused | The code | From |
+| --- | --- | --- |
+| a sign-in | `code`, `known-key`, `bad-proof`, `refused` | `signIn`'s reason (a `refused` answer's `words` aren't shown) |
+| a pending key | `unknown`, `refused`, `bad-proof` | `settle`'s `rejected` reason |
+| a build | `policy`, `invalid` | the worker's `BuildRefused` code |
+| the camera | the error's name | `getUserMedia` |
+| storage | `storage` | a `LinkError`'s kind |
+| a close | its number, and its reason's first word when contract 1 or 2 names it | the Ending |
+
+A relay says which it is in `/version`'s `policy.mode`. Only `any` (a relay that opens any build,
+as a self-hosted one may) shows a computer's own words and an error's own text. `release`, and a
+relay that doesn't say, keep to the loader's.
+
 ## The service worker's rules
 
 - A build activates only once every file is in its cache and its size and SHA-256 check, and every

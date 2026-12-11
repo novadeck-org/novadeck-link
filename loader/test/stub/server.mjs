@@ -75,8 +75,14 @@ export const startStub = async () => {
     loseAnswer: false,
     // How many `hello`s get no answer: the connection ends first.
     dropHellos: 0,
+    // The relay's policy, as /version says it (`{ mode: "any" | "release" }`); none when unset.
+    policy: undefined,
+    // Words the computer refuses every sign-in with, as a host's `refused` answer carries them.
+    refuseWords: undefined,
     codes: new Set(["GOODCODE00000000"]),
     devices: new Set(),
+    // The name each sign-in gave for its phone.
+    names: [],
     build: appBuild("build-1"),
     requests: [],
   }
@@ -132,6 +138,7 @@ export const startStub = async () => {
         time: Date.now(),
         slot: state.layout === "single" ? state.slot : null,
         loader: loader.commit,
+        ...(state.policy ? { policy: state.policy } : {}),
       })
     }
     if (url.pathname.startsWith("/__stub/")) {
@@ -142,7 +149,9 @@ export const startStub = async () => {
         return json(res, 200, { ok: (await bodyOf(req)).hostKey === state.hostKey })
       }
       if (what === "sign-in") {
-        const { code: given } = await bodyOf(req)
+        const { code: given, name } = await bodyOf(req)
+        state.names.push(name)
+        if (state.refuseWords) return json(res, 200, { ok: false, reason: "refused", words: state.refuseWords })
         if (!state.codes.delete(given)) return json(res, 200, { ok: false, reason: "code" })
         const id = randomBytes(16).toString("base64url")
         state.devices.add(id)

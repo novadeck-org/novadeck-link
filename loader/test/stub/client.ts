@@ -133,7 +133,7 @@ export async function openGuest(options: { slot: string; origin?: string; hostKe
       } else if (earlier?.state === "pending") await drop("device")
       await prepare(o.signal, o.onState)
       await handshake(o.signal)
-      const answer = (await (await call("sign-in", { code: o.code, name: o.name }, o.signal)).json()) as { ok: boolean; reason?: string; id?: string; lost?: boolean }
+      const answer = (await (await call("sign-in", { code: o.code, name: o.name }, o.signal)).json()) as { ok: boolean; reason?: string; id?: string; lost?: boolean; words?: string }
       // The computer registered the key, and its answer never came: the key stays pending.
       if (answer.lost) {
         await set("device", { id: answer.id!, state: "pending" as const, name: o.name, createdAt: Date.now(), code: o.code })
@@ -141,7 +141,7 @@ export async function openGuest(options: { slot: string; origin?: string; hostKe
       }
       // A refused code's key is dropped.
       if (!answer.ok && (await device())?.state === "pending") await drop("device")
-      if (!answer.ok) return { ok: false, reason: answer.reason ?? "code" }
+      if (!answer.ok) return { ok: false, reason: answer.reason ?? "code", ...(answer.words === undefined ? {} : { words: answer.words }) }
       const made = { id: answer.id!, state: "active" as const, name: o.name, createdAt: Date.now() }
       await set("device", made)
       return { ok: true, device: made }
