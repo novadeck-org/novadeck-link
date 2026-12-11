@@ -169,6 +169,18 @@ export const start = async (browserName) => {
     browser, origin, origins, requests,
     async source(rules, options = {}) {
       script = await bundle(rules, options)
+      if (options.missFirstStateRead) {
+        // WebKit can miss the persisted entry on the replacement worker's first lookup.
+        script = `const matchState = Cache.prototype.match
+Cache.prototype.match = function(request, options) {
+  if (new URL(request.url ?? request, self.location.href).pathname === "/__nd/state") {
+    Cache.prototype.match = matchState
+    return Promise.resolve(undefined)
+  }
+  return matchState.call(this, request, options)
+}
+` + script
+      }
       revision = rules.revision
       console.log(JSON.stringify({ worker: options.legacy ? original : "production", revision: rules.revision, mode: rules.mode, observeUpdates: options.observeUpdates === true, sha256: hash(Buffer.from(script)) }))
     },

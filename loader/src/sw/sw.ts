@@ -80,9 +80,13 @@ const sweep = async (builds: Kept["builds"], candidates: readonly string[], pres
   for (const id of trusted.keys()) if (!Object.hasOwn(builds, id)) trusted.delete(id)
 }
 
+const readState = async (): Promise<Response | undefined> => (await caches.open(stateCache)).match(stateKey)
+
 const load = async (again = false, preserve?: string): Promise<Kept> => {
   if (memo && !again) return memo
-  const kept = await (await caches.open(stateCache)).match(stateKey)
+  // On WebKit a replacement worker can miss the saved state on its first lookup even
+  // though reopening the cache immediately finds the previous worker's client selections.
+  const kept = await readState() ?? await readState()
   let state = fresh()
   let candidates: string[] = []
   if (kept) {
@@ -112,7 +116,8 @@ const load = async (again = false, preserve?: string): Promise<Kept> => {
       // An unreadable or format-1 state is dropped. IndexedDB device keys and pins stay intact.
     }
   }
-  await save(state)
+  if (kept) await save(state)
+  else memo = state // A miss must not overwrite an existing selection with an empty state.
   await sweep(state.builds, candidates, preserve)
   return state
 }
