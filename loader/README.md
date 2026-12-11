@@ -175,6 +175,8 @@ older computers.
 Both browser suites take `test` from `test/steady.ts`, not from Playwright. On a busy machine,
 about one in a hundred times, Playwright's WebKit never finishes the first page load of a new
 browser context: the server answers the page in full and WebKit asks for nothing the page links
-to. The same page loads on a second try, so `steady.ts` starts a load again, once, when it hasn't
-finished in ten seconds, and the test's annotations and output say it did. A failed test in the
-stub suite also prints what reached the stub ("stub saw").
+to. The same page loads on a second try, so on WebKit `steady.ts` starts a load again, once, when
+it hasn't finished in ten seconds, and the test's annotations and output say it did. It covers
+every page of the test's `context`; a test that makes another context passes its pages through
+the `steady` fixture. A failed test in the stub suite also prints what reached the stub
+("stub saw").

@@ -13,7 +13,9 @@
 //
 // So a load that hasn't finished in `stallAfter` is taken for a stall and started again, once,
 // and the test is annotated. A stalled page ran no script, so nothing it would do was done
-// twice. A `goto` that names its own timeout is left alone.
+// twice. A load that is only slow can't be told from a stall: past `stallAfter` it's started
+// again too, and that page's script has run twice. A `goto` that names its own timeout is left
+// alone.
 import { test as base, type Page } from "@playwright/test"
 
 export { expect, type Page } from "@playwright/test"
@@ -22,8 +24,8 @@ export { expect, type Page } from "@playwright/test"
  *  here, and each takes a share of its test's 30 s (60 s with the real relay). */
 const stallAfter = 10_000
 
-/** Makes `page.goto` try a stalled load once more. `stalled` hears of each one. */
-export const steady = (page: Page, stalled: (url: string) => void = () => {}): Page => {
+/** Makes `page.goto` try a stalled load once more, in any browser. `stalled` hears of each one. */
+export const tryStalledLoadsAgain = (page: Page, stalled: (url: string) => void): Page => {
   const goto = page.goto.bind(page)
   page.goto = async (url, options) => {
     if (options?.timeout !== undefined || !/^https?:/.test(url)) return goto(url, options)
@@ -39,18 +41,24 @@ export const steady = (page: Page, stalled: (url: string) => void = () => {}): P
   return page
 }
 
-export const test = base.extend({
-  // Every page of the test's own context. A test that makes another context calls `steady` on
-  // its pages itself.
-  context: async ({ context, browserName }, use, testInfo) => {
-    if (browserName === "webkit") {
-      const note = (url: string) => {
-        testInfo.annotations.push({ type: "stalled load, tried again", description: url })
-        console.log(`WebKit stalled loading ${url} (${testInfo.title}): tried again`)
-      }
-      for (const page of context.pages()) steady(page, note)
-      context.on("page", (page) => steady(page, note))
+export const test = base.extend<{ steady: (page: Page) => Page; steadyPages: void }>({
+  // For a page of a context the test makes itself: `steady(await other.newPage())`. On WebKit
+  // only; any other browser's page is handed back as it came.
+  steady: async ({ browserName }, use, testInfo) => {
+    const note = (url: string) => {
+      testInfo.annotations.push({ type: "stalled load, tried again", description: url })
+      console.log(`WebKit stalled loading ${url} (${testInfo.title}): tried again`)
     }
-    await use(context)
+    await use((page) => (browserName === "webkit" ? tryStalledLoadsAgain(page, note) : page))
   },
+  // Every page of the test's `context`, with no word from the test: the one Playwright makes,
+  // or the one a spec puts in its place (signed.spec.ts's persistent one, which opens with a page).
+  steadyPages: [
+    async ({ context, steady }, use) => {
+      for (const page of context.pages()) steady(page)
+      context.on("page", steady)
+      await use()
+    },
+    { auto: true },
+  ],
 })
