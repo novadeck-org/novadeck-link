@@ -11,7 +11,7 @@ const host = `${"a".repeat(26)}.novadeck.link`;
 
 describe("the relay's serve-time build policy", () => {
   it("serves no loader or worker without a policy", async () => {
-    const relay = await startRelay(env);
+    const relay = await startRelay(env, undefined, { policy: null });
     try {
       assert.equal(JSON.parse((await get(relay, host, "/version")).text).policy, null);
       for (const path of ["/", "/client.js", "/sw.js", "/app/"]) assert.equal((await get(relay, host, path)).status, 503, path);

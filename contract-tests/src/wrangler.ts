@@ -25,7 +25,7 @@ export async function launchWrangler(env: Record<string, string>, stateDir: stri
   const port = await freePort();
   const home = join(stateDir, "home");
   mkdirSync(home, { recursive: true });
-  const vars = KEYS.flatMap((k) => ["--var", `${k}:${env[k] ?? ""}`]);
+  const vars = KEYS.flatMap((k) => k === "RELAY_POLICY" && env[k] === undefined ? [] : ["--var", `${k}:${env[k] ?? ""}`]);
   const child = spawn(
     join(CLOUDFLARE, "node_modules/.bin/wrangler"),
     ["dev", "--port", String(port), "--ip", "127.0.0.1", "--persist-to", join(stateDir, "wrangler"), "--show-interactive-dev-session=false", ...vars],
