@@ -21,8 +21,8 @@ pyftsubset inter.ttf --flavor=woff2 --output-file=Inter-loader.woff2 \
   --layout-features='kern,liga,calt,cv05,cv08,zero,tnum'
 fonttools varLib.instancer archivo-latin-standard-normal.woff2 wght=700 wdth=118 -o archivo.ttf
 fonttools varLib.instancer jetbrains-mono-latin-wght-normal.woff2 wght=400 -o mono.ttf
-pyftsubset mono.ttf --unicodes=U+0020-007E --layout-features='' --flavor=woff2 --output-file=JetBrainsMono-loader.woff2
-pyftsubset archivo.ttf --text=Novadeck --layout-features=kern --flavor=woff2 --output-file=Archivo-wordmark.woff2
+pyftsubset mono.ttf --unicodes=U+0020-007E --layout-features='' --name-IDs='*' --flavor=woff2 --output-file=JetBrainsMono-loader.woff2
+pyftsubset archivo.ttf --text=Novadeck --layout-features=kern --name-IDs='*' --flavor=woff2 --output-file=Archivo-wordmark.woff2
 ```
 
 A screen's words outside the Inter subset fall back to the system's sans.

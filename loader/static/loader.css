@@ -254,6 +254,7 @@ main {
 }
 h1 {
   margin: 0;
+  overflow-wrap: anywhere;
   font-size: 25px;
   font-weight: 500;
   line-height: 1.2;
@@ -261,6 +262,7 @@ h1 {
 }
 main p {
   margin: 0;
+  overflow-wrap: anywhere;
   color: var(--muted);
   font-size: 13px;
   line-height: calc(20 / 13);
@@ -380,5 +382,6 @@ footer {
 }
 footer a { color: inherit; text-underline-offset: 2px; }
 [hidden] { display: none !important; }
-.extra { display: flex; flex-direction: column; gap: 10px; }
-.extra:has(> .camera:empty):has(> textarea[hidden]):has(> p.note:empty) { display: none; }
+/* The scan screen's camera, paste box and note sit in main's own column, so what's hidden or empty
+   takes no gap (no :has, which Firefox 115 lacks). */
+.extra { display: contents; }

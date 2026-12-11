@@ -504,6 +504,22 @@ test("pairs from a pasted link", async ({ page }) => {
   await expectApp(page)
 })
 
+test("a long line wraps inside the card on a narrow phone, never cut off", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 })
+  await page.goto(`${stub.origin(slotA)}/`)
+  await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+  await page.getByRole("button", { name: "Paste a pairing link" }).click()
+  await page.locator("textarea").fill(`${stub.origin(slotB)}/#t1.${hostKeyA}.${stub.code()}`)
+  const note = page.locator("p.note")
+  await expect(note).toContainText(`That link is for ${stub.origin(slotB)}`)
+  const fits = await note.evaluate((line) => {
+    const main = line.closest("main")!.getBoundingClientRect()
+    const box = line.getBoundingClientRect()
+    return line.scrollWidth <= line.clientWidth && box.right <= main.right
+  })
+  expect(fits).toBe(true)
+})
+
 test("the relay's /app/ goes back to the loader, which says to open a browser", async ({ request }) => {
   const answer = await request.get(`${stub.origin(slotA)}/app/`, { maxRedirects: 0 })
   expect(answer.status()).toBe(302)
@@ -538,7 +554,7 @@ test("serves the fonts by their contents, kept for good, with no policy breach",
     await document.fonts.ready
     return [...document.fonts].filter((face) => face.status === "loaded").map((face) => face.family.replaceAll('"', ""))
   })
-  expect(fonts).toEqual(expect.arrayContaining(["Loader Inter", "Loader Archivo"]))
+  expect(fonts).toEqual(expect.arrayContaining(["Loader Inter", "Loader Archivo", "Loader Mono"]))
   const css = await (await request.get(`${stub.origin(slotA)}/loader/loader.css`)).text()
   const paths = [...css.matchAll(/\/loader\/fonts\/[\w-]+\.woff2/g)].map((match) => match[0])
   expect(paths).toHaveLength(3)

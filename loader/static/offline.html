@@ -11,7 +11,8 @@
     <title>Novadeck · Offline</title>
     <style>
       :root { color-scheme: light; --paper: #f5f3ee; --canvas: #e4e2dd; --soft: #e2e0db; --ink: #181816; --muted: #5c5a55; --modal-border: #bbb6ad; --line-strong: #837e76; --shadow: rgb(24 24 22 / 0.2); }
-      @media (prefers-color-scheme: dark) { :root { color-scheme: dark; --paper: #1d1f23; --canvas: #111316; --soft: #26282c; --ink: #e8e9ed; --muted: #a2a6af; --modal-border: #3d4047; --line-strong: #6e7179; --shadow: rgb(3 4 6 / 0.75); } }
+      @media (prefers-color-scheme: dark) { :root:not([data-scheme="light"]) { color-scheme: dark; --paper: #1d1f23; --canvas: #111316; --soft: #26282c; --ink: #e8e9ed; --muted: #a2a6af; --modal-border: #3d4047; --line-strong: #6e7179; --shadow: rgb(3 4 6 / 0.75); } }
+      :root[data-scheme="dark"] { color-scheme: dark; --paper: #1d1f23; --canvas: #111316; --soft: #26282c; --ink: #e8e9ed; --muted: #a2a6af; --modal-border: #3d4047; --line-strong: #6e7179; --shadow: rgb(3 4 6 / 0.75); }
       * { box-sizing: border-box; }
       body { margin: 0; min-height: 100dvh; display: flex; align-items: center; justify-content: center; padding: 16px; font-family: "InterVariable", "Inter", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif; font-size: 14px; background: var(--canvas); color: var(--ink); -webkit-font-smoothing: antialiased; }
       main { display: flex; flex-direction: column; gap: 14px; width: 100%; max-width: 450px; padding: 32px 32px 28px; border: 1px solid var(--modal-border); border-radius: 4px; background: var(--paper); box-shadow: 0 24px 64px -16px var(--shadow); }
@@ -29,6 +30,16 @@
     </main>
     <script>
       ;(function () {
+        // The scheme the app saved, as the loader's scheme.js reads it (this page can't load it).
+        try {
+          var saved = JSON.parse(localStorage.getItem("novadeck.theme-boot") || "null")
+          var choice = saved && saved.scheme
+          var dark = choice === "dark" || (choice === "system" && matchMedia("(prefers-color-scheme: dark)").matches)
+          var schemes = saved && saved.v === 2 && Array.isArray(saved.schemes) && saved.schemes.length ? saved.schemes : ["light", "dark"]
+          var wanted = dark ? "dark" : "light"
+          if (choice === "light" || choice === "dark" || choice === "system")
+            document.documentElement.setAttribute("data-scheme", schemes.indexOf(wanted) >= 0 ? wanted : schemes[0])
+        } catch (error) {}
         var go = function () {
           fetch("/version", { cache: "no-store" }).then(function (answer) {
             if (answer.ok) location.reload()

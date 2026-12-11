@@ -176,7 +176,7 @@ const main = async () => {
   put("/loader/icon.svg", await readFile(join(root, "static/icon.svg")), { "content-type": types.svg, ...fresh })
   put("/loader/app.webmanifest", await readFile(join(root, "static/app.webmanifest")), { "content-type": types.webmanifest, ...fresh })
   put("/loader/loader.js", await bundle(join(root, "src/page/loader.ts")), { "content-type": types.js, ...fresh })
-  put("/loader/scheme.js", await bundle(join(root, "src/page/scheme.ts"), { format: "iife" }), { "content-type": types.js, ...fresh })
+  put("/loader/scheme.js", await bundle(join(root, "src/page/scheme-boot.ts"), { format: "iife" }), { "content-type": types.js, ...fresh })
   put("/loader/qr.js", await bundle(join(root, "src/page/qr.ts")), { "content-type": types.js, ...fresh })
   put("/client.js", await bundle(clientEntry()), { "content-type": types.js, ...fresh })
   if (bench) {
