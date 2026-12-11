@@ -48,7 +48,7 @@ const der = execFileSync("/usr/bin/openssl", ["dgst", "-sha256", "-sign", fileUR
 await writeFile(new URL("build.sig.der", vector), der)
 await writeFile(new URL("build.sig", vector), derToP1363(der))
 
-const origins = ["https://aaaaaaaaaaaaaaaa.novadeck.link", "https://bbbbbbbbbbbbbbbb.novadeck.link"]
+const origins = ["https://aaaaaaaaaaaaaaaaaaaaaaaaaa.novadeck.link", "https://bbbbbbbbbbbbbbbbbbbbbbbbbb.novadeck.link"]
 const responses = origins.map((origin) => ({
   origin,
   preflight: { type: "ok", id: hash(statement) },

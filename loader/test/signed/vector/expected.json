@@ -4,7 +4,7 @@
   "signed": true,
   "responses": [
     {
-      "origin": "https://aaaaaaaaaaaaaaaa.novadeck.link",
+      "origin": "https://aaaaaaaaaaaaaaaaaaaaaaaaaa.novadeck.link",
       "preflight": {
         "type": "ok",
         "id": "1c7b788cbda4f6cdb601d27f8ac9a514187ef80fc40191ed0f557570389aaa0a"
@@ -20,7 +20,7 @@
           "status": 200,
           "headers": {
             "content-type": "text/javascript; charset=utf-8",
-            "content-security-policy": "default-src 'none'; script-src 'self'; connect-src 'self' wss:; frame-src 'self', connect-src https://aaaaaaaaaaaaaaaa.novadeck.link wss://aaaaaaaaaaaaaaaa.novadeck.link; form-action 'none'; frame-ancestors 'none'",
+            "content-security-policy": "default-src 'none'; script-src 'self'; connect-src 'self' wss:; frame-src 'self', connect-src https://aaaaaaaaaaaaaaaaaaaaaaaaaa.novadeck.link wss://aaaaaaaaaaaaaaaaaaaaaaaaaa.novadeck.link; form-action 'none'; frame-ancestors 'none'",
             "cross-origin-opener-policy": "same-origin",
             "x-content-type-options": "nosniff",
             "referrer-policy": "no-referrer"
@@ -32,7 +32,7 @@
           "status": 200,
           "headers": {
             "content-type": "text/javascript; charset=utf-8",
-            "content-security-policy": "default-src 'none'; script-src 'self'; connect-src 'self' wss:; frame-src 'self', connect-src https://aaaaaaaaaaaaaaaa.novadeck.link wss://aaaaaaaaaaaaaaaa.novadeck.link; form-action 'none'; frame-ancestors 'none'",
+            "content-security-policy": "default-src 'none'; script-src 'self'; connect-src 'self' wss:; frame-src 'self', connect-src https://aaaaaaaaaaaaaaaaaaaaaaaaaa.novadeck.link wss://aaaaaaaaaaaaaaaaaaaaaaaaaa.novadeck.link; form-action 'none'; frame-ancestors 'none'",
             "cross-origin-opener-policy": "same-origin",
             "x-content-type-options": "nosniff",
             "referrer-policy": "no-referrer"
@@ -44,7 +44,7 @@
           "status": 200,
           "headers": {
             "content-type": "text/html; charset=utf-8",
-            "content-security-policy": "default-src 'none'; script-src 'self'; connect-src 'self' wss:; frame-src 'self', connect-src https://aaaaaaaaaaaaaaaa.novadeck.link wss://aaaaaaaaaaaaaaaa.novadeck.link; form-action 'none'; frame-ancestors 'none'",
+            "content-security-policy": "default-src 'none'; script-src 'self'; connect-src 'self' wss:; frame-src 'self', connect-src https://aaaaaaaaaaaaaaaaaaaaaaaaaa.novadeck.link wss://aaaaaaaaaaaaaaaaaaaaaaaaaa.novadeck.link; form-action 'none'; frame-ancestors 'none'",
             "cross-origin-opener-policy": "same-origin",
             "x-content-type-options": "nosniff",
             "referrer-policy": "no-referrer"
@@ -53,7 +53,7 @@
       ]
     },
     {
-      "origin": "https://bbbbbbbbbbbbbbbb.novadeck.link",
+      "origin": "https://bbbbbbbbbbbbbbbbbbbbbbbbbb.novadeck.link",
       "preflight": {
         "type": "ok",
         "id": "1c7b788cbda4f6cdb601d27f8ac9a514187ef80fc40191ed0f557570389aaa0a"
@@ -69,7 +69,7 @@
           "status": 200,
           "headers": {
             "content-type": "text/javascript; charset=utf-8",
-            "content-security-policy": "default-src 'none'; script-src 'self'; connect-src 'self' wss:; frame-src 'self', connect-src https://bbbbbbbbbbbbbbbb.novadeck.link wss://bbbbbbbbbbbbbbbb.novadeck.link; form-action 'none'; frame-ancestors 'none'",
+            "content-security-policy": "default-src 'none'; script-src 'self'; connect-src 'self' wss:; frame-src 'self', connect-src https://bbbbbbbbbbbbbbbbbbbbbbbbbb.novadeck.link wss://bbbbbbbbbbbbbbbbbbbbbbbbbb.novadeck.link; form-action 'none'; frame-ancestors 'none'",
             "cross-origin-opener-policy": "same-origin",
             "x-content-type-options": "nosniff",
             "referrer-policy": "no-referrer"
@@ -81,7 +81,7 @@
           "status": 200,
           "headers": {
             "content-type": "text/javascript; charset=utf-8",
-            "content-security-policy": "default-src 'none'; script-src 'self'; connect-src 'self' wss:; frame-src 'self', connect-src https://bbbbbbbbbbbbbbbb.novadeck.link wss://bbbbbbbbbbbbbbbb.novadeck.link; form-action 'none'; frame-ancestors 'none'",
+            "content-security-policy": "default-src 'none'; script-src 'self'; connect-src 'self' wss:; frame-src 'self', connect-src https://bbbbbbbbbbbbbbbbbbbbbbbbbb.novadeck.link wss://bbbbbbbbbbbbbbbbbbbbbbbbbb.novadeck.link; form-action 'none'; frame-ancestors 'none'",
             "cross-origin-opener-policy": "same-origin",
             "x-content-type-options": "nosniff",
             "referrer-policy": "no-referrer"
@@ -93,7 +93,7 @@
           "status": 200,
           "headers": {
             "content-type": "text/html; charset=utf-8",
-            "content-security-policy": "default-src 'none'; script-src 'self'; connect-src 'self' wss:; frame-src 'self', connect-src https://bbbbbbbbbbbbbbbb.novadeck.link wss://bbbbbbbbbbbbbbbb.novadeck.link; form-action 'none'; frame-ancestors 'none'",
+            "content-security-policy": "default-src 'none'; script-src 'self'; connect-src 'self' wss:; frame-src 'self', connect-src https://bbbbbbbbbbbbbbbbbbbbbbbbbb.novadeck.link wss://bbbbbbbbbbbbbbbbbbbbbbbbbb.novadeck.link; form-action 'none'; frame-ancestors 'none'",
             "cross-origin-opener-policy": "same-origin",
             "x-content-type-options": "nosniff",
             "referrer-policy": "no-referrer"
