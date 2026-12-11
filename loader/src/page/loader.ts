@@ -11,6 +11,10 @@ import { element, progress, show, type Action } from "./screen.ts"
 import { deleteEverything, holdsData } from "./storage.ts"
 import { ask, BuildRefused, ensureWorker, install, statusOf } from "./worker.ts"
 
+// The address the phone shows, under the intro, as the app's sign-in screen names it.
+const address = document.getElementById("address")
+if (address) address.textContent = location.host
+
 type Where = {
   readonly version: RelayVersion
   readonly slot: string
@@ -167,7 +171,7 @@ const scan = (where: Where, client: GuestModule, worker: ServiceWorker, state: W
         : "That isn't a pairing link. It starts with https:// and has #t1. in it."
   }
   pasted.addEventListener("input", () => pasted.value.includes("#t1.") && use(pasted.value))
-  const extra = element("div", {}, [camera, pasted, message])
+  const extra = element("div", { className: "extra" }, [camera, pasted, message])
   show({
     id: "scan",
     title: "Pair this phone",
@@ -303,7 +307,7 @@ const refresh = async (where: Where, client: GuestModule, guest: Guest, worker: 
           },
           onProgress: (done, total) => {
             clearTimeout(patience)
-            progress(`${done} of ${total} files`)
+            progress(`${done} of ${total} files`, total > 0 ? done / total : undefined)
           },
         }),
       { mode: where.mode, boundSlot: where.mode === "single" ? where.slot : null },

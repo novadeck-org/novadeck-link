@@ -504,6 +504,22 @@ test("pairs from a pasted link", async ({ page }) => {
   await expectApp(page)
 })
 
+test("a long line wraps inside the card on a narrow phone, never cut off", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 })
+  await page.goto(`${stub.origin(slotA)}/`)
+  await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+  await page.getByRole("button", { name: "Paste a pairing link" }).click()
+  await page.locator("textarea").fill(`${stub.origin(slotB)}/#t1.${hostKeyA}.${stub.code()}`)
+  const note = page.locator("p.note")
+  await expect(note).toContainText(`That link is for ${stub.origin(slotB)}`)
+  const fits = await note.evaluate((line) => {
+    const main = line.closest("main")!.getBoundingClientRect()
+    const box = line.getBoundingClientRect()
+    return line.scrollWidth <= line.clientWidth && box.right <= main.right
+  })
+  expect(fits).toBe(true)
+})
+
 test("the relay's /app/ goes back to the loader, which says to open a browser", async ({ request }) => {
   const answer = await request.get(`${stub.origin(slotA)}/app/`, { maxRedirects: 0 })
   expect(answer.status()).toBe(302)
@@ -525,6 +541,43 @@ test("serves the loader with its policy", async ({ request }) => {
   expect(answer.headers()["cross-origin-opener-policy"]).toBe("same-origin")
   expect((await request.get(`${stub.origin(slotA)}/sw.js`)).headers()["content-type"]).toContain("javascript")
   expect((await request.post(`${stub.origin(slotA)}/`)).status()).toBe(405)
+})
+
+test("serves the fonts by their contents, kept for good, with no policy breach", async ({ page, request }) => {
+  stub.state.hostHere = false
+  const breaches: string[] = []
+  await page.exposeFunction("__breach", (what: string) => breaches.push(what))
+  await page.addInitScript(() => document.addEventListener("securitypolicyviolation", (event) => (window as unknown as { __breach: (what: string) => void }).__breach(event.violatedDirective)))
+  await page.goto(`${stub.origin(slotA)}/`)
+  await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+  const fonts = await page.evaluate(async () => {
+    await document.fonts.ready
+    return [...document.fonts].filter((face) => face.status === "loaded").map((face) => face.family.replaceAll('"', ""))
+  })
+  expect(fonts).toEqual(expect.arrayContaining(["Loader Inter", "Loader Archivo", "Loader Mono"]))
+  const css = await (await request.get(`${stub.origin(slotA)}/loader/loader.css`)).text()
+  const paths = [...css.matchAll(/\/loader\/fonts\/[\w-]+\.woff2/g)].map((match) => match[0])
+  expect(paths).toHaveLength(3)
+  for (const path of paths) {
+    const answer = await request.get(`${stub.origin(slotA)}${path}`)
+    expect(answer.status()).toBe(200)
+    expect(answer.headers()["content-type"]).toBe("font/woff2")
+    expect(answer.headers()["cache-control"]).toContain("immutable")
+  }
+  expect(breaches).toEqual([])
+})
+
+test("takes the scheme the app saved on this phone, and draws the pattern in the line colour", async ({ page }) => {
+  stub.state.hostHere = false
+  await page.emulateMedia({ colorScheme: "light" })
+  await page.goto(`${stub.origin(slotA)}/loader/icon.svg`)
+  await page.evaluate(() => localStorage.setItem("novadeck.theme-boot", JSON.stringify({ v: 2, scheme: "dark", theme: "coolant", schemes: ["light", "dark"] })))
+  await page.goto(`${stub.origin(slotA)}/`)
+  await expect(page.locator("html")).toHaveAttribute("data-scheme", "dark")
+  expect(await page.locator("body").evaluate((body) => getComputedStyle(body).backgroundColor)).toBe("rgb(17, 19, 22)")
+  expect(await page.locator('meta[name="theme-color"]').first().getAttribute("content")).toBe("#111316")
+  // The marks take the defs' colour, Coolant's strong line, not the ink.
+  expect(await page.locator("#pattern-mark polyline").first().evaluate((line) => getComputedStyle(line).stroke)).toBe("rgb(110, 113, 121)")
 })
 
 test("a worker that registers but doesn't take the app's page means opening a browser", async ({ page }) => {

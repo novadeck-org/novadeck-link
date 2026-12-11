@@ -40,6 +40,7 @@ const loaderPolicy = [
   "default-src 'none'",
   "script-src 'self'",
   "style-src 'self'",
+  "font-src 'self'",
   "img-src 'self' data: blob:",
   "media-src 'self' blob:",
   "connect-src 'self'",
@@ -62,6 +63,25 @@ const types = {
   css: "text/css; charset=utf-8",
   svg: "image/svg+xml",
   webmanifest: "application/manifest+json",
+  woff2: "font/woff2",
+}
+
+// The page's three fonts, subsets of the app's own (static/fonts/README.md), named by their contents
+// so a phone keeps them for good: the page and its stylesheet name them by the `@NAME@` they stand
+// for.
+const fontsOf = async () => {
+  const fonts = new Map()
+  for (const [token, name] of [["@INTER@", "Inter-loader"], ["@ARCHIVO@", "Archivo-wordmark"], ["@MONO@", "JetBrainsMono-loader"]]) {
+    const bytes = await readFile(join(root, `static/fonts/${name}.woff2`))
+    fonts.set(token, { path: `${name}-${sha256(bytes).slice(0, 12)}.woff2`, bytes })
+  }
+  return fonts
+}
+const named = (bytes, fonts) => {
+  let text = bytes.toString("utf8")
+  for (const [token, { path }] of fonts) text = text.replaceAll(token, path)
+  if (/@[A-Z]+@/.test(text)) throw new Error(`a font token is left unnamed: ${text.match(/@[A-Z]+@/)[0]}`)
+  return Buffer.from(text)
 }
 
 const bundle = async (entry, options = {}) => {
@@ -141,7 +161,8 @@ const main = async () => {
   const files = new Map()
   const put = (path, bytes, headers) => files.set(path, { bytes, headers: { ...common, ...headers } })
 
-  put("/", await readFile(join(root, "static/index.html")), {
+  const fonts = await fontsOf()
+  put("/", named(await readFile(join(root, "static/index.html")), fonts), {
     "content-type": types.html,
     "content-security-policy": loaderPolicy,
     "cross-origin-opener-policy": "same-origin",
@@ -149,10 +170,13 @@ const main = async () => {
     "permissions-policy": "camera=(self), microphone=(), geolocation=()",
     ...fresh,
   })
-  put("/loader/loader.css", await readFile(join(root, "static/loader.css")), { "content-type": types.css, ...fresh })
+  put("/loader/loader.css", named(await readFile(join(root, "static/loader.css")), fonts), { "content-type": types.css, ...fresh })
+  for (const { path, bytes } of fonts.values())
+    put(`/loader/fonts/${path}`, bytes, { "content-type": types.woff2, "cache-control": "public, max-age=31536000, immutable" })
   put("/loader/icon.svg", await readFile(join(root, "static/icon.svg")), { "content-type": types.svg, ...fresh })
   put("/loader/app.webmanifest", await readFile(join(root, "static/app.webmanifest")), { "content-type": types.webmanifest, ...fresh })
   put("/loader/loader.js", await bundle(join(root, "src/page/loader.ts")), { "content-type": types.js, ...fresh })
+  put("/loader/scheme.js", await bundle(join(root, "src/page/scheme-boot.ts"), { format: "iife" }), { "content-type": types.js, ...fresh })
   put("/loader/qr.js", await bundle(join(root, "src/page/qr.ts")), { "content-type": types.js, ...fresh })
   put("/client.js", await bundle(clientEntry()), { "content-type": types.js, ...fresh })
   if (bench) {
