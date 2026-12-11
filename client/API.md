@@ -142,9 +142,16 @@ pending, and send the code. If the pin can't be written, `signIn` closes the con
 `storage`: no key was made and the code was never sent, so the computer registered nothing and the
 same code is still good. Two things follow:
 - a computer never holds a device this browser couldn't find its way back to;
-- a device is only ever stored beside its slot's pin. A sign-in that never reached the computer (a
-  wrong link, a computer that's away, a closed page) leaves no pending key, so a slot with no pin
-  has nothing to settle.
+- a sign-in keeps a key only once its slot's pin is on disk. A sign-in that never reached the
+  computer (a wrong link, a computer that's away, a closed page) leaves no pending key, so a slot
+  with no pin has nothing to settle. (Devices are kept per origin and pins per slot, so on a
+  single-origin relay `stored` for another slot shows the origin's device with no pin.)
+
+**Only the computer's own answer about a key drops it.** `hello` is refused about a key in three
+ways: `unknown`, `refused` and `bad-proof`. Any other refusal (`error`, where the computer failed
+while looking the key up or part-way through a sign-in) says nothing of the key, which the computer
+may hold: the call throws `protocol` (`settle` answers `error`), and the pending key is kept, so
+the same code again, or the next `settle`, asks once more.
 
 ```ts
 export interface Guest {
@@ -225,8 +232,10 @@ export type Device = {
 export type Prepared = { readonly abort: () => void }   // opaque socket at `ready`
 
 export type Settled =
-  /** The computer knows this device, and it's active here: at once when it already was, else
-   *  after a `hello` with the pending key. */
+  /** A device is active here. With a pending key, the computer was asked and knows it (a `hello`),
+   *  and it's now the active one; or, beside an active key, the computer never got the pending
+   *  one, so the active key stays as it was. With no pending key the active one is answered at
+   *  once: `settle` doesn't ask the computer about it (`connect` and `bootstrap` do). */
   | { readonly outcome: "paired"; readonly device: Device }
   /** The computer answered, inside the channel, and doesn't take the pending key: it never got it
    *  (`unknown`), signed it out (`refused`), or couldn't check it (`bad-proof`). The key is dropped
@@ -236,7 +245,8 @@ export type Settled =
    *  is kept as it was: settle again later. */
   | { readonly outcome: "pending"; readonly ending: Ending }
   /** Nothing was learned, and what's stored is as it was. `kind` is a `LinkError`'s: `unpaired`
-   *  (no device here at all, so nothing to settle), `storage`, `handshake`, `aborted`. */
+   *  (no device here at all, so nothing to settle), `storage`, `handshake`, `aborted`, `protocol`
+   *  (the computer failed while looking the key up). */
   | { readonly outcome: "error"; readonly kind: LinkErrorKind; readonly ending?: Ending }
 
 export type SignInResult =
@@ -258,7 +268,7 @@ What each `LinkError` kind means, and which calls throw it:
 | `aborted` | the call's `signal` fired | `prepare`, `connect`, `signIn`, `bootstrap`, `fetchBuild` |
 | `ended` | the socket or connection ended first; `.ending` says why and what to do. A pending device whose `hello` couldn't reach the computer is kept, and `connect`/`bootstrap` throw this with that Ending. | `prepare`, `connect`, `signIn`, `bootstrap`, `fetchBuild` |
 | `handshake` | the Noise handshake failed: the relay paired this knock with a host that doesn't hold the key | `connect`, `signIn`, `bootstrap`, `fetchBuild` |
-| `protocol` | the computer's answer broke contract 2: a `hello` refused other than `unknown`/`refused` (`bootstrap`), or a manifest or file that doesn't check out (`fetchBuild`). A malformed envelope closes the connection 4006 instead (`ended`). | `bootstrap`, `fetchBuild` |
+| `protocol` | the computer's answer broke contract 2, or said only that it failed (`error`): a `hello` refused other than `unknown`/`refused` (`bootstrap`), a pending key's `hello` or a `sign-in` refused other than in the ways contract 2 names (the pending key is kept), or a manifest or file that doesn't check out (`fetchBuild`). A malformed envelope closes the connection 4006 instead (`ended`). | `connect`, `signIn`, `bootstrap`, `fetchBuild` |
 
 `settle` throws none of these: it answers. A computer that can't be reached is its `pending` (with
 the Ending), and any other `LinkError` its `error`, with the kind. `stored` throws only `storage`

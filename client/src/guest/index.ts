@@ -211,7 +211,8 @@ export const openGuest = async (options: GuestOptions): Promise<Guest> => {
  *  answers where `openGuest` can't: a slot with no pin. A store that can't be read is
  *  `LinkError("storage")`, never "nothing here". */
 export const stored = async (options: { readonly slot: string; readonly origin?: string; readonly storage?: GuestStorage }): Promise<Stored> => {
-  const origin = serializeOrigin(options.origin ?? globalThis.location.origin)
+  const given = options.origin ?? (globalThis as { location?: { origin?: string } }).location?.origin
+  const origin = given === undefined ? null : serializeOrigin(given)
   if (origin === null) throw new LinkError("bad-link")
   const storage = guarded(options.storage ?? indexedDbStorage())
   const pin = await storage.getPin(options.slot)
@@ -475,7 +476,8 @@ class GuestImpl implements Guest {
 
   /** This origin's active device, after settling a pending one with `hello`. Undefined when there's
    *  none, or the computer refused the pending one (then it's dropped). A pending device whose
-   *  `hello` couldn't reach the computer is kept for later: that throws `ended` with its Ending. */
+   *  `hello` couldn't reach the computer is kept for later: that throws `ended` with its Ending.
+   *  So is one whose `hello` the computer failed on (`protocol`). */
   async #pendingSettled(waits: Waits): Promise<DeviceRecord | undefined> {
     const { active, pending } = await this.#records()
     if (active) return active
@@ -490,15 +492,21 @@ class GuestImpl implements Guest {
   async settle(options: Waits = {}): Promise<Settled> {
     try {
       const { active, pending } = await this.#records()
-      if (active) return { outcome: "paired", device: publicDevice(active) }
-      // No device here at all: nothing to settle, which is what `unpaired` says elsewhere.
-      if (!pending) return { outcome: "error", kind: "unpaired" }
+      if (!pending) {
+        // An active key isn't asked about here: `connect` and `bootstrap` do that. And with no
+        // device at all there's nothing to settle, which is what `unpaired` says elsewhere.
+        return active ? { outcome: "paired", device: publicDevice(active) } : { outcome: "error", kind: "unpaired" }
+      }
+      // A pending key is asked about even beside an active one: a pairing again whose answer was
+      // lost may have replaced the active key on the computer already.
       const result = await this.#hello(pending, options)
       if (result.ok) return { outcome: "paired", device: publicDevice(await this.#promote(pending)) }
       // Not settled yet: the pending key is kept for the next try.
       if (result.refused === "ended") return { outcome: "pending", ending: result.ending }
       // The computer's own answer, inside the channel: it doesn't take this key.
       await this.#storage.deleteDevice(pending.id)
+      // The pairing again never reached it, so the key from before is still the phone's.
+      if (active && result.refused === "unknown") return { outcome: "paired", device: publicDevice(active) }
       return { outcome: "rejected", reason: result.refused }
     } catch (error) {
       if (!(error instanceof LinkError)) throw error
@@ -593,7 +601,11 @@ class GuestImpl implements Guest {
     const refused = answer.header["refused"]
     if (refused === "unknown") return { ok: false, refused: "unknown" }
     if (refused === "bad-proof") return { ok: false, refused: "bad-proof" }
-    return { ok: false, refused: "refused", words: typeof answer.header["words"] === "string" ? answer.header["words"] : "" }
+    if (refused === "refused") return { ok: false, refused: "refused", words: typeof answer.header["words"] === "string" ? answer.header["words"] : "" }
+    // Anything else (`error`: the computer failed while looking the key up) says nothing of the
+    // key, which the computer may well hold: a caller that dropped it here would leave a device
+    // on the computer that this phone could never open again.
+    throw new LinkError("protocol")
   }
 
   async signIn(options: {
@@ -704,7 +716,10 @@ class GuestImpl implements Guest {
     if (answer.header["ok"] === true) return { ok: true, device: publicDevice(pending) }
     const refused = answer.header["refused"]
     if (refused === "code" || refused === "known-key" || refused === "bad-proof") return { ok: false, reason: refused }
-    return { ok: false, reason: "refused", words: typeof answer.header["words"] === "string" ? answer.header["words"] : "" }
+    if (refused === "refused") return { ok: false, reason: "refused", words: typeof answer.header["words"] === "string" ? answer.header["words"] : "" }
+    // `error` and the like: the computer failed part-way, and may have registered the key before
+    // it did. The key stays pending, so the same code again asks with `hello` first.
+    throw new LinkError("protocol")
   }
 
   async bootstrap(options: { readonly prepared?: Prepared } & Waits = {}): Promise<BootstrapSession> {
