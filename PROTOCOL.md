@@ -627,6 +627,8 @@ Common to all three:
   `503 unconfigured`. That matters because on a single-layout relay the first host admitted takes the
   relay (§1.9).
 - **Choose a build policy.** An owner relay can serve unsigned source builds with `any`.
+  In that mode a structurally valid signed envelope with no matching configured key is treated
+  as unsigned. Release and key-list modes require a valid signature from an allowed key.
   An open relay serving official releases uses `release` with its approved signing keys.
   Supply the same complete JSON on every deployment. For the examples below, set and export
   `RELAY_POLICY` from the repository root, preserving the file's final newline:

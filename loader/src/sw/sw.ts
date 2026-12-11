@@ -20,6 +20,7 @@ const updateInterval = 5 * 60_000
 export const buildCache = (id: string): string => `nd-build-${id}`
 
 type BuildRecord = {
+  // Classification under the last policy that verified the envelope, never proof of a signature.
   readonly signed: boolean
   readonly envelope?: SignedEnvelope
   readonly manifest?: unknown
@@ -54,11 +55,9 @@ const serial = <T>(run: () => Promise<T>): Promise<T> => {
 const verify = async (record: BuildRecord): Promise<{ id: string; manifest: Manifest; signed: boolean }> => {
   if (!object(record) || typeof record.signed !== "boolean") return invalid()
   if (record.envelope !== undefined) {
-    const result = await verifySigned(record.envelope, policy, __VIEWER_FRAMES__)
-    if (result.signed !== record.signed) return invalid()
-    return result
+    return verifySigned(record.envelope, policy, __VIEWER_FRAMES__)
   }
-  if (record.signed || policy.mode !== "any") throw new Error("policy")
+  if (policy.mode !== "any") throw new Error("policy")
   const manifest = readManifest(record.manifest)
   if (typeof manifest === "string") return invalid()
   if (manifest.viewerFrame !== undefined && !__VIEWER_FRAMES__.includes(manifest.viewerFrame)) throw new Error("policy")
@@ -99,7 +98,7 @@ const load = async (again = false, preserve?: string): Promise<Kept> => {
             if (!idOk(id)) continue
             const result = await verify(record as BuildRecord)
             if (result.id !== id) continue
-            builds[id] = record as BuildRecord
+            builds[id] = { ...record as BuildRecord, signed: result.signed }
             trusted.set(id, result.manifest)
           } catch {
             // A withdrawn or changed envelope cannot authorise its cache, even on a cold start.
@@ -259,7 +258,7 @@ const activate = async (message: Extract<ToWorker, { type: "activate" }>): Promi
       (message.boundSlot !== null && typeof message.boundSlot !== "string")) return refusal("invalid")
   const state = await load(false, message.id)
   const record: BuildRecord = message.signed === undefined ? { signed: false, manifest: message.manifest } :
-    { signed: message.signed.signature !== undefined, envelope: message.signed }
+    { signed: false, envelope: message.signed }
   const result = await verify(record)
   if (result.id !== message.id) return refusal("invalid")
   const cache = await caches.open(buildCache(message.id))
@@ -273,7 +272,7 @@ const activate = async (message: Extract<ToWorker, { type: "activate" }>): Promi
   }
   trusted.set(message.id, result.manifest)
   const kept = await prune({ ...state, mode: message.mode, boundSlot: message.boundSlot, current: message.id,
-    builds: { ...state.builds, [message.id]: record.envelope === undefined ? { signed: false, manifest: result.manifest } : record } })
+    builds: { ...state.builds, [message.id]: record.envelope === undefined ? { signed: false, manifest: result.manifest } : { ...record, signed: result.signed } } })
   await save(kept)
   await sweep(kept.builds, Object.keys(state.builds))
   return { type: "activated", id: message.id }

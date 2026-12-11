@@ -49,7 +49,9 @@ self-contained throughput page (`client/bench/dist/bench.html`, from `pnpm -C cl
 
 - The worker verifies the statement, signature, manifest digest, version floor and revocations
   before the first file request. Activation repeats verification under its active policy and checks
-  every file. An `any` relay also accepts structurally valid unsigned builds and legacy manifests.
+  every file. An `any` relay accepts structurally valid unsigned builds and legacy manifests.
+  A 64-byte signature with no match among its configured keys is treated as unsigned in `any`
+  mode. Release and key-list policies require a matching signature.
 - The worker stores format-2 records in Cache Storage and keeps verified manifests in memory.
   Each response uses the exact buffer it just hashed. The served CSP adds a restriction on
   connections and disables form submission and framing alongside the signed policy.
