@@ -325,9 +325,9 @@ const refresh = async (where: Where, client: GuestModule, guest: Guest, worker: 
       try {
         const registration = await navigator.serviceWorker.getRegistration("/app/")
         const active = registration?.active
-        if (!active) return false
+        if (!active || active.scriptURL !== new URL("/sw.js", location.href).href) return false
         const current = await statusOf(active)
-        return registration.active === active && active.state === "activated" &&
+        return registration.active === active && current.revision >= state.revision &&
           current.current === state.current && fits(where, current)
       } catch { return false }
     }

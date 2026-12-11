@@ -43,21 +43,6 @@ export function ensureWorker(revision: number): Promise<{ worker: ServiceWorker;
     }, 10_000)
     const stop = () => { clearTimeout(deadline); listeners.abort() }
     const expected = new URL("/sw.js", location.href).href
-    const seen = new Set<ServiceWorker>()
-    async function check(worker: ServiceWorker | null) {
-      if (!worker || worker.scriptURL !== expected || signal.aborted || seen.has(worker)) return
-      seen.add(worker)
-      const inspect = async () => {
-        if (worker.state !== "activated" || signal.aborted) return
-        const state = await statusOf(worker).catch(() => undefined)
-        if (!signal.aborted && state && state.revision >= revision && worker.state === "activated") {
-          stop()
-          resolve({ worker, state })
-        }
-      }
-      worker.addEventListener("statechange", inspect, { signal })
-      await inspect()
-    }
     const getRegistration = async () => {
       const existing = await navigator.serviceWorker.getRegistration("/app/")
       if (existing?.scope === new URL("/app/", location.href).href &&
@@ -67,10 +52,26 @@ export function ensureWorker(revision: number): Promise<{ worker: ServiceWorker;
     void getRegistration().then(registration => {
       if (signal.aborted) return
       if (!registration) throw new Error("service worker registration is unavailable")
-      const watch = () => {
-        void check(registration.installing)
-        void check(registration.waiting)
-        void check(registration.active)
+      const watched = new Set<ServiceWorker>()
+      const pending = new Set<ServiceWorker>()
+      const watch = async () => {
+        if (signal.aborted) return
+        for (const candidate of [registration.installing, registration.waiting, registration.active]) {
+          if (!candidate || watched.has(candidate)) continue
+          watched.add(candidate)
+          candidate.addEventListener("statechange", watch, { signal })
+        }
+        const worker = registration.active
+        if (!worker || worker.scriptURL !== expected || pending.has(worker)) return
+        // WebKit can leave the window's wrapper in "activating". The active worker answers
+        // status through the same queue as adoption, after claim and window navigation finish.
+        pending.add(worker)
+        const state = await statusOf(worker).catch(() => undefined)
+        pending.delete(worker)
+        if (!signal.aborted && state && state.revision >= revision && registration.active === worker) {
+          stop()
+          resolve({ worker, state })
+        }
       }
       registration.addEventListener("updatefound", watch, { signal })
       navigator.serviceWorker.addEventListener("controllerchange", watch, { signal })

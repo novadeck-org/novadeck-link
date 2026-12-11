@@ -805,6 +805,15 @@ test("a returning loader can check the installed worker without registering it a
   await expectApp(page)
 })
 
+test("a returning loader accepts current status when the window still reports activating", async ({ page }) => {
+  await pairA(page)
+  await page.addInitScript(() => {
+    Object.defineProperty(ServiceWorker.prototype, "state", { get: () => "activating" })
+  })
+  await page.goto(`${stub.origin(slotA)}/`)
+  await expectApp(page)
+})
+
 test("a worker below the relay revision times out before a pairing or file request", async ({ page }) => {
   await page.route("**/version", async route => {
     const response = await route.fetch()
