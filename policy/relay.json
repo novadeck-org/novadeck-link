@@ -1,8 +1,18 @@
 {
   "format": 1,
-  "revision": 1,
+  "revision": 2,
   "mode": "any",
-  "keys": [],
+  "keys": [
+    {
+      "id": "novadeck-release-2026-12",
+      "jwk": {
+        "kty": "EC",
+        "crv": "P-256",
+        "x": "NiBqrJ4bMkQKqT1-nOlXDXO7okMBNmFr9a_VnEZw9MQ",
+        "y": "SImw3YnnofesfvRdjcjhuya-FOkSTuFxsrxTiDQLNhM"
+      }
+    }
+  ],
   "floor": "0.0.0",
   "revoked": []
 }
