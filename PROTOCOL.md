@@ -968,7 +968,7 @@ doesn't know closes nothing. A fifth is refused **`4001 device-limit`**, never d
 ## 2.10 Bootstrap (mode `bootstrap`)
 
 Request and response, each **one binary data message**: `u32` header length, a UTF-8 JSON header
-(at most 64 KiB), then a body (only `page.file`'s and `page.manifest`'s answers have one). Every header has a numeric `id`;
+(at most 64 KiB), then a body (for `page.file`, `page.manifest` and `page.signed` answers). Every header has a numeric `id`;
 an answer carries its request's `id`. Requests may overlap once the connection is bound; before
 that, a guest sends one request and waits for its answer (see "One attempt before binding").
 
@@ -976,7 +976,8 @@ that, a guest sends one request and waits for its answer (see "One attempt befor
 | --- | --- | --- |
 | `hello` | `device`, `signature` (over `"bootstrap" || h`) | `{ok: true}` · `{refused: "unknown"}` · `{refused: "refused", words}` · `{refused: "bad-proof"}` |
 | `sign-in` | `code`, `name`, `publicKey` (base64url, 65 bytes), `signature` (over `"sign-in" || h`), optional `replaces {device, signature}` | `{ok: true, device}` · `{refused: "bad-proof" \| "known-key" \| "code"}` · `{refused: "refused", words}` |
-| `page.manifest` | — | `{ok: true, size}` + the manifest's UTF-8 JSON as the body, at most 4 MiB (`size` is its length) · `{refused: "error"}` when larger |
+| `page.signed` | — | `{ok: true, size}` + UTF-8 JSON with base64 `statement`, `manifest`, and optional `signature`. Together their decoded bytes total at most 4 MiB. A legacy host answers `{refused: "unknown-op"}` and keeps the bound connection. |
+| `page.manifest` | — | `{ok: true, size}` + the manifest's UTF-8 JSON as the body, at most 4 MiB (`size` is its length) · `{refused: "error"}` when larger · `{refused: "retired"}` after retirement |
 | `page.file` | `path` | `{ok: true, size}` + the file's bytes as the body · `{refused: "not-found"}` |
 | `sign-out` | — | `{ok: true}` once the computer has signed the device out (`{refused: "error"}` where it couldn't, then `1000 error`; one at a time), then the connection closes `4002 signed-out` |
 
@@ -999,8 +1000,13 @@ message), a path empty, over 1024 characters or listed twice, or a `sha256` that
   `hello` or `sign-in` while one is pending) is written, and then the host closes the connection
   `1000 refused`; it reads nothing more from it. A guest opens a new connection for its next
   attempt (as the library's does). A bound connection's refusals leave it open.
+- On a signed build fetch, the SHA-256 of the statement bytes selects the build for all
+  `page.file` requests on that connection. Each request names the manifest's logical path.
+  An API 1 guest with an `onManifest` hook awaits it before requesting files. An old host's
+  `unknown-op` passes `null` to the hook, so relay policy decides whether the guest may
+  request the legacy manifest.
 - **Binding:** only a connection bound to a device, by `hello` or a successful `sign-in`, may call
-  `page.manifest`, `page.file` or `sign-out` (else `{refused: "unbound"}`). A second `hello` or
+  `page.signed`, `page.manifest`, `page.file` or `sign-out` (else `{refused: "unbound"}`). A second `hello` or
   `sign-in` on a bound connection: `{refused: "bound"}`. Revoking the device ends the connection.
 - Unknown `op`: `{refused: "unknown-op"}`. A handler failure: `{refused: "error"}`.
 

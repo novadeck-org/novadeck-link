@@ -101,8 +101,8 @@ console.log("ok node: each entry imports by name with exactly its exports; deep 
 // ── 4. Types, as a consumer's TypeScript resolves them ──────────────────────────────────────────
 writeFileSync(join(project, "consumer.ts"), `
 import { Close, adviseClose, b64u, type Ending } from "@novadeck/link-client"
-import { createHost, generateHostKey, wsDial, type Host, type HostEvent, type HostOptions, type WsClass } from "@novadeck/link-client/host"
-import { LinkError, memoryStorage, openGuest, type Guest, type GuestOptions, type GuestStorage, type WebSocketLike, type WireConnection } from "@novadeck/link-client/guest"
+import { createHost, generateHostKey, wsDial, type Host, type HostEvent, type HostOptions, type SignedBuild, type WsClass } from "@novadeck/link-client/host"
+import { LinkError, memoryStorage, openGuest, type Guest, type GuestOptions, type GuestStorage, type SignedEnvelope, type WebSocketLike, type WireConnection } from "@novadeck/link-client/guest"
 // @ts-expect-error: only the three entries are exported
 import "@novadeck/link-client/dist/noise.js"
 
@@ -112,6 +112,13 @@ export const storage: GuestStorage = memoryStorage()
 export const made = (options: HostOptions): Host => createHost(options)
 export const dial = (ws: WsClass) => wsDial(ws)
 export const open = (options: GuestOptions): Promise<Guest> => openGuest(options)
+export const signedBytes: SignedBuild = { statement: new Uint8Array(), manifest: new Uint8Array() }
+export const signedEnvelope: SignedEnvelope = { statement: "", manifest: "" }
+export const signedHandler: NonNullable<HostOptions["bootstrap"]["signed"]> = () => signedBytes
+export const buildFiles = (guest: Guest) => guest.fetchBuild({ onManifest: async envelope => {
+  const checked: SignedEnvelope | null = envelope
+  void checked
+} })
 export const kind = (e: unknown) => (e instanceof LinkError ? e.kind : null)
 export type Seen = [HostEvent, WebSocketLike, WireConnection]
 `)

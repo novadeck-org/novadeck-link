@@ -69,6 +69,11 @@ try {
   assert.deepEqual(reloaded, { ids: [paired.device], key, pinned: true, version: 1, expectedVersion: 1 })
   console.log("ok reload: the same key survives a reload and still signs")
 
+  const signed = await run("signed") as { checked: boolean; fileBeforeHook: boolean; files: number; id: string }
+  assert.deepEqual({ ...signed, id: undefined }, { checked: true, fileBeforeHook: false, files: 2, id: undefined })
+  assert.match(signed.id, /^[0-9a-f]{64}$/)
+  console.log("ok signed: exact envelope bytes, awaited preflight and statement-derived build id")
+
   assert.deepEqual(await run("wipe"), { left: [] })
   console.log("ok wipe: deleteStorage removes the database")
   assert.deepEqual(errors, [])

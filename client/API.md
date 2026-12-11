@@ -170,6 +170,7 @@ export interface Guest {
   fetchBuild(options?: Waits & {
     readonly have?: (file: ManifestFile) => boolean | Promise<boolean>
     readonly onProgress?: (done: number, total: number) => void
+    readonly onManifest?: (signed: SignedEnvelope | null) => void | Promise<void>
   }): Promise<Build>
 
   /** Delete this origin's device and pin (rebind cleanup). The loader deletes the rest. */
@@ -219,6 +220,7 @@ What each `LinkError` kind means, and which calls throw it:
 | `aborted` | the call's `signal` fired | `prepare`, `connect`, `signIn`, `settle`, `bootstrap`, `fetchBuild` |
 | `ended` | the socket or connection ended first; `.ending` says why and what to do. A pending device whose `hello` couldn't reach the computer is kept, and `connect`/`bootstrap` throw this with that Ending. | `prepare`, `connect`, `signIn`, `settle`, `bootstrap`, `fetchBuild` |
 | `handshake` | the Noise handshake failed: the relay paired this knock with a host that doesn't hold the key | `connect`, `signIn`, `settle`, `bootstrap`, `fetchBuild` |
+| `retired` | the host retired the legacy `page.manifest` operation | `fetchBuild`, `BootstrapSession.manifest` |
 | `protocol` | the computer's answer broke contract 2: a `hello` refused other than `unknown`/`refused` (`bootstrap`), or a manifest or file that doesn't check out (`fetchBuild`). A malformed envelope closes the connection 4006 instead (`ended`). | `bootstrap`, `fetchBuild` |
 
 `settle` returns null rather than throwing `ended` when the computer can't be reached. `signOut`
@@ -288,6 +290,8 @@ export interface BootstrapSession {
   readonly deviceId: string
   /** The computer's manifest, checked as `fetchBuild` says (limits, paths, hashes); else `protocol`. */
   manifest(): Promise<Manifest>
+  /** Exact signed bytes as base64. null means this host answered unknown-op. */
+  signed(): Promise<SignedEnvelope | null>
   file(path: string): Promise<Uint8Array>
   close(): void
   readonly ended: Promise<Ending>
@@ -304,11 +308,30 @@ export type ManifestFile = {
   readonly sha256: string                   // hex
   readonly headers: Readonly<Record<string, string>>  // as servePage would set them
 }
+export type SignedEnvelope = {
+  readonly statement: string                // standard base64 of exact statement bytes
+  readonly manifest: string                 // standard base64 of exact manifest bytes
+  readonly signature?: string               // standard base64, optional for source builds
+}
 export type Build = {
+  readonly signed?: SignedEnvelope
   readonly manifest: Manifest
   readonly files: ReadonlyMap<string, Uint8Array>     // only those fetched (not `have`)
 }
 ```
+
+With `onManifest`, `fetchBuild` first requests `page.signed`. The hook receives its exact bytes as
+base64 and must resolve before any file is requested. A rejected hook stops the transfer. When the
+host answers `unknown-op`, the hook receives `null` before the legacy manifest request, allowing the
+loader to refuse that fallback under its relay policy. Other refusals and malformed signed answers
+throw `protocol`. Without a hook, callers use `page.manifest` as before. A retired legacy operation
+throws `LinkError` with kind `retired`. API version remains 1. The parsed signed manifest's `build`
+field is the SHA-256 of the statement bytes, replacing any build claim in that manifest. The raw
+signed bytes remain available in `Build.signed`.
+
+The statement, manifest and optional signature together may contain at most 4 MiB of decoded bytes.
+The signature is optional for source builds. The client preserves the envelope and leaves signature,
+statement and relay-policy verification to the hook and worker.
 
 The manifest's shape is the host's and the loader's to agree on; the library only requires
 `files[].path`, `size` and `sha256`, and passes the rest through.
@@ -481,15 +504,22 @@ export type BootstrapHandlers = {
    *  whose old device that sign-in has since revoked, is told `known-key` and not `bad-proof`.
    *  No refusal may spend the code. */
   signIn(request: SignInRequest): SignInAnswer | Promise<SignInAnswer>
-  manifest(deviceId: string): Manifest | Promise<Manifest>
+  manifest(deviceId: string): Manifest | { refused: "retired" } | Promise<Manifest | { refused: "retired" }>
+  signed?(deviceId: string): SignedBuild | Promise<SignedBuild>
   /** Real paths, no hidden files: the runner's own file serving. Undefined → not found. */
-  file(deviceId: string, path: string): Uint8Array | undefined | Promise<Uint8Array | undefined>
+  file(deviceId: string, path: string, buildId?: string): Uint8Array | undefined | Promise<Uint8Array | undefined>
   /** Revoke this device, committed by the time it returns: only then does the library answer
    *  `ok`, the computer's word in the channel that the device is out, and close this connection
    *  with 4002 `signed-out` once that's written. A throw answers `{refused: "error"}` and closes
    *  the connection `1000 error` (the device may be out all the same). The runner
    *  ends the device's other connections with `closeDevice`, which leaves this one to answer. */
   signOut(deviceId: string): void | Promise<void>
+}
+
+export type SignedBuild = {
+  readonly statement: Uint8Array
+  readonly manifest: Uint8Array
+  readonly signature?: Uint8Array
 }
 
 export type DeviceAnswer =
@@ -515,6 +545,13 @@ export type SignInAnswer =
   | { readonly refused: "known-key" | "code" | "bad-proof" }
   | { readonly refused: "refused"; readonly words: string }
 ```
+
+For `page.signed`, the host library takes one snapshot per bootstrap connection and computes the
+build id as SHA-256 of the statement bytes. Later `page.file` calls pass that id as the handler's
+third argument, so the runner can keep serving the selected build if its current folder changes.
+A connection using the legacy manifest passes `undefined`. Omitting `signed` answers `unknown-op`
+and keeps the bound connection open. The raw-byte bound is checked before base64 encoding.
+
 
 Only a connection bound by `hello` or a successful `sign-in` reaches `manifest`, `file` and
 `signOut`; the library refuses the rest.
