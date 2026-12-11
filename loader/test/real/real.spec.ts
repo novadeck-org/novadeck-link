@@ -105,6 +105,25 @@ test("a sign-in whose answer was lost: the next open, with no link, settles it a
   expect((await kept(page)).devices).toEqual([{ id: registered, state: "active" }])
 })
 
+test("a pending key and a new link whose code is no good: the key is asked about first, and the phone is paired as that device", async ({ page }) => {
+  const before = new Set(host.state.devices.keys())
+  host.state.loseAnswer = true
+  await page.goto(host.invite().link)
+  await expect(page.getByRole("button", { name: "Try again" })).toBeVisible({ timeout: 20_000 })
+  const [registered] = newDevices(before)
+  expect(await kept(page)).toEqual({ devices: [{ id: registered, state: "pending" }], pins: 1 })
+  // The real client drops a pending key unasked when a new code comes. With a spent one, that
+  // left nothing here and `/?unpaired`, for a phone whose key the computer holds.
+  const spent = host.invite().code
+  host.state.codes.delete(spent)
+  const seen = addresses(page)
+  await page.goto(`${host.origin}/#t1.${host.hostKey}.${spent}`)
+  await expectApp(page)
+  expect(seen).toContain("/?paired")
+  expect(seen).not.toContain("/?unpaired")
+  expect(newDevices(before), "the same device, and no second one").toEqual([registered])
+})
+
 test("a connection lost while settling keeps the pending key: the open after that recovers the same device", async ({ page }) => {
   const before = new Set(host.state.devices.keys())
   host.state.loseAnswer = true

@@ -73,6 +73,8 @@ export const startStub = async () => {
     filesDown: false,
     // The next sign-in is registered, and its answer never reaches the phone.
     loseAnswer: false,
+    // How many `hello`s get no answer: the connection ends first.
+    dropHellos: 0,
     codes: new Set(["GOODCODE00000000"]),
     devices: new Set(),
     build: appBuild("build-1"),
@@ -150,7 +152,13 @@ export const startStub = async () => {
         }
         return json(res, 200, { ok: true, id })
       }
-      if (what === "hello") return json(res, 200, { ok: state.devices.has((await bodyOf(req)).id) })
+      if (what === "hello") {
+        if (state.dropHellos > 0) {
+          state.dropHellos -= 1
+          return json(res, 200, { ok: false, lost: true })
+        }
+        return json(res, 200, { ok: state.devices.has((await bodyOf(req)).id) })
+      }
       if (what === "manifest") return json(res, 200, state.build.manifest)
       if (what === "file") {
         if (state.filesDown) {

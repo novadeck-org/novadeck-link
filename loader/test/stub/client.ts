@@ -104,7 +104,13 @@ export async function openGuest(options: { slot: string; origin?: string; hostKe
     if (!answer.ok) throw new LinkError("ended", { code: 4002, reason: "unknown-phone", advice: "not-this-relay" })
     if (!(await get(`pin:${slot}`))) await set(`pin:${slot}`, hostKey)
   }
-  const device = () => get<{ id: string; state: "active" | "pending"; name: string; createdAt: number }>("device").then((d) => d ?? null)
+  const device = () => get<{ id: string; state: "active" | "pending"; name: string; createdAt: number; code?: string }>("device").then((d) => d ?? null)
+  /** Whether the computer holds the key; a `hello` whose answer never came ends the connection. */
+  const hello = async (id: string, signal?: AbortSignal): Promise<boolean> => {
+    const answer = (await (await call("hello", { id }, signal)).json()) as { ok: boolean; lost?: boolean }
+    if (answer.lost) throw new LinkError("ended", { code: 4008, reason: "lost", advice: "reconnect" })
+    return answer.ok
+  }
   return {
     slot,
     origin: options.origin ?? location.origin,
@@ -113,14 +119,28 @@ export async function openGuest(options: { slot: string; origin?: string; hostKe
     },
     device,
     async signIn(o: { code: string; name: string; signal?: AbortSignal; onState?: (s: State) => void }) {
+      // As the real guest: a pending key for this same code is asked about first, and a new
+      // code drops a pending key unasked, since a fresh code gets a fresh key.
+      const earlier = await device()
+      if (earlier?.state === "pending" && earlier.code === o.code) {
+        await prepare(o.signal, o.onState)
+        await handshake(o.signal)
+        if (await hello(earlier.id, o.signal)) {
+          const active = { ...earlier, state: "active" as const }
+          await set("device", active)
+          return { ok: true, device: active }
+        }
+      } else if (earlier?.state === "pending") await drop("device")
       await prepare(o.signal, o.onState)
       await handshake(o.signal)
       const answer = (await (await call("sign-in", { code: o.code, name: o.name }, o.signal)).json()) as { ok: boolean; reason?: string; id?: string; lost?: boolean }
       // The computer registered the key, and its answer never came: the key stays pending.
       if (answer.lost) {
-        await set("device", { id: answer.id!, state: "pending" as const, name: o.name, createdAt: Date.now() })
+        await set("device", { id: answer.id!, state: "pending" as const, name: o.name, createdAt: Date.now(), code: o.code })
         throw new LinkError("ended", { code: 4008, reason: "lost", advice: "reconnect" })
       }
+      // A refused code's key is dropped.
+      if (!answer.ok && (await device())?.state === "pending") await drop("device")
       if (!answer.ok) return { ok: false, reason: answer.reason ?? "code" }
       const made = { id: answer.id!, state: "active" as const, name: o.name, createdAt: Date.now() }
       await set("device", made)
@@ -134,8 +154,7 @@ export async function openGuest(options: { slot: string; origin?: string; hostKe
         if (mine.state === "active") return { outcome: "paired" as const, device: mine }
         await prepare(o.signal, o.onState)
         await handshake(o.signal)
-        const hello = (await (await call("hello", { id: mine.id }, o.signal)).json()) as { ok: boolean }
-        if (!hello.ok) {
+        if (!(await hello(mine.id, o.signal))) {
           await drop("device")
           return { outcome: "rejected" as const, reason: "unknown" as const }
         }

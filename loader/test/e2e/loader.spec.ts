@@ -46,6 +46,7 @@ test.beforeEach(() => {
     channels: undefined,
     filesDown: false,
     loseAnswer: false,
+    dropHellos: 0,
     build: appBuild("build-1"),
     requests: [],
   })
@@ -511,6 +512,58 @@ test.describe("the address says what became of pairing", () => {
     expect(await clientRecords(page)).toEqual([`pin:${slotA}`])
   })
 
+  test("a pending key and a new link: the key is asked about before the new code is spent, and the computer holds it", async ({ page }) => {
+    await pairWithLostAnswer(page)
+    const [registered] = [...(stub.state.devices as Set<string>)]
+    // A link whose code is no good: without the question first, sign-in would drop the pending
+    // key unasked and then say `unpaired` for a phone the computer holds a key for.
+    const seen = addresses(page)
+    await page.goto(linkFor(stub.origin(slotA), hostKeyA, "SPENTCODE0000000"))
+    await expectApp(page)
+    expect(seen).toContain("/?paired")
+    expect(seen).not.toContain("/?unpaired")
+    expect([...(stub.state.devices as Set<string>)], "the same key, and no second one").toEqual([registered])
+  })
+
+  test("a pending key that isn't answered for, then a refused code: nothing is said, since the computer may hold the key", async ({ page }) => {
+    await pairWithLostAnswer(page)
+    stub.state.dropHellos = 1
+    const seen = addresses(page)
+    await page.goto(linkFor(stub.origin(slotA), hostKeyA, "SPENTCODE0000000"))
+    await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+    await expect(screen(page)).toContainText("already used or has expired")
+    expect(address(page)).toBe("/")
+    expect(seen).not.toContain("/?unpaired")
+  })
+
+  test("a relay's own close while a pending key is asked about (4002) says nothing, and keeps the key", async ({ page }) => {
+    await pairWithLostAnswer(page)
+    // Any relay can close a socket this way: it isn't the computer's answer.
+    stub.state.close = { code: 4002, reason: "unknown-phone", advice: "unpaired" }
+    const seen = addresses(page)
+    await page.goto(`${stub.origin(slotA)}/`)
+    await expect(screen(page)).toHaveAttribute("data-screen", "unknown-phone")
+    expect(address(page)).toBe("/")
+    expect(seen).not.toContain("/?unpaired")
+    expect((await clientRecords(page)).sort()).toEqual(["device", `pin:${slotA}`])
+    stub.state.close = undefined
+    await page.getByRole("button", { name: "Try again" }).click()
+    await expectApp(page)
+  })
+
+  test("after `/?unpaired`, a new try on the same page clears it: the address never says more than the try under way", async ({ page }) => {
+    await page.goto(linkFor(stub.origin(slotA), hostKeyA, "SPENTCODE0000000"))
+    await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+    expect(address(page)).toBe("/?unpaired")
+    stub.state.hostHere = false
+    await page.getByRole("button", { name: "Paste a pairing link" }).click()
+    await page.locator("textarea").fill(linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+    await expect(screen(page)).toHaveAttribute("data-screen", "waiting")
+    expect(address(page), "the new try isn't over").toBe("/")
+    stub.state.hostHere = true
+    await expectApp(page)
+  })
+
   test("a failed pairing again on a paired phone never says `unpaired`: it's still paired", async ({ page }) => {
     await pairA(page)
     await page.goto(linkFor(stub.origin(slotA), hostKeyA, "SPENTCODE0000000"))
@@ -825,6 +878,8 @@ test.describe("single origin", () => {
     // The old build is gone, and so are the device and the pin: scanning shows, and B pairs.
     expect((await page.evaluate(() => caches.keys())).some((name) => name.startsWith("nd-build-"))).toBe(false)
     expect(await clientRecords(page)).toEqual([])
+    // Nothing is held now, but on the relay's word alone: that's not `unpaired`.
+    expect(`${new URL(page.url()).pathname}${new URL(page.url()).search}`).toBe("/")
     await page.goto(linkFor(stub.origin(null), hostKeyB, stub.code()))
     await expectApp(page)
   })

@@ -226,6 +226,8 @@ const scan = (where: Where, client: GuestModule, worker: ServiceWorker, state: W
 }
 
 const pair = async (where: Where, client: GuestModule, worker: ServiceWorker, state: WorkerState, pairing: Pairing): Promise<void> => {
+  // A new try: what an earlier one on this page came to (a refused code's `unpaired`) isn't its.
+  mark(null)
   let guest: Guest
   try {
     guest = await client.openGuest({ slot: where.slot, origin: location.origin, hostKey: pairing.hostKey })
@@ -242,24 +244,42 @@ const pair = async (where: Where, client: GuestModule, worker: ServiceWorker, st
   const aborter = new AbortController()
   const cancel: Action = { label: "Cancel", run: () => aborter.abort() }
   show({ id: "pairing", title: "Pairing…", busy: true, actions: [cancel] })
+  const onState = (step: string): void => {
+    if (step === "waiting")
+      show({
+        id: "waiting",
+        title: "Waiting for your computer",
+        busy: true,
+        lines: ["It isn't connected to the relay right now. Make sure Novadeck is running on it and it's awake.", "This page keeps waiting."],
+        actions: [cancel],
+      })
+    else if (step === "ready") show({ id: "pairing", title: "Pairing…", busy: true, actions: [cancel] })
+  }
+  // A key from an earlier try that was never answered for: the computer may hold it, and a
+  // sign-in with a new code drops it unasked. So it's asked about first. Known, the phone is
+  // paired with no code spent. Not answered for, the try goes on, but whatever comes of it can't
+  // say this phone holds nothing the computer took.
+  let unsettled = false
+  let earlier
+  try {
+    earlier = await guest.device()
+  } catch {
+    return storageTrouble("storage", { label: "Try again", primary: true, run: () => void pair(where, client, worker, state, pairing) })
+  }
+  if (earlier?.state === "pending") {
+    const settled = await settle(guest, { signal: aborter.signal, onState })
+    if (aborter.signal.aborted) return scan(where, client, worker, state)
+    if (settled.outcome === "paired") {
+      mark("paired")
+      void navigator.storage?.persist?.().catch(() => false)
+      return refresh(where, client, guest, worker, state, true)
+    }
+    unsettled = settled.outcome !== "rejected"
+    show({ id: "pairing", title: "Pairing…", busy: true, actions: [cancel] })
+  }
   let result
   try {
-    result = await guest.signIn({
-      code: pairing.code,
-      name: deviceName(),
-      signal: aborter.signal,
-      onState: (step) => {
-        if (step === "waiting")
-          show({
-            id: "waiting",
-            title: "Waiting for your computer",
-            busy: true,
-            lines: ["It isn't connected to the relay right now. Make sure Novadeck is running on it and it's awake.", "This page keeps waiting."],
-            actions: [cancel],
-          })
-        else if (step === "ready") show({ id: "pairing", title: "Pairing…", busy: true, actions: [cancel] })
-      },
-    })
+    result = await guest.signIn({ code: pairing.code, name: deviceName(), signal: aborter.signal, onState })
   } catch (error) {
     const { kind, ending } = linkErrorOf(error)
     if (kind === "aborted") return scan(where, client, worker, state)
@@ -279,8 +299,10 @@ const pair = async (where: Where, client: GuestModule, worker: ServiceWorker, st
   if (!result.ok) {
     // The computer answered, and didn't take the code: this try is over, and the key made for it
     // is gone. A phone that was paired before still holds its own key, and stays paired.
+    // `known-key` isn't said to be the end: the computer said it holds the key, then that it
+    // doesn't. Nor is a try that began with a key the computer never answered for.
     const kept = await guest.device().catch(() => undefined)
-    if (kept === null) mark("unpaired")
+    if (kept === null && !unsettled && result.reason !== "known-key") mark("unpaired")
     else if (kept?.state === "active") mark("paired")
     const words =
       result.reason === "refused"
@@ -425,9 +447,13 @@ const rejectedWords: Record<"unknown" | "refused" | "bad-proof", string> = {
 }
 
 let started = 0
+// The wait of a run that's settling a pending key: a newer run lets go of it.
+let settling: AbortController | undefined
 
 export const start = async (options: { readonly scan?: boolean } = {}): Promise<void> => {
   const run = ++started
+  settling?.abort()
+  settling = undefined
   // A mark from an earlier try on this page says nothing about this one.
   mark(null)
   show({ id: "checking", title: "Connecting to the relay…", busy: true })
@@ -475,7 +501,9 @@ export const start = async (options: { readonly scan?: boolean } = {}): Promise<
   // (or a new slot after "Forget every phone"): what the origin holds is the old one's, and goes.
   // Never keyed on a marker kept on the origin, which the old computer's build can rewrite; a pin
   // for the new slot needs the new computer's key, from its QR code.
+  let cleared = false
   if (mode === "single" && (await holdsData(state.current)) && !(await pinned(client, slot))) {
+    cleared = true
     // Said only when it takes a while: an origin left with an empty database (an earlier visit
     // that didn't pair) clears at once.
     const saying = setTimeout(() => show({ id: "clearing", title: "Clearing the old computer's data…", busy: true }), 400)
@@ -498,8 +526,12 @@ export const start = async (options: { readonly scan?: boolean } = {}): Promise<
   } catch (error) {
     const { kind } = linkErrorOf(error)
     if (kind === "unpaired") {
-      // Opened with no link, and nothing here to go by: no invite ever reached a computer.
-      if (!visit.pairing && (await holdsNothing(client, slot))) mark("unpaired")
+      // Opened with no link, and nothing here to go by: no invite ever reached a computer. Not
+      // when this visit just cleared the origin on the relay's word that it serves another
+      // computer: then it's the relay, which isn't trusted, that says nothing is held.
+      const nothing = !visit.pairing && !cleared && (await holdsNothing(client, slot))
+      if (run !== started) return
+      if (nothing) mark("unpaired")
       return scan(where, client, worker, state)
     }
     return storageTrouble(kind, again())
@@ -516,10 +548,11 @@ export const start = async (options: { readonly scan?: boolean } = {}): Promise<
     // The relay holds a knock for a computer that's away, for minutes: the page says so, and
     // pairing anew is one tap away, which lets go of the wait.
     const aborter = new AbortController()
+    settling = aborter
     const settled = await settle(guest, {
       signal: aborter.signal,
       onState: (step) => {
-        if (step === "waiting")
+        if (step === "waiting" && run === started && !aborter.signal.aborted)
           show({
             id: "waiting",
             title: "Waiting for your computer",
@@ -534,10 +567,17 @@ export const start = async (options: { readonly scan?: boolean } = {}): Promise<
       case "paired":
         device = settled.device
         break
-      case "rejected":
-        // The computer's own answer: it doesn't hold this key, which is dropped.
-        mark("unpaired")
+      case "rejected": {
+        // The computer's own answer: it doesn't take this key, which is dropped. `unpaired` only
+        // if that leaves nothing: a key from before a pairing again is still the phone's.
+        const kept = await guest.device().catch(() => undefined)
+        if (kept?.state === "active") {
+          device = kept
+          break
+        }
+        if (kept === null) mark("unpaired")
         return scan(where, client, worker, state, `${rejectedWords[settled.reason] ?? rejectedWords.unknown} Make a new QR code on your computer.`)
+      }
       case "pending":
         // Not reached: the key is kept, and Try again, or the next visit, asks once more.
         return showEnding(settled.ending, again(), [scanAnew])

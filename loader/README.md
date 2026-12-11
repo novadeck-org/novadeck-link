@@ -42,14 +42,25 @@ the loader does, and a reload clears it.
 
 - **`/?paired`**: this browser holds a key the computer took. Set once a sign-in succeeds, once a
   pending key settles, and on every later visit that finds the key, before the app opens.
-- **`/?unpaired`**: it's certain no pairing came of this visit, and nothing here is worth keeping:
-  - the computer refused the code (expired, spent or wrong), and no earlier key is held;
-  - the computer answered that it doesn't hold the pending key (`settle()`'s `rejected`);
-  - the page opened with no link, and the store, read, holds no pin and no key.
+- **`/?unpaired`**: it's certain no pairing came of this try, and this browser holds no key:
+  - the computer answered a sign-in and didn't take it (the code expired, was spent or is wrong,
+    or the computer refused the phone or couldn't check its key), and no key is held. Not after
+    `known-key`, where the computer said both that it holds the key and that it doesn't;
+  - the computer answered that it doesn't take the pending key (`settle()`'s `rejected`: it never
+    got it, signed it out, or couldn't check it), and no earlier key is held;
+  - the page opened with no link, and the store, read, holds no pin and no key. Not on a visit
+    that just cleared a single-origin relay's old data: there it's the relay that says so.
 - **Nothing** for anything unclear, which the next visit settles: a dropped connection, a computer
   that's away, a pending key not yet answered for, a store that can't be read or written.
 
 A failed pairing again on a phone that's already paired says `/?paired`: it still is.
+
+A pending key is asked about before a new code is spent. The client drops a pending key when a
+new code comes, so a new link first settles the old key: if the computer holds it, the phone is
+paired with no code spent; if the computer wasn't reached, the try goes on and a refusal says
+nothing. Each try (a link, a scan, a paste, Try again) clears the mark first, so the address never
+says more than the try under way. After `/?unpaired` the page still shows the scanner, and a
+pairing made there says `/?paired`: whoever reads the mark decides whether to wait for that.
 
 ## The service worker's rules
 
