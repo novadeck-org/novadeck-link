@@ -1,6 +1,6 @@
 {
   "name": "@novadeck/link-client",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "The tunnel's channel library: negotiation, Noise NK, framing, credit, heartbeat and proof, device key, bootstrap, relay receipts.",
   "license": "GPL-3.0-or-later",
   "repository": {

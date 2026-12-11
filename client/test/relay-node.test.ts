@@ -43,6 +43,7 @@ before(async () => {
       HOST: "::1",
       PORT: String(port),
       STATE_DIR: stateDir,
+      LOADER_STUB: "1", // These channel checks exercise the relay, independently of loader artifacts.
       MODE: "open",
       DOMAIN: "localhost",
       ORIGIN: `http://{slot}.localhost:${port}`,

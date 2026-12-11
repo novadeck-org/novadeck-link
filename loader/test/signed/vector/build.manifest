@@ -1,0 +1,44 @@
+{
+  "files": [
+    {
+      "path": "assets/app.js",
+      "file": "assets/app.js",
+      "size": 121,
+      "sha256": "a6908ba0e1bdd4eac92d36930f437c7cb0510329ebc164d932a581cc34325825",
+      "headers": {
+        "content-type": "text/javascript; charset=utf-8",
+        "content-security-policy": "default-src 'none'; script-src 'self'; connect-src 'self' wss:; frame-src 'self'",
+        "cross-origin-opener-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer"
+      }
+    },
+    {
+      "path": "assets/worker.js",
+      "file": "assets/worker.js",
+      "size": 50,
+      "sha256": "d54f7938ab03dba7706415218c4b1526e4ab9f99fe2f9f12d202dafa146329fc",
+      "headers": {
+        "content-type": "text/javascript; charset=utf-8",
+        "content-security-policy": "default-src 'none'; script-src 'self'; connect-src 'self' wss:; frame-src 'self'",
+        "cross-origin-opener-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer"
+      }
+    },
+    {
+      "path": "index.html",
+      "file": "index.tunnel.html",
+      "size": 253,
+      "sha256": "935035015042243567c0a5a77e5f4496cfc291b07f5bda15332a27c7df50f5da",
+      "headers": {
+        "content-type": "text/html; charset=utf-8",
+        "content-security-policy": "default-src 'none'; script-src 'self'; connect-src 'self' wss:; frame-src 'self'",
+        "cross-origin-opener-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer"
+      }
+    }
+  ],
+  "viewerFrame": "053562282b03e0191ba7b0e43509438f99cbed20a002971e824b88859825b598"
+}
