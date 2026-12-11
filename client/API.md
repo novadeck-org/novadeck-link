@@ -96,6 +96,18 @@ export const channelVersions: readonly number[]
 
 export function openGuest(options: GuestOptions): Promise<Guest>
 
+/** What this browser holds for a slot and its origin, read without opening a guest or a
+ *  connection: it answers where `openGuest` can't, for a slot with no pin. `origin` defaults to
+ *  `location.origin`. Throws `storage` (never "nothing here" for a store it couldn't read) and
+ *  `bad-link`. */
+export function stored(options: { readonly slot: string; readonly origin?: string }): Promise<Stored>
+export type Stored = {
+  /** The slot's host key is pinned. */
+  readonly pinned: boolean
+  /** The origin's device, as `Guest.device()` gives it. */
+  readonly device: Device | null
+}
+
 export type GuestOptions = {
   /** The slot, from the link's hostname, or in single-origin mode from the relay's `/version`. */
   readonly slot: string
@@ -122,6 +134,17 @@ pin. **Throws** `LinkError`:
 
 The pin is written by the library only after a Noise handshake with the candidate key succeeds
 against this slot and origin. A failed knock or handshake leaves the pin as it was.
+
+**The pin is on disk before a key is made or a code is spent.** `signIn` opens its connection
+first, which writes the pin, and the write answers only once it's durable (an IndexedDB `strict`
+transaction, as every write of the client's is). Only then does it make the device key, keep it as
+pending, and send the code. If the pin can't be written, `signIn` closes the connection and throws
+`storage`: no key was made and the code was never sent, so the computer registered nothing and the
+same code is still good. Two things follow:
+- a computer never holds a device this browser couldn't find its way back to;
+- a device is only ever stored beside its slot's pin. A sign-in that never reached the computer (a
+  wrong link, a computer that's away, a closed page) leaves no pending key, so a slot with no pin
+  has nothing to settle.
 
 ```ts
 export interface Guest {
@@ -150,8 +173,9 @@ export interface Guest {
     readonly onState?: (state: "connecting" | "waiting" | "ready") => void
   }): Promise<SignInResult>
 
-  /** Settle a pending device without a code (after a reload mid sign-in): `hello` with it. */
-  settle(options?: Waits): Promise<Device | null>
+  /** Settle a pending device without a code (after a reload mid sign-in): `hello` with it. It
+   *  answers with one of four outcomes and throws no `LinkError` (see `Settled`). */
+  settle(options?: Waits): Promise<Settled>
 
   /** Tell the computer to forget this device, then delete it here. Deletes it here even if the
    *  computer can't be reached (and says so). */
@@ -200,6 +224,21 @@ export type Device = {
 
 export type Prepared = { readonly abort: () => void }   // opaque socket at `ready`
 
+export type Settled =
+  /** The computer knows this device, and it's active here: at once when it already was, else
+   *  after a `hello` with the pending key. */
+  | { readonly outcome: "paired"; readonly device: Device }
+  /** The computer answered, inside the channel, and doesn't take the pending key: it never got it
+   *  (`unknown`), signed it out (`refused`), or couldn't check it (`bad-proof`). The key is dropped
+   *  here; the pin stays. The computer's words aren't passed on. */
+  | { readonly outcome: "rejected"; readonly reason: "unknown" | "refused" | "bad-proof" }
+  /** The computer couldn't be reached, or the connection ended before its answer. The pending key
+   *  is kept as it was: settle again later. */
+  | { readonly outcome: "pending"; readonly ending: Ending }
+  /** Nothing was learned, and what's stored is as it was. `kind` is a `LinkError`'s: `unpaired`
+   *  (no device here at all, so nothing to settle), `storage`, `handshake`, `aborted`. */
+  | { readonly outcome: "error"; readonly kind: LinkErrorKind; readonly ending?: Ending }
+
 export type SignInResult =
   | { readonly ok: true; readonly device: Device }
   | { readonly ok: false; readonly reason: "code" }       // spent/expired/unknown: ask for a fresh code
@@ -215,13 +254,15 @@ What each `LinkError` kind means, and which calls throw it:
 | `bad-link` | `origin` or `hostKey` is malformed | `openGuest` |
 | `pin-mismatch` | the slot has a pin and the link's `hostKey` differs | `openGuest` |
 | `unpaired` | no pin (`openGuest`); no device here; or the computer refused the pending device's `hello` (the pending key is dropped). Pair again. | `openGuest`, `connect`, `bootstrap`, `fetchBuild` |
-| `storage` | IndexedDB failed, on open or on any read or write | every call but `prepare` |
-| `aborted` | the call's `signal` fired | `prepare`, `connect`, `signIn`, `settle`, `bootstrap`, `fetchBuild` |
-| `ended` | the socket or connection ended first; `.ending` says why and what to do. A pending device whose `hello` couldn't reach the computer is kept, and `connect`/`bootstrap` throw this with that Ending. | `prepare`, `connect`, `signIn`, `settle`, `bootstrap`, `fetchBuild` |
-| `handshake` | the Noise handshake failed: the relay paired this knock with a host that doesn't hold the key | `connect`, `signIn`, `settle`, `bootstrap`, `fetchBuild` |
+| `storage` | IndexedDB failed, on open or on any read or write. From `signIn` it also means the pin couldn't be written, so the code wasn't sent. | every call but `prepare` and `settle` |
+| `aborted` | the call's `signal` fired | `prepare`, `connect`, `signIn`, `bootstrap`, `fetchBuild` |
+| `ended` | the socket or connection ended first; `.ending` says why and what to do. A pending device whose `hello` couldn't reach the computer is kept, and `connect`/`bootstrap` throw this with that Ending. | `prepare`, `connect`, `signIn`, `bootstrap`, `fetchBuild` |
+| `handshake` | the Noise handshake failed: the relay paired this knock with a host that doesn't hold the key | `connect`, `signIn`, `bootstrap`, `fetchBuild` |
 | `protocol` | the computer's answer broke contract 2: a `hello` refused other than `unknown`/`refused` (`bootstrap`), or a manifest or file that doesn't check out (`fetchBuild`). A malformed envelope closes the connection 4006 instead (`ended`). | `bootstrap`, `fetchBuild` |
 
-`settle` returns null rather than throwing `ended` when the computer can't be reached. `signOut`
+`settle` throws none of these: it answers. A computer that can't be reached is its `pending` (with
+the Ending), and any other `LinkError` its `error`, with the kind. `stored` throws only `storage`
+and `bad-link`. `signOut`
 throws only `storage`: it deletes the device here whatever happens, and `told` says whether the
 computer heard: true only for its `{ok}` answer, or its own close frame (inside the channel) saying
 `signed-out` or `revoked`. A close on the socket alone never counts. `device` and `forget` throw
@@ -241,7 +282,8 @@ offline, the relay can't tell: `waiting`, then 4000 `offline` after 10 minutes.
 3. `known-key` for that key → back to 1, once; still not signed in → `known-key`.
 4. `code` → the pending key is dropped; the next `signIn` (with a fresh code) makes a fresh key.
 
-A **different** code always gets a fresh key. If this origin already has an active device,
+A **different** code always gets a fresh key, made once the connection is open and the pin is
+written (above). If this origin already has an active device,
 `signIn` sends `replaces` with it, and deletes the old one here once the new one is signed in.
 Throws `LinkError` kinds: `aborted`, `ended` (with `.ending: Ending`), `handshake`, `storage`.
 
@@ -600,6 +642,12 @@ export type WebSocketLike = {                         // what the browser's and 
 ## Versioning
 
 `apiVersion` (guest) changes only on a breaking change to this file. Additions keep it.
+
+One change to an existing call kept version 1 (12-11): `settle` answered `Device | null` before,
+with null for a refusal, an unreachable computer and nothing to settle alike. Its only caller is
+the loader, which the relay serves from the same build as `/client.js`; the app never called it,
+and takes only version 1, so a new version would have turned every released app away for a call it
+doesn't make. `stored`, and the pin's write before a code is spent, came with it as additions.
 The channel's own version (`channelVersions`) is negotiated on the wire (contract 2), separately.
 
 The package's own version (`package.json`) is semver, and a release is a `client-v<version>` tag on

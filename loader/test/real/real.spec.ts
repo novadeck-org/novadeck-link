@@ -14,7 +14,7 @@ type Host = {
   slot: string
   origin: string
   hostKey: string
-  state: { build: unknown; devices: Map<string, unknown>; codes: Set<string> }
+  state: { build: unknown; devices: Map<string, unknown>; codes: Set<string>; loseAnswer: boolean; dropHellos: number }
   invite: () => { code: string; link: string }
   leave: () => Promise<void>
   back: () => Promise<void>
@@ -35,6 +35,8 @@ test.afterAll(async () => {
 })
 test.beforeEach(async () => {
   host.state.build = appBuild("build-1")
+  host.state.loseAnswer = false
+  host.state.dropHellos = 0
 })
 
 const screen = (page: Page) => page.locator("main")
@@ -42,6 +44,108 @@ const expectApp = async (page: Page, label = "build-1") => {
   await page.waitForURL(/\/app\/$/)
   await expect(page.locator("#app")).toHaveText(`App running ${label}`)
 }
+
+/** The device keys the real client keeps on this origin, and whether the slot's key is pinned. */
+const kept = (page: Page): Promise<{ devices: { id: string; state: string }[]; pins: number }> =>
+  page.evaluate(async () => {
+    // Opening a database that isn't there would make an empty one, which the client can't use.
+    if (!(await indexedDB.databases()).some((each) => each.name === "novadeck-link")) return { devices: [], pins: 0 }
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.open("novadeck-link")
+      request.onerror = () => reject(request.error)
+      request.onsuccess = () => {
+        const db = request.result
+        const tx = db.transaction(["devices", "pins"])
+        const devices = tx.objectStore("devices").getAll()
+        const pins = tx.objectStore("pins").count()
+        tx.oncomplete = () => {
+          db.close()
+          resolve({ devices: (devices.result as { id: string; state: string }[]).map(({ id, state }) => ({ id, state })), pins: pins.result })
+        }
+      }
+    })
+  })
+
+const newDevices = (before: Set<string>) => [...host.state.devices.keys()].filter((id) => !before.has(id))
+
+// The pairing transitions (the mobile app's M1 list) a browser can go through.
+test("a sign-in whose answer was lost: the next open, with no link, settles it as the same device", async ({ page }) => {
+  const before = new Set(host.state.devices.keys())
+  host.state.loseAnswer = true
+  await page.goto(host.invite().link)
+  await expect(page.getByRole("button", { name: "Try again" })).toBeVisible({ timeout: 20_000 })
+  const [registered] = newDevices(before)
+  expect(registered, "the computer registered the key").toBeTruthy()
+  expect(await kept(page)).toEqual({ devices: [{ id: registered, state: "pending" }], pins: 1 })
+  // The page is closed and opened again, as the app does: no fragment, no second invite.
+  await page.goto(`${host.origin}/`)
+  await expectApp(page)
+  expect(newDevices(before), "one device on the computer, the original").toEqual([registered])
+  expect((await kept(page)).devices).toEqual([{ id: registered, state: "active" }])
+})
+
+test("a connection lost while settling keeps the pending key: the open after that recovers the same device", async ({ page }) => {
+  const before = new Set(host.state.devices.keys())
+  host.state.loseAnswer = true
+  await page.goto(host.invite().link)
+  await expect(page.getByRole("button", { name: "Try again" })).toBeVisible({ timeout: 20_000 })
+  const [registered] = newDevices(before)
+  // The first recovery is cut off before the computer's answer.
+  host.state.dropHellos = 1
+  await page.goto(`${host.origin}/`)
+  await expect.poll(() => host.state.dropHellos, { timeout: 20_000 }).toBe(0)
+  await expect(screen(page)).not.toHaveAttribute("data-screen", /^(starting|checking)$/, { timeout: 20_000 })
+  expect(page.url()).not.toContain("/app/")
+  expect(await kept(page)).toEqual({ devices: [{ id: registered, state: "pending" }], pins: 1 })
+  // The second recovers it.
+  await page.goto(`${host.origin}/`)
+  await expectApp(page)
+  expect(newDevices(before)).toEqual([registered])
+  expect((await kept(page)).devices).toEqual([{ id: registered, state: "active" }])
+})
+
+test("a pin that can't be written: the code isn't spent, and the computer registers nothing", async ({ page, browser }) => {
+  const before = new Set(host.state.devices.keys())
+  const { link, code } = host.invite()
+  // The pin's write fails, as on a full disk: only that one.
+  await page.addInitScript(() => {
+    const put = IDBObjectStore.prototype.put
+    IDBObjectStore.prototype.put = function (this: IDBObjectStore, ...args: Parameters<IDBObjectStore["put"]>) {
+      if (this.name === "pins") throw new DOMException("The quota has been exceeded.", "QuotaExceededError")
+      return put.apply(this, args)
+    }
+  })
+  await page.goto(link)
+  await expect(screen(page)).toHaveAttribute("data-screen", "storage", { timeout: 20_000 })
+  expect(host.state.codes.has(code), "the code is still good").toBe(true)
+  expect(newDevices(before)).toEqual([])
+  expect(await kept(page), "no key is left behind without a pin").toEqual({ devices: [], pins: 0 })
+  // So the same link still pairs, on a phone whose storage works.
+  const other = await browser.newContext()
+  try {
+    const second = await other.newPage()
+    await second.goto(link)
+    await expectApp(second)
+  } finally {
+    await other.close()
+  }
+  expect(newDevices(before)).toHaveLength(1)
+})
+
+test("a failed pairing again on a paired phone leaves it as it was", async ({ page }) => {
+  const before = new Set(host.state.devices.keys())
+  await page.goto(host.invite().link)
+  await expectApp(page)
+  const [registered] = newDevices(before)
+  const { code } = host.invite()
+  host.state.codes.delete(code)
+  await page.goto(`${host.origin}/#t1.${host.hostKey}.${code}`)
+  await expect(screen(page)).toHaveAttribute("data-screen", "scan", { timeout: 20_000 })
+  expect(await kept(page)).toEqual({ devices: [{ id: registered, state: "active" }], pins: 1 })
+  await page.goto(`${host.origin}/`)
+  await expectApp(page)
+  expect(newDevices(before)).toEqual([registered])
+})
 
 test("pairs from the QR link and loads the app over the channel", async ({ page }) => {
   await page.goto(host.invite().link)

@@ -81,7 +81,7 @@ console.log("ok install: npm installed the tarball and its dependencies in a pro
 const expected = {
   "@novadeck/link-client": ["Close", "adviseClose", "b64u", "channelVersions", "deviceIdOf", "fromB64u", "oldestSafeVersion", "parseReason"],
   "@novadeck/link-client/host": ["Close", "admissionHeader", "adviseClose", "b64u", "channelVersions", "createHost", "generateHostKey", "generateSlotKey", "knockOf", "oldestSafeVersion", "parseKeyToken", "slotOf", "wsDial"],
-  "@novadeck/link-client/guest": ["Close", "LinkError", "adviseClose", "apiVersion", "channelVersions", "deleteStorage", "memoryStorage", "openGuest"],
+  "@novadeck/link-client/guest": ["Close", "LinkError", "adviseClose", "apiVersion", "channelVersions", "deleteStorage", "memoryStorage", "openGuest", "stored"],
 }
 writeFileSync(join(project, "imports.mjs"), `
 import assert from "node:assert/strict"

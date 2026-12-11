@@ -4,7 +4,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import { b64u } from "../src/bytes.ts"
-import { LinkError, memoryStorage, openGuest } from "../src/guest/index.ts"
+import { LinkError, memoryStorage, openGuest, stored } from "../src/guest/index.ts"
 import { generateHostKey, knockOf } from "../src/host/index.ts"
 import { drive, origin, pair, slot, wire, world } from "./fixture.ts"
 
@@ -45,7 +45,8 @@ test("a lost answer, then a reload with no code: settle() finishes the sign-in",
   await drive(w.clock, first.guest.signIn({ code: "c1", name: "phone" }).catch(() => null))
   const reloaded = await w.guest({ storage })
   const settled = await drive(w.clock, reloaded.guest.settle())
-  assert.equal(settled?.state, "active")
+  assert.ok(settled.outcome === "paired", JSON.stringify(settled))
+  assert.equal(settled.device.state, "active")
   const { received } = await wire(w, reloaded.guest)
   assert.deepEqual(JSON.parse(received[0] as string), { ok: true })
 })
@@ -185,8 +186,8 @@ test("M2: after `known-key`, a hello that loses its connection keeps the pending
   assert.ok(lost instanceof LinkError && lost.kind === "ended", String(lost))
   assert.deepEqual((await storage.devices(origin)).map((d) => d.id), [pending!.id], "the key the computer holds is kept")
   const settled = await drive(w.clock, guest.settle())
-  assert.equal(settled?.state, "active")
-  assert.equal(settled?.id, pending!.id)
+  assert.ok(settled.outcome === "paired", JSON.stringify(settled))
+  assert.deepEqual([settled.device.state, settled.device.id], ["active", pending!.id])
 })
 
 test("M4: bootstrap connections close when their call finishes", async () => {
@@ -264,5 +265,170 @@ test("a pending device that can't reach its computer: connect throws `ended` wit
   assert.ok(r instanceof LinkError && r.kind === "ended", String(r))
   assert.deepEqual([r.ending?.code, r.ending?.advice], [4002, "not-this-relay"])
   assert.deepEqual(await guest.device(), pending, "the pending key is kept for a later settle")
-  assert.equal(await drive(w.clock, guest.settle()), null, "settle() still says: not settled")
+  const settled = await drive(w.clock, guest.settle())
+  assert.ok(settled.outcome === "pending", "settle() still says: not settled")
+  assert.deepEqual([settled.ending.code, settled.ending.advice], [4002, "not-this-relay"])
+})
+
+/** A guest whose sign-in finished on the computer but never heard so: its key is pending. */
+const lostAnswer = async () => {
+  const w = world()
+  const storage = memoryStorage()
+  const { guest } = await w.guest({ storage })
+  w.runner.codes.add("c1")
+  w.runner.loseNextAnswer = true
+  await drive(w.clock, guest.signIn({ code: "c1", name: "phone" }).catch(() => null))
+  const pending = await guest.device()
+  assert.equal(pending?.state, "pending")
+  return { w, guest, storage, pending: pending! }
+}
+
+test("settle(): the computer signed the pending phone out meanwhile: `rejected`, and the key is dropped", async () => {
+  const { w, guest, storage, pending } = await lostAnswer()
+  w.runner.revoked.add(pending.id)
+  assert.deepEqual(await drive(w.clock, guest.settle()), { outcome: "rejected", reason: "refused" }, "the computer's words aren't passed on")
+  assert.equal((await storage.devices(origin)).length, 0)
+  assert.equal(guest.pinned, true, "the pin stays")
+})
+
+test("settle(): a pending key the computer never got is `rejected` too, as `unknown`", async () => {
+  const { w, guest, storage, pending } = await lostAnswer()
+  w.runner.devices.delete(pending.id)
+  assert.deepEqual(await drive(w.clock, guest.settle()), { outcome: "rejected", reason: "unknown" })
+  assert.equal((await storage.devices(origin)).length, 0)
+})
+
+test("settle(): a connection lost before the computer's answer is `pending`; the next try pairs with the same device id", async () => {
+  const { w, guest, storage, pending } = await lostAnswer()
+  const device = w.runner.bootstrap.device
+  let first = true
+  w.runner.bootstrap.device = (id) => {
+    if (!first) return device(id)
+    first = false
+    w.relay.pairs.at(-1)?.vanish()
+    return new Promise(() => {}) as never
+  }
+  const dropped = await drive(w.clock, guest.settle(), 200_000)
+  assert.equal(dropped.outcome, "pending", JSON.stringify(dropped))
+  assert.deepEqual((await storage.devices(origin)).map((d) => [d.id, d.state]), [[pending.id, "pending"]], "the key is kept as it was")
+  const again = await drive(w.clock, guest.settle())
+  assert.ok(again.outcome === "paired", JSON.stringify(again))
+  assert.deepEqual([again.device.id, again.device.state], [pending.id, "active"])
+  assert.deepEqual([...w.runner.devices.keys()], [pending.id], "one device on the computer, the original")
+})
+
+test("settle(): with no device here it's `error` (`unpaired`); with one already active it's `paired`", async () => {
+  const w = world()
+  const { guest } = await w.guest()
+  assert.deepEqual(await drive(w.clock, guest.settle()), { outcome: "error", kind: "unpaired" })
+  const device = await pair(w, guest)
+  assert.deepEqual(await drive(w.clock, guest.settle()), { outcome: "paired", device })
+})
+
+test("settle(): a store that fails is `error` (`storage`), and so is an abort (`aborted`): neither is thrown, and the key is kept", async () => {
+  const { w, guest, storage, pending } = await lostAnswer()
+  const aborter = new AbortController()
+  aborter.abort()
+  assert.deepEqual(await drive(w.clock, guest.settle({ signal: aborter.signal })), { outcome: "error", kind: "aborted" })
+  const devices = storage.devices
+  storage.devices = () => Promise.reject(new DOMException("gone", "InvalidStateError"))
+  assert.deepEqual(await drive(w.clock, guest.settle()), { outcome: "error", kind: "storage" })
+  storage.devices = devices
+  assert.deepEqual((await storage.devices(origin)).map((d) => d.id), [pending.id])
+  // A promotion that can't be written: the computer said yes, and the next try hears it again.
+  const put = storage.putDevice
+  storage.putDevice = () => Promise.reject(new DOMException("quota", "QuotaExceededError"))
+  assert.deepEqual(await drive(w.clock, guest.settle()), { outcome: "error", kind: "storage" })
+  storage.putDevice = put
+  assert.equal((await drive(w.clock, guest.settle())).outcome, "paired")
+})
+
+test("a pin that can't be written stops the sign-in before the code is spent, and keeps no key", async () => {
+  const w = world()
+  const storage = memoryStorage()
+  const setPin = storage.setPin
+  storage.setPin = () => Promise.reject(new DOMException("quota", "QuotaExceededError"))
+  const { guest } = await w.guest({ storage })
+  w.runner.codes.add("c")
+  const stopped = await drive(w.clock, guest.signIn({ code: "c", name: "phone" }).catch((e: unknown) => e))
+  assert.ok(stopped instanceof LinkError && stopped.kind === "storage", String(stopped))
+  assert.equal(w.runner.codes.has("c"), true, "the code is still good")
+  assert.deepEqual(w.runner.spent, [])
+  assert.equal(w.runner.devices.size, 0, "the computer registered nothing")
+  assert.equal(guest.pinned, false)
+  assert.deepEqual(await stored({ slot, origin, storage }), { pinned: false, device: null }, "no key is left pending without a pin")
+  await w.clock.advance(200)
+  assert.equal(w.host.count.bootstrap, 0, "and the connection was closed")
+  // With the store working again, the same code pairs.
+  storage.setPin = setPin
+  const result = await drive(w.clock, guest.signIn({ code: "c", name: "phone" }))
+  assert.ok(result.ok, JSON.stringify(result))
+  assert.equal(guest.pinned, true)
+  assert.deepEqual(w.runner.spent, ["c"])
+})
+
+test("a sign-in that never reaches the computer keeps no key: with no pin there's nothing to settle", async () => {
+  const w = world()
+  // A link whose key isn't this computer's: the relay refuses the knock.
+  const storage = memoryStorage()
+  const wrong = await w.guest({ storage, hostKey: generateHostKey().publicKey })
+  w.runner.codes.add("c")
+  await drive(w.clock, wrong.guest.signIn({ code: "c", name: "phone" }).catch(() => null))
+  assert.deepEqual(await stored({ slot, origin, storage }), { pinned: false, device: null })
+  // The right link, but the computer is away, and the person gives up waiting.
+  const { guest } = await w.guest({ storage })
+  w.relay.hostLive = false
+  const aborter = new AbortController()
+  const states: string[] = []
+  const waiting = guest.signIn({ code: "c", name: "phone", signal: aborter.signal, onState: (state) => states.push(state) }).catch((e: unknown) => e)
+  await w.clock.advance(500)
+  assert.deepEqual(states, ["connecting", "waiting"])
+  aborter.abort()
+  const gaveUp = await drive(w.clock, waiting)
+  assert.ok(gaveUp instanceof LinkError, String(gaveUp))
+  assert.deepEqual(await stored({ slot, origin, storage }), { pinned: false, device: null })
+  assert.equal(w.runner.codes.has("c"), true)
+})
+
+test("the pin is written before the code is spent: the computer sees the sign-in only once it's kept", async () => {
+  const w = world()
+  const storage = memoryStorage()
+  const { guest } = await w.guest({ storage })
+  w.runner.codes.add("c")
+  const signIn = w.runner.bootstrap.signIn
+  let pinnedWhenAsked: boolean | undefined
+  w.runner.bootstrap.signIn = async (request) => {
+    pinnedWhenAsked = (await storage.getPin(slot)) !== undefined
+    return signIn(request)
+  }
+  // And the key is kept only once the pin is: a key never sits in the store without one.
+  const putDevice = storage.putDevice
+  const pinnedWhenKept: boolean[] = []
+  storage.putDevice = async (record) => {
+    pinnedWhenKept.push((await storage.getPin(slot)) !== undefined)
+    return putDevice(record)
+  }
+  const result = await drive(w.clock, guest.signIn({ code: "c", name: "phone" }))
+  assert.ok(result.ok)
+  assert.equal(pinnedWhenAsked, true)
+  assert.deepEqual(pinnedWhenKept, [true, true], "the pending key, then its promotion")
+})
+
+test("stored(): what a slot holds, read without a guest; a store that can't be read is `storage`, not `nothing`", async () => {
+  const w = world()
+  const storage = memoryStorage()
+  assert.deepEqual(await stored({ slot, origin, storage }), { pinned: false, device: null })
+  const { guest } = await w.guest({ storage })
+  w.runner.codes.add("c1")
+  w.runner.loseNextAnswer = true
+  await drive(w.clock, guest.signIn({ code: "c1", name: "phone" }).catch(() => null))
+  const pending = await stored({ slot, origin, storage })
+  assert.deepEqual([pending.pinned, pending.device?.state], [true, "pending"])
+  await drive(w.clock, guest.settle())
+  const active = await stored({ slot, origin, storage })
+  assert.deepEqual([active.pinned, active.device?.state], [true, "active"])
+  assert.deepEqual(await stored({ slot: "aaaaaaaaaaaaaaaaaaaaaaaaaa", origin, storage }), { pinned: false, device: active.device }, "another slot has no pin")
+  storage.getPin = () => Promise.reject(new DOMException("gone", "InvalidStateError"))
+  await assert.rejects(stored({ slot, origin, storage }), (e: unknown) => e instanceof LinkError && e.kind === "storage")
+  await assert.rejects(stored({ slot, origin: "not an origin", storage }), (e: unknown) => e instanceof LinkError && e.kind === "bad-link")
 })

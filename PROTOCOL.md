@@ -818,6 +818,9 @@ direction's transport cipher starts at nonce 0; nonces never repeat or skip.
 
 **The pin** (guest): a link's host key is a candidate until message 2 is read successfully for this
 slot and origin; only then is it pinned. A failed knock (`4002`) or handshake leaves pins unchanged.
+The pin is written, durably, before a sign-in's code is sent on that connection: if the write
+fails, the guest closes the connection instead, so a code is never spent for a device whose
+computer the guest couldn't find again.
 
 ## 2.3 Transport messages
 
