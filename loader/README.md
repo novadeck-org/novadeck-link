@@ -104,8 +104,9 @@ else's link and closed) doesn't spend the code or reach the computer. It's frict
   a fresh view's first load with it is waived.
 
 In the app (`NovadeckApp/1`) the loader also never offers "Open in Chrome" or a link to copy to
-another browser, says nothing of adding to the home screen, and names the phone
-"Novadeck app on Android" (or iPhone, iPad).
+another browser, says nothing of adding to the home screen, names the phone
+"Novadeck app on Android" (or iPhone, iPad), and its storage screen speaks of the phone's
+storage, not of a browser or a private window.
 
 ## Whose words a refusal shows
 

@@ -61,16 +61,29 @@ export const cameraWords = (name: unknown): string =>
     "other",
   )
 
-/** Why this browser won't keep Novadeck (a `LinkError`'s kind). */
-export const storageWords = (kind: unknown): string =>
-  pick(
-    {
-      storage: "Its storage is off, as in a private window, or full.",
-      other: "Something went wrong reading what this browser keeps.",
-    },
-    kind,
-    "other",
-  )
+/** What the storage screen is called: in the Novadeck app there's no browser to speak of. */
+export const storageTitle = (inApp: boolean): string => (inApp ? "Novadeck can't keep its data on this phone right now" : "This browser won't keep Novadeck")
+
+/** Why Novadeck's data can't be kept here (a `LinkError`'s kind). In the app there's no private
+ *  window and no other browser to try: what's left is the phone's own storage. */
+export const storageWords = (kind: unknown, inApp = false): string =>
+  inApp
+    ? pick(
+        {
+          storage: "The phone's storage may be full. Free up some space, then try again.",
+          other: "Something went wrong reading what Novadeck keeps on this phone.",
+        },
+        kind,
+        "other",
+      )
+    : pick(
+        {
+          storage: "Its storage is off, as in a private window, or full.",
+          other: "Something went wrong reading what this browser keeps.",
+        },
+        kind,
+        "other",
+      )
 
 // The close reasons the relay and the channel library use (PROTOCOL.md, contract 1 §1.8 and
 // contract 2): the first word of a reason is shown in the small print only when it's one of these.

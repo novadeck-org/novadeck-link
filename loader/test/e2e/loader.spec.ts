@@ -674,6 +674,7 @@ test.describe("the tap before pairing", () => {
     })
     await page.goto(linkFor(stub.origin(slotA), hostKeyA, code))
     await expect(screen(page)).toHaveAttribute("data-screen", "storage")
+    await expect(screen(page).locator("h1")).toHaveText("This browser won't keep Novadeck")
     await expect(page.getByRole("button", { name: "Try again" })).toBeVisible()
     await page.getByRole("button", { name: "Try again" }).click()
     await expect(screen(page)).toHaveAttribute("data-screen", "storage")
@@ -776,7 +777,9 @@ test.describe("the tap before pairing", () => {
       })
       await page.goto(`${stub.origin(slotA)}/?add#t1.${hostKeyA}.${stub.code()}`)
       await expect(screen(page)).toHaveAttribute("data-screen", "storage")
-      await expect(screen(page)).not.toContainText("browser window")
+      await expect(screen(page).locator("h1")).toHaveText("Novadeck can't keep its data on this phone right now")
+      await expect(screen(page)).toContainText("The phone's storage may be full. Free up some space, then try again.")
+      await expect(screen(page)).not.toContainText(/browser|private window/)
       expect(reachedHost()).toEqual([])
     })
 

@@ -9,7 +9,7 @@ import type { WorkerState } from "../shared/worker-messages.ts"
 import { linkErrorOf, loadClient, settle, type Ending, type Guest, type GuestModule } from "./client-api.ts"
 import { element, progress, show, type Action } from "./screen.ts"
 import { deleteEverything, holdsData } from "./storage.ts"
-import { buildWords, cameraWords, closeDetail, rejectedWords, signInWords, storageWords, wordsAreFixed } from "./words.ts"
+import { buildWords, cameraWords, closeDetail, rejectedWords, signInWords, storageTitle, storageWords, wordsAreFixed } from "./words.ts"
 import { ask, BuildRefused, UpdateTimeout, ensureWorker, install, resumeTarget, statusOf } from "./worker.ts"
 
 // The address the phone shows, under the intro, as the app's sign-in screen names it.
@@ -496,8 +496,8 @@ const notChecked = (): void =>
 const storageTrouble = (kind: string, retry?: Action): void =>
   show({
     id: "storage",
-    title: "This browser won't keep Novadeck",
-    lines: [storageWords(kind), ...(inApp ? [] : ["Open the link in a normal browser window."])],
+    title: storageTitle(inApp),
+    lines: [storageWords(kind, inApp), ...(inApp ? [] : ["Open the link in a normal browser window."])],
     ...(retry ? { actions: [retry] } : {}),
   })
 

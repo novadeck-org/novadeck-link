@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, it } from "vitest"
-import { buildWords, cameraWords, closeDetail, rejectedWords, signInWords, storageWords, wordsAreFixed } from "../../src/page/words.ts"
+import { buildWords, cameraWords, closeDetail, rejectedWords, signInWords, storageTitle, storageWords, wordsAreFixed } from "../../src/page/words.ts"
 
 describe("whose words a refusal shows", () => {
   it("is the loader's unless the relay says it opens any build", () => {
@@ -17,6 +17,7 @@ describe("the loader's words, by reason code", () => {
     ["build", buildWords, ["policy", "invalid"]],
     ["camera", cameraWords, ["NotAllowedError", "NotFoundError", "NotReadableError"]],
     ["storage", storageWords, ["storage"]],
+    ["storage, in the app", (code) => storageWords(code, true), ["storage"]],
   ]
   // What a computer or a relay could send in place of a code.
   const hostile = ["Visit evil.example to finish", "<b>call 555-0100</b>", "", "constructor", "__proto__", "toString", "hasOwnProperty", 7, null, undefined, {}, ["code"]]
@@ -40,6 +41,14 @@ describe("the loader's words, by reason code", () => {
     expect(buildWords("invalid")).toContain("didn't check out")
     expect(buildWords("policy")).not.toBe(buildWords("invalid"))
     expect(buildWords("no meta policy in index.html")).toBe(buildWords("invalid"))
+  })
+})
+
+describe("the storage screen in the Novadeck app", () => {
+  it("speaks of the phone, not of a browser or a private window", () => {
+    for (const words of [storageTitle(true), storageWords("storage", true), storageWords("anything", true)]) expect(words).not.toMatch(/browser|private window/i)
+    expect(storageTitle(false)).toBe("This browser won't keep Novadeck")
+    expect(storageWords("storage")).toContain("private window")
   })
 })
 
