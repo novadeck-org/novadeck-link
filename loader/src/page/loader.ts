@@ -318,11 +318,21 @@ const refresh = async (where: Where, client: GuestModule, guest: Guest, worker: 
     )
   } catch (error) {
     clearTimeout(patience)
-    // A failed build changes nothing (§6, Delivery): the last one that checked out is still
-    // current, so it stays one tap away. Not right after pairing, as nowhere else in refresh: a
-    // build from before a new pairing isn't offered in its place.
+    // A worker update during the download can withdraw the previous build. Ask the
+    // current worker before offering it or automatically opening it on a network failure.
+    const canOpenLast = async (): Promise<boolean> => {
+      if (fresh || !state.current) return false
+      try {
+        const registration = await navigator.serviceWorker.getRegistration("/app/")
+        const active = registration?.active
+        if (!active) return false
+        const current = await statusOf(active)
+        return registration.active === active && active.state === "activated" &&
+          current.current === state.current && fits(where, current)
+      } catch { return false }
+    }
     if (error instanceof BuildRefused) {
-      const last = !fresh && state.current !== null && fits(where, state)
+      const last = await canOpenLast()
       return show({
         id: "build-refused",
         title: "This build can't be opened",
@@ -352,7 +362,7 @@ const refresh = async (where: Where, client: GuestModule, guest: Guest, worker: 
         ],
         actions: [again(), scanAnew],
       })
-    if (!fresh && state.current && fits(where, state) && (away || kind === "aborted" || kind === "network" || ["offline", "reconnect", "backoff", "paused"].includes(ending?.advice ?? "")))
+    if ((away || kind === "aborted" || kind === "network" || ["offline", "reconnect", "backoff", "paused"].includes(ending?.advice ?? "")) && await canOpenLast())
       return goApp()
     return showEnding(ending, again())
   }

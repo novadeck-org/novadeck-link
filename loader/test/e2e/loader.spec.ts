@@ -378,6 +378,21 @@ test("a refused new build offers the last version, which still runs", async ({ p
   expect(stub.state.requests.filter((path) => path.startsWith("/app"))).toEqual([])
 })
 
+test("a refusal only offers a version that the active worker still holds", async ({ page }) => {
+  await pairA(page)
+  const broken = appBuild("build-2")
+  broken.files["asset.txt"].bytes = Buffer.from("tampered")
+  stub.state.build = broken
+  await page.route("**/__stub/manifest", async route => {
+    // The browser drops the worker's stored state after refresh read its initial status.
+    await page.evaluate(() => caches.delete("nd-loader-state"))
+    await route.continue()
+  })
+  await page.goto(`${stub.origin(slotA)}/`)
+  await expect(screen(page)).toHaveAttribute("data-screen", "build-refused")
+  await expect(page.getByRole("button", { name: "Open the last version" })).toHaveCount(0)
+})
+
 test("a refused build right after pairing again doesn't offer the build from before", async ({ page }) => {
   await pairA(page)
   ;(stub.state.devices as Set<string>).clear()
