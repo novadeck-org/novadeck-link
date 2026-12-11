@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The single layout end to end: an owner-mode relay on one plain origin, bound to the first host
 // it admits, and a second computer taking the binding over by rebind.
-import { expect, test, type Page } from "@playwright/test"
+import { expect, test, type Page } from "../steady.ts"
 import { randomBytes } from "node:crypto"
 // @ts-expect-error: plain JS modules.
 import { appBuild } from "../stub/server.mjs"

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The loader end to end: the real `/client.js` in the browser, the Node relay serving the loader
 // and splicing, and a host on the channel library's host role answering bootstrap.
-import { expect, test, type Page } from "@playwright/test"
+import { expect, test, type Page } from "../steady.ts"
 import { randomBytes } from "node:crypto"
 // @ts-expect-error: plain JS modules.
 import { appBuild } from "../stub/server.mjs"
@@ -151,7 +151,7 @@ test("a connection lost while settling keeps the pending key: the open after tha
   expect((await kept(page)).devices).toEqual([{ id: registered, state: "active" }])
 })
 
-test("a pin that can't be written: the code isn't spent, and the computer registers nothing", async ({ page, browser }) => {
+test("a pin that can't be written: the code isn't spent, and the computer registers nothing", async ({ page, browser, steady }) => {
   const before = new Set(host.state.devices.keys())
   const { link, code } = host.invite()
   // The pin's write fails, as on a full disk: only that one.
@@ -171,7 +171,7 @@ test("a pin that can't be written: the code isn't spent, and the computer regist
   // So the same link still pairs, on a phone whose storage works.
   const other = await browser.newContext()
   try {
-    const second = await other.newPage()
+    const second = steady(await other.newPage())
     await follow(second, link)
     await expectApp(second)
   } finally {
