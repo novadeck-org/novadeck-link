@@ -165,6 +165,44 @@ describe("pairing", () => {
     for (const s of [g, d, host2]) s.close();
   });
 
+  for (const sameInstance of [true, false]) {
+    it(`a ${sameInstance ? "superseded" : "replaced"} control loses its reservation even without a gap`, async () => {
+      const c = computer();
+      const first = new Host(relay, c);
+      await first.opened;
+      const guest = new Guest(relay, hostName(c), c.knock);
+      const old = await first.nextOpen();
+      const next = new Host(relay, c, { instance: sameInstance ? c.instance : randomBytes(16) });
+      await next.opened;
+      const late = dial(relay, hostName(c), old);
+      await assert.rejects(late.opened, /refused 404 reservation/);
+      assert.equal(await guest.text(), "waiting");
+      const token = await next.nextOpen();
+      assert.notEqual(token, old);
+      next.send("busy " + old);
+      const data = dial(relay, hostName(c), token);
+      await data.opened;
+      assert.equal(await guest.text(), "ready");
+      for (const s of [guest, data, next]) s.close();
+    });
+  }
+
+  it("a replacement with another knock must recheck both pairing and queued guests", async () => {
+    const c = computer();
+    const guests = Array.from({ length: 9 }, () => new Guest(relay, hostName(c), c.knock));
+    for (const guest of guests) assert.equal(await guest.text(), "waiting");
+    const first = new Host(relay, c);
+    // The ninth guest is checked but queued behind eight reservations.
+    for (let i = 0; i < 8; i++) await first.nextOpen();
+    const next = new Host(relay, { ...c, knock: randomBytes(32) });
+    await next.opened;
+    await Promise.all(guests.map(async (guest) => {
+      assert.equal(await guest.text(), "waiting");
+      assert.deepEqual(await guest.closedWithin(), { code: 4002, reason: "unknown-phone" });
+    }));
+    next.close();
+  });
+
   it("a freshly admitted host with no ping yet counts as live", async () => {
     const c = computer();
     const host = new Host(relay, c, { pingMs: 0 });

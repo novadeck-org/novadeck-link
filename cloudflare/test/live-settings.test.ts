@@ -167,11 +167,51 @@ describe("cloudflare build: settings changed under live sockets", () => {
   });
 
   it("the same secret under a new deploy closes nothing", async () => {
-    const { p, host, paired, data, reserved, fresh } = await liveSlot();
+    const { p, host, paired, data, reserved, fresh, token } = await liveSlot();
     const after = new Slot(p, await owner(OLD, { COMMIT: "next" }));
     await after.alarm();
     for (const s of [host, paired, data, reserved, fresh]) assert.equal(s.closedWith, null);
     assert.ok(!reserved.sent.includes("waiting"), "the reservation stands");
+    p.accept(await after.claim(token));
+    assert.equal(reserved.sent.at(-1), "ready");
+  });
+
+  it("a reservation from a build without control ids must be checked again after wake", async () => {
+    const { p, host, reserved, token } = await liveSlot();
+    const attachment = reserved.deserializeAttachment() as { controlId?: string };
+    delete attachment.controlId;
+    reserved.serializeAttachment(attachment);
+    const after = new Slot(p, await owner(OLD));
+    assert.deepEqual(await after.claim(token), { kind: "refuse", status: 404, reason: "reservation" });
+    assert.deepEqual(reserved.sent, ["waiting"]);
+    await after.alarm();
+    const fresh = host.sent.at(-1)!.slice(5);
+    assert.notEqual(fresh, token);
+    p.accept(await after.claim(fresh));
+    assert.equal(reserved.sent.at(-1), "ready");
+  });
+
+  it("a control cannot refuse or claim a reservation owned by another socket", async () => {
+    const { p, host, reserved, token } = await liveSlot();
+    const after = new Slot(p, await owner(OLD));
+    await after.alarm();
+    // Keep the reservation in place to exercise the owner check independently of requeueing.
+    const original = host.deserializeAttachment() as { id: string };
+    host.serializeAttachment({ ...original, id: b64u(randomBytes(12)) });
+    await after.message(host, "busy " + token);
+    assert.equal(reserved.closedWith, null);
+    assert.deepEqual(await after.claim(token), { kind: "refuse", status: 404, reason: "reservation" });
+    host.serializeAttachment(original);
+    p.accept(await after.claim(token));
+    assert.equal(reserved.sent.at(-1), "ready");
+  });
+
+  it("a busy reply after the token expired cannot take precedence over timeout", async () => {
+    const { p, host, reserved, token } = await liveSlot();
+    const after = new Slot(p, await owner(OLD));
+    p.clock += 10_000;
+    await after.message(host, "busy " + token);
+    assert.deepEqual(reserved.closedWith, { code: 4001, reason: "timeout" });
   });
 
   it("a slot denied by a new deploy closes every socket 4003 denied at the next event, even under a changed secret", async () => {
