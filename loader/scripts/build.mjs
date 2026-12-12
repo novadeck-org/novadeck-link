@@ -178,7 +178,18 @@ const main = async () => {
   put("/loader/loader.js", await bundle(join(root, "src/page/loader.ts")), { "content-type": types.js, ...fresh })
   put("/loader/scheme.js", await bundle(join(root, "src/page/scheme-boot.ts"), { format: "iife" }), { "content-type": types.js, ...fresh })
   put("/loader/qr.js", await bundle(join(root, "src/page/qr.ts")), { "content-type": types.js, ...fresh })
-  put("/client.js", await bundle(clientEntry()), { "content-type": types.js, ...fresh })
+  put("/loader/recovery.js", await bundle(join(root, "src/page/recovery.ts")), { "content-type": types.js, ...fresh })
+  put("/loader/rebind.js", await bundle(join(root, "src/page/rebind.ts")), { "content-type": types.js, ...fresh })
+  const lazy = {
+    name: "guest-failover",
+    setup(build) {
+      build.onResolve({ filter: /^\.\/failover\.js$/ }, () => ({ path: "/loader/failover.js", external: true }))
+    },
+  }
+  if (!stub && clientFlag < 0) {
+    put("/loader/failover.js", await bundle(join(dirname(clientEntry()), "failover.js")), { "content-type": types.js, ...fresh })
+  }
+  put("/client.js", await bundle(clientEntry(), { plugins: stub || clientFlag >= 0 ? [] : [lazy] }), { "content-type": types.js, ...fresh })
   if (bench) {
     const page = await benchOf()
     put("/loader/bench.html", Buffer.from(page.html), {

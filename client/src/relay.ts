@@ -54,6 +54,7 @@ export class RelaySocket {
   readonly #ws: WebSocketLike
   #opened = false
   #ready = false
+  #selected = false
   #closed: Closed | null = null
   #received = 0
   #ackedStep = 0
@@ -111,7 +112,8 @@ export class RelaySocket {
   }
 
   /** Marks the splice: from here, binary is counted and receipted. */
-  markReady(): void {
+  markReady(selected = false): void {
+    this.#selected = selected
     this.#ready = true
   }
 
@@ -138,6 +140,7 @@ export class RelaySocket {
     if (this.#closed !== null) return
     if (typeof data === "string") {
       if (this.#ready) {
+        if (this.#selected && data.startsWith("ready")) this.close(4006, "protocol")
         // After the splice the relay only ever answers `ping` with `pong`; anything else is
         // ignored, never forwarded to the channel.
         return

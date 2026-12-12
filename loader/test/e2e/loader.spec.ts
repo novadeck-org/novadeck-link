@@ -99,7 +99,7 @@ test("pairs from the link and opens the app through the service worker", async (
   await pairA(page)
   const app = await page.evaluate(() => (window as unknown as { __app: Record<string, unknown> }).__app)
   expect(app["controlled"]).toBe(true)
-  expect(app["api"]).toBe(1)
+  expect(app["api"]).toBe(2)
   const headers = app["headers"] as Record<string, string>
   expect(headers["content-security-policy"]).toContain("frame-ancestors 'none'")
   expect(headers["cross-origin-opener-policy"]).toBe("same-origin")
@@ -447,7 +447,7 @@ test.describe("the address says what became of pairing", () => {
   const pairWithLostAnswer = async (page: Page) => {
     stub.state.loseAnswer = true
     await follow(page, linkFor(stub.origin(slotA), hostKeyA, stub.code()))
-    await expect(screen(page)).toHaveAttribute("data-screen", "lost")
+    await expect(screen(page)).toHaveAttribute("data-screen", "pending")
     expect(address(page), "a lost answer is nothing definite").toBe("/")
     expect((await clientRecords(page)).sort()).toEqual(["device", `pin:${slotA}`])
   }
@@ -512,7 +512,7 @@ test.describe("the address says what became of pairing", () => {
     await pairWithLostAnswer(page)
     stub.state.close = { code: 4000, reason: "offline", advice: "offline" }
     await page.goto(`${stub.origin(slotA)}/`)
-    await expect(screen(page)).toHaveAttribute("data-screen", "computer-offline")
+    await expect(screen(page)).toHaveAttribute("data-screen", "pending")
     expect(address(page)).toBe("/")
     expect((await clientRecords(page)).sort()).toEqual(["device", `pin:${slotA}`])
     stub.state.close = undefined
@@ -530,14 +530,14 @@ test.describe("the address says what became of pairing", () => {
     await expectApp(page)
   })
 
-  test("a pending key the computer doesn't hold: `/?unpaired`, the key goes and the pin stays", async ({ page }) => {
+  test("unknown after a lost reply preserves the pending key for recovery", async ({ page }) => {
     await pairWithLostAnswer(page)
     ;(stub.state.devices as Set<string>).clear()
     await page.goto(`${stub.origin(slotA)}/`)
-    await expect(screen(page)).toHaveAttribute("data-screen", "scan")
-    await expect(screen(page)).toContainText("This phone's pairing didn't finish. Make a new QR code on your computer.")
-    expect(address(page)).toBe("/?unpaired")
-    expect(await clientRecords(page)).toEqual([`pin:${slotA}`])
+    await expect(screen(page)).toHaveAttribute("data-screen", "pending")
+    await expect(page.getByRole("button", { name: "Pair again" })).toBeVisible()
+    expect(address(page)).toBe("/")
+    expect((await clientRecords(page)).sort()).toEqual(["device", `pin:${slotA}`])
   })
 
   test("a pending key and a new link: the key is asked about before the new code is spent, and the computer holds it", async ({ page }) => {
@@ -553,13 +553,12 @@ test.describe("the address says what became of pairing", () => {
     expect([...(stub.state.devices as Set<string>)], "the same key, and no second one").toEqual([registered])
   })
 
-  test("a pending key that isn't answered for, then a refused code: nothing is said, since the computer may hold the key", async ({ page }) => {
+  test("a pending key that is not answered for holds a fresh code", async ({ page }) => {
     await pairWithLostAnswer(page)
     stub.state.dropHellos = 1
     const seen = addresses(page)
     await page.goto(linkFor(stub.origin(slotA), hostKeyA, "SPENTCODE0000000"))
-    await expect(screen(page)).toHaveAttribute("data-screen", "scan")
-    await expect(screen(page)).toContainText("already used or has expired")
+    await expect(screen(page)).toHaveAttribute("data-screen", "pending")
     expect(address(page)).toBe("/")
     expect(seen).not.toContain("/?unpaired")
   })
@@ -567,10 +566,10 @@ test.describe("the address says what became of pairing", () => {
   test("a relay's own close while a pending key is asked about (4002) says nothing, and keeps the key", async ({ page }) => {
     await pairWithLostAnswer(page)
     // Any relay can close a socket this way: it isn't the computer's answer.
-    stub.state.close = { code: 4002, reason: "unknown-phone", advice: "unpaired" }
+    stub.state.close = { code: 4002, reason: "pending", advice: "unpaired" }
     const seen = addresses(page)
     await page.goto(`${stub.origin(slotA)}/`)
-    await expect(screen(page)).toHaveAttribute("data-screen", "unknown-phone")
+    await expect(screen(page)).toHaveAttribute("data-screen", "pending")
     expect(address(page)).toBe("/")
     expect(seen).not.toContain("/?unpaired")
     expect((await clientRecords(page)).sort()).toEqual(["device", `pin:${slotA}`])

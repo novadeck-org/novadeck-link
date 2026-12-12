@@ -6,6 +6,7 @@
 // relay, invisible to the host (as on Cloudflare).
 
 import type { Clock, Timer, WebSocketLike } from "../src/relay.ts"
+import { waitForStorage } from "./idb-clock.ts"
 
 const MiB = 1024 * 1024
 
@@ -17,6 +18,7 @@ const realTurn = () => new Promise<void>((resolve) => setImmediate(resolve))
 
 /** Lets real async work (WebCrypto, promise chains) settle between virtual events. */
 export const flush = async (): Promise<void> => {
+  await waitForStorage()
   for (let i = 0; i < 4; i++) await realTurn()
   await new Promise((resolve) => setTimeout(resolve, 0))
   for (let i = 0; i < 4; i++) await realTurn()

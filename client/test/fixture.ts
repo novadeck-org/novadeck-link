@@ -4,7 +4,7 @@
 import { sha256 } from "@noble/hashes/sha2.js"
 
 import { b64u, hex, utf8 } from "../src/bytes.ts"
-import { openGuest, memoryStorage, type Guest, type GuestOptions, type GuestStorage } from "../src/guest/index.ts"
+import { openTestGuest as openGuest, memoryStorage, type Guest, type GuestOptions, type GuestStorage } from "../src/guest/engine.ts"
 import {
   createHost,
   generateHostKey,
@@ -163,8 +163,8 @@ export type World = {
   guest(options?: Partial<GuestOptions> & { storage?: GuestStorage; view?: ClockView }): Promise<{ guest: Guest; view: ClockView; storage: GuestStorage }>
 }
 
-export const world = (options: { pool?: HostOptions["pool"]; uplink?: LinkSpec; downlink?: LinkSpec; limits?: Partial<RelayLimits>; maxSend?: number; aggregateBudget?: number; hostOrigin?: string } = {}): World => {
-  const clock = new VirtualClock()
+export const world = (options: { clock?: VirtualClock; pool?: HostOptions["pool"] | false; uplink?: LinkSpec; downlink?: LinkSpec; limits?: Partial<RelayLimits>; maxSend?: number; aggregateBudget?: number; hostOrigin?: string } = {}): World => {
+  const clock = options.clock ?? new VirtualClock()
   const relay = new SimRelay(clock, options.limits)
   if (options.uplink) relay.uplink = options.uplink
   if (options.downlink) relay.downlink = options.downlink
@@ -173,9 +173,10 @@ export const world = (options: { pool?: HostOptions["pool"]; uplink?: LinkSpec; 
   const runner = new StubRunner()
   const hostClock = new ClockView(clock)
   const events: HostEvent[] = []
+  const runnerId = crypto.randomUUID()
   const host = createHost({
     hostKey,
-    ...(options.pool && { pool: options.pool }),
+    ...(options.pool !== false && { pool: options.pool ?? { runnerId, pins: () => ({ add: [{ runnerId, hostKey: hostKey.publicKey }], drop: [] }) } }),
     slot,
     origin: options.hostOrigin ?? origin,
     dataUrl: `wss://${slot}.novadeck.link/r1/data`,
@@ -224,7 +225,7 @@ export const world = (options: { pool?: HostOptions["pool"]; uplink?: LinkSpec; 
 }
 
 /** Sign a guest in with a fresh code. */
-export const pair = async (w: World, guest: Guest, code = `code-${Math.random()}`) => {
+export const pair = async (w: World, guest: Pick<Guest, "signIn">, code = `code-${Math.random()}`) => {
   w.runner.codes.add(code)
   const result = await drive(w.clock, guest.signIn({ code, name: "phone" }))
   if (!result.ok) throw new Error(`sign-in failed: ${JSON.stringify(result)}`)
@@ -232,7 +233,7 @@ export const pair = async (w: World, guest: Guest, code = `code-${Math.random()}
 }
 
 /** Connect in wire mode and pass the stub runner's handshake. */
-export const wire = async (w: World, guest: Guest) => {
+export const wire = async (w: World, guest: Pick<Guest, "connect">) => {
   const c = await drive(w.clock, guest.connect())
   const received: unknown[] = []
   c.channel.listen((d) => received.push(d))

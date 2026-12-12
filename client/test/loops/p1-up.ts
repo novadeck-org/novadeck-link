@@ -8,7 +8,7 @@ import { createServer } from "node:net"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 
-import { memoryStorage, openGuest } from "../../src/guest/index.ts"
+import { memoryStorage, openTestGuest as openGuest } from "../../src/guest/engine.ts"
 import { admissionHeader, createHost, generateHostKey, generateSlotKey, slotOf } from "../../src/host/index.ts"
 import { StubRunner } from "../fixture.ts"
 
@@ -33,7 +33,8 @@ try {
   const slot = slotOf(slotKey.publicKey)
   const origin = `http://${slot}.localhost:${port}`
   const runner = new StubRunner()
-  const host = createHost({ hostKey, slot, origin, dataUrl: `ws://${slot}.localhost:${port}/r1/data`, maxSend: 40 * 1024 * 1024, wire: runner.wire, bootstrap: runner.bootstrap })
+  const runnerId = crypto.randomUUID()
+  const host = createHost({ pool: { runnerId, pins: () => ({ add: [{ runnerId, hostKey: hostKey.publicKey }], drop: [] }) }, hostKey, slot, origin, dataUrl: `ws://${slot}.localhost:${port}/r1/data`, maxSend: 40 * 1024 * 1024, wire: runner.wire, bootstrap: runner.bootstrap })
   runner.host = host
   const header = admissionHeader({ slotKey, hostPublicKey: hostKey.publicKey, origin, instance: crypto.getRandomValues(new Uint8Array(16)), minute: Math.floor(Date.now() / 60_000) })
   const control = new WebSocket(`ws://${slot}.localhost:${port}/r1/host`, { headers: { "Novadeck-Tunnel-Admit": header } } as never)

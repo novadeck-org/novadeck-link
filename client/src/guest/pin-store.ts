@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Dormant until the dual-reader guest ships. Only accept authenticated views
+// The phone stores only authenticated views
 // after bootstrap or wire admission. The relay never supplies a storage key.
 import { b64u, equal, fromB64u, own, random } from "../bytes.ts"
 import { hostId, isRunnerId, maxDropped, maxLive, validHostKey, validPins, type PinSet } from "../pins.ts"
 import { deviceIdOf } from "../proofs.ts"
-import { request, run, type DeviceRecord, type PinRecord } from "./store.ts"
+import { request, run, type DeviceRecord } from "./store.ts"
 
 type Live = { hostKey: Uint8Array; runnerId: string | null; pinnedAt: number }
 type LastAttempt = { readonly attemptId: string; readonly outcome: "denied" | "unconfirmed" }
+type Fence = { generation: string; active?: Identity; pending?: Identity }
 export type SlotPins = {
   slot: string
   generation: string
@@ -15,10 +16,10 @@ export type SlotPins = {
   dropped: Set<string>
   lastHostId?: string
   lastAttempt?: LastAttempt
+  signingOut?: Fence
 }
-type Singleton = PinRecord & { generation?: string; runnerId?: string; lastAttempt?: LastAttempt }
-type Identity = Pick<DeviceRecord, "id" | "publicKey">
-type Device = DeviceRecord & { issuer?: string; attemptId?: string; predecessor?: Identity }
+export type Identity = Pick<DeviceRecord, "id" | "publicKey">
+export type DeviceRow = DeviceRecord & { issuer?: string; attemptId?: string; predecessor?: Identity; sent?: boolean; retried?: boolean }
 export type PinSource = {
   readonly slot: string
   readonly origin: string
@@ -40,11 +41,6 @@ export class PinError extends Error {
 const canonical = (id: string, length: number) =>
   typeof id === "string" && id.length === Math.ceil(length * 4 / 3) && fromB64u(id)?.length === length
 
-const singleton = ({ slot, hostKey, pinnedAt, runnerId, generation = b64u(random(16)), lastAttempt }: Singleton): SlotPins => ({
-  slot, generation, live: new Map([[hostId(hostKey), { hostKey, pinnedAt, runnerId: runnerId ?? null }]]), dropped: new Set(),
-  ...(lastAttempt !== undefined && { lastAttempt }),
-})
-
 const validate = (pins: SlotPins, slot: string): SlotPins => {
   const { live, dropped, generation } = pins
   if (pins.slot !== slot || !canonical(generation, 16) || !(live instanceof Map) || !(dropped instanceof Set) ||
@@ -59,6 +55,7 @@ const validate = (pins: SlotPins, slot: string): SlotPins => {
   }
   for (const id of dropped) if (!canonical(id, 32)) throw new PinError("storage")
   if (pins.lastHostId !== undefined && !live.has(pins.lastHostId)) throw new PinError("storage")
+  if (pins.signingOut !== undefined && pins.signingOut?.generation !== generation) throw new PinError("storage")
   const attempt = pins.lastAttempt
   if (attempt !== undefined && (!attempt || Object.keys(attempt).length !== 2 ||
       !canonical(attempt.attemptId, 16) || (attempt.outcome !== "denied" && attempt.outcome !== "unconfirmed"))) {
@@ -96,48 +93,20 @@ export const mergePins = (old: SlotPins, sender: Uint8Array, view: PinSet, now: 
   return result
 }
 
-const save = async (tx: IDBTransaction, pins: SlotPins) => {
-  const store = tx.objectStore("pins")
-  if (tx.db.version === 2) return request(store.put(pins))
-  if (pins.live.size !== 1 || pins.dropped.size) throw new PinError("storage")
-  const { hostKey, runnerId, pinnedAt } = pins.live.values().next().value!
-  const { slot, generation, lastAttempt } = pins
-  return request(store.put({ slot, generation, hostKey, pinnedAt, ...(runnerId && { runnerId }), ...(lastAttempt && { lastAttempt }) }))
+export const save = async (tx: IDBTransaction, pins: SlotPins) => {
+  await request(tx.objectStore("pins").put(pins))
 }
 
-const read = async (tx: IDBTransaction, slot: string): Promise<SlotPins | undefined> => {
+export const read = async (tx: IDBTransaction, slot: string, allowFence = false): Promise<SlotPins | undefined> => {
   const row = await request(tx.objectStore("pins").get(slot))
-  if (tx.db.version !== 1 && tx.db.version !== 2) throw new PinError("storage")
   if (row === undefined) return undefined
-  if (row.signingOut !== undefined) throw new PinError("stale")
-  if (tx.db.version === 2) return validate(row, slot)
-  if ("live" in row || "dropped" in row) throw new PinError("storage")
-  const pins = validate(singleton(row), slot)
-  if (row.generation === undefined) await save(tx, pins)
-  return pins
+  if (!allowFence && row.signingOut !== undefined) throw new PinError("stale")
+  return validate(row, slot)
 }
 
-// An upgrade commits only a change of representation. Reopen the operation
-// against the new rows before accepting any additional trust.
-const upgrade = (tx: IDBTransaction) => {
-  const req = tx.objectStore("pins").openCursor()
-  req.onsuccess = () => {
-    const cursor = req.result
-    if (!cursor) return
-    try {
-      const row = cursor.value
-      if ("live" in row || "dropped" in row || row.signingOut !== undefined) throw new PinError("storage")
-      cursor.update(validate(singleton(row), String(cursor.key)))
-      cursor.continue()
-    } catch {
-      tx.abort()
-    }
-  }
-}
-
-const transaction = async <T>(body: (tx: IDBTransaction) => Promise<T>, migrate = false): Promise<T> => {
+export const transaction = async <T>(body: (tx: IDBTransaction) => Promise<T>): Promise<T> => {
   try {
-    return await run(["pins", "devices"], "readwrite", body, migrate ? { version: 2, upgrade } : {})
+    return await run(["pins", "devices"], "readwrite", body)
   } catch (error) {
     if (error instanceof PinError) throw error
     throw new PinError("storage")
@@ -155,7 +124,7 @@ export const onPinsChanged = (reread: () => void): (() => void) => {
   return () => channel.close()
 }
 
-const invalidate = () => {
+export const invalidate = () => {
   const channel = new BroadcastChannel(changes)
   channel.postMessage(null)
   channel.close()
@@ -185,7 +154,10 @@ export const confirmPin = (slot: string, key: Uint8Array): Promise<SlotPins> => 
       if (!current || !equal(current.hostKey, hostKey)) throw new PinError("pin-mismatch")
       return { pins: prior, changed: false }
     }
-    const pins = singleton({ slot, hostKey, pinnedAt: Date.now() })
+    const pins: SlotPins = {
+      slot, generation: b64u(random(16)), dropped: new Set(),
+      live: new Map([[hostId(hostKey), { hostKey, runnerId: null, pinnedAt: Date.now() }]]),
+    }
     await save(tx, pins)
     return { pins, changed: true }
   }).then(({ pins, changed }) => {
@@ -194,19 +166,19 @@ export const confirmPin = (slot: string, key: Uint8Array): Promise<SlotPins> => 
   })
 }
 
-const matches = (current: Device, captured: Identity) =>
+export const matches = (current: DeviceRow, captured: Identity) =>
   current.id === captured.id && deviceIdOf(current.publicKey) === captured.id && equal(current.publicKey, captured.publicKey)
 
 /** Recheck the proof's exact device under the same lock as the pin union.
  * A successful pending attempt promotes its key in this commit too. */
-export const commitPins = async (source: PinSource, view: PinSet): Promise<SlotPins> => {
+export const commitPins = async (source: PinSource, view: PinSet, current = () => true): Promise<SlotPins> => {
   const { slot, origin, generation, device, hostKey, attemptId } = structuredClone(source)
   const snapshot = structuredClone(view)
   const apply = async (tx: IDBTransaction) => {
     const old = await read(tx, slot)
-    if (!old || old.generation !== generation) throw new PinError("stale")
+    if (!old || old.generation !== generation || !current()) throw new PinError("stale")
     const store = tx.objectStore("devices")
-    const devices: Device[] = await request(store.index("origin").getAll(origin))
+    const devices: DeviceRow[] = await request(store.index("origin").getAll(origin))
     const active = devices.find((d) => d.state === "active")
     const pending = devices.find((d) => d.state === "pending")
     if (devices.some((d) => d !== active && d !== pending)) throw new PinError("storage")
@@ -218,16 +190,8 @@ export const commitPins = async (source: PinSource, view: PinSet): Promise<SlotP
       if (active && (!pending.predecessor || !matches(active, pending.predecessor))) throw new PinError("stale")
     }
     const pins = mergePins(old, hostKey, snapshot, Date.now())
-    if (tx.db.version === 1 && (pins.live.size > 1 || pins.dropped.size)) return null
     for (const row of devices) {
-      if (row.issuer !== undefined) {
-        if (!old.live.has(row.issuer) && !old.dropped.has(row.issuer)) throw new PinError("storage")
-        continue
-      }
-      if (old.live.size !== 1 || old.dropped.size || await request(tx.objectStore("pins").count()) !== 1) {
-        throw new PinError("storage")
-      }
-      await request(store.put({ ...row, issuer: hostId(hostKey) }))
+      if (!row.issuer || (!old.live.has(row.issuer) && !old.dropped.has(row.issuer))) throw new PinError("storage")
     }
     if (attemptId !== undefined && pending) {
       if (active) await request(store.delete(active.id))
@@ -235,12 +199,12 @@ export const commitPins = async (source: PinSource, view: PinSet): Promise<SlotP
       await request(store.put({ id, origin, name, createdAt, publicKey, privateKey, issuer, state: "active" }))
     }
     await save(tx, pins)
+    if (!current()) throw new PinError("stale")
     const changed = attemptId !== undefined || pins.dropped.size !== old.dropped.size ||
       pins.live.size !== old.live.size || [...pins.live].some(([id, pin]) => old.live.get(id)?.runnerId !== pin.runnerId)
     return { pins, changed }
   }
-  const result = await transaction(apply) ?? await transaction(apply, true)
-  if (!result) throw new PinError("storage")
+  const result = await transaction(apply)
   if (result.changed) invalidate()
   return result.pins
 }

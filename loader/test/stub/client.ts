@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// A stand-in for `/client.js` (client/API.md, version 1), for the loader's tests before and
+// A stand-in for `/client.js` (client/API.md, version 2), for the loader's tests before and
 // beside the real one: it speaks plain HTTP to the stub server's `/__stub/*` instead of the
 // channel, but keeps the API's shape, its pin rule and its IndexedDB name.
 
-export const apiVersion = 1
-export const channelVersions: readonly number[] = [1]
+export const apiVersion = 2
+export const channelVersions: readonly number[] = [2]
 
 class LinkError extends Error {
   constructor(
@@ -118,19 +118,21 @@ export async function openGuest(options: { slot: string; origin?: string; hostKe
       return pin === hostKey
     },
     device,
+    async pendingAttempt() {
+      const saved = await device()
+      if (saved?.state !== "pending") return null
+      return { async abandon() {
+        if ((await device())?.id !== saved.id) return "changed"
+        await drop("device")
+        await set("warning", true)
+        return "unconfirmed"
+      } }
+    },
+    async warning() {
+      return await get("warning") ? { async acknowledge() { await drop("warning"); return true } } : null
+    },
     async signIn(o: { code: string; name: string; signal?: AbortSignal; onState?: (s: State) => void }) {
-      // As the real guest: a pending key for this same code is asked about first, and a new
-      // code drops a pending key unasked, since a fresh code gets a fresh key.
-      const earlier = await device()
-      if (earlier?.state === "pending" && earlier.code === o.code) {
-        await prepare(o.signal, o.onState)
-        await handshake(o.signal)
-        if (await hello(earlier.id, o.signal)) {
-          const active = { ...earlier, state: "active" as const }
-          await set("device", active)
-          return { ok: true, device: active }
-        }
-      } else if (earlier?.state === "pending") await drop("device")
+      if ((await device())?.state === "pending") throw new LinkError("unresolved")
       await prepare(o.signal, o.onState)
       await handshake(o.signal)
       const answer = (await (await call("sign-in", { code: o.code, name: o.name }, o.signal)).json()) as { ok: boolean; reason?: string; id?: string; lost?: boolean; words?: string }
@@ -155,8 +157,7 @@ export async function openGuest(options: { slot: string; origin?: string; hostKe
         await prepare(o.signal, o.onState)
         await handshake(o.signal)
         if (!(await hello(mine.id, o.signal))) {
-          await drop("device")
-          return { outcome: "rejected" as const, reason: "unknown" as const }
+          return { outcome: "error" as const, kind: "unresolved" }
         }
         const active = { ...mine, state: "active" as const }
         await set("device", active)

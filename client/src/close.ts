@@ -9,6 +9,7 @@ export type Advice =
   | "update-page"
   | "update-host"
   | "unpaired"
+  | "moved"
   | "offline"
   | "paused"
   | "not-this-relay"

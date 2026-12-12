@@ -5,7 +5,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import { utf8 } from "../src/bytes.ts"
-import { LinkError } from "../src/guest/index.ts"
+import { LinkError } from "../src/guest/engine.ts"
 import { drive, pair, world } from "./fixture.ts"
 
 test("a ~300-file build whose manifest is over 64 KiB: fetchBuild gets every file", async () => {

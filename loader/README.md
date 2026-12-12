@@ -7,6 +7,9 @@ The relay-served first page for the tunnel (design §1 and §6, Novadeck's
 | --- | --- |
 | `/` | The loader page: reads `#t1.<host key>.<code>` and clears it, checks `/version`, registers the service worker, pairs through `/client.js`, fetches the computer's build, opens `/app/`. |
 | `/client.js` | The channel library's guest role (`@novadeck/link-client/guest`), bundled. The app imports it too. |
+| `/loader/recovery.js` | Scanner, interrupted pairing and recovery screens, loaded on demand. |
+| `/loader/failover.js` | Selects the remaining eligible hosts after a failed attempt. |
+| `/loader/rebind.js` | Clears the previous slot’s data on a single-origin rebind. |
 | `/sw.js` | The service worker, scoped to `/app/`: serves the app's files from Cache Storage with the headers the host's manifest gives them. |
 | `/loader/*` | The page's script, style, QR decoder, web app manifest, and the viewer frames at `/loader/viewer-frame/<sha256>.html`. |
 | `/app/*` | Never the relay's: when one reaches it, no service worker took it, and it answers `302 /?from=app` so the loader can say "open this in your browser". |
@@ -18,7 +21,7 @@ The relay-served first page for the tunnel (design §1 and §6, Novadeck's
 ```ts
 import { configureLoader } from "@novadeck-link/loader/serve"
 const { loader, serveLoader } = await configureLoader(process.env.RELAY_POLICY)
-// Every GET/HEAD that isn't /version or /r1/*:
+// Every GET/HEAD outside /version and the relay protocol paths:
 const answer = serveLoader(method, pathname)   // { status, headers, body } | null → the relay's 404
 // /version's `channels` is loader.channelVersions; `loader` is loader.commit.
 ```
@@ -67,12 +70,26 @@ the loader does, and a reload clears it.
 
 A failed pairing again on a phone that's already paired says `/?paired`: it still is.
 
-A pending key is asked about before a new code is spent. The client drops a pending key when a
-new code comes, so a new link first settles the old key: if the computer holds it, the phone is
-paired with no code spent; if the computer wasn't reached, the try goes on and a refusal says
-nothing. Each try (a link, a scan, a paste, Try again) clears the mark first, so the address never
-says more than the try under way. After `/?unpaired` the page still shows the scanner, and a
-pairing made there says `/?paired`: whoever reads the mark decides whether to wait for that.
+Before spending a new code the loader asks the original computer about a pending key, even
+when the phone still has an older active key. A lost reply can mean pairing succeeded.
+**Try again** checks with the issuer. **Pair again** asks for confirmation before removing
+only that attempt. A local reset cannot revoke it on the computer. The warning survives a
+reload until acknowledged, and resetting never sets `/?unpaired`. Each try clears the
+previous mark. A successful pairing from the scanner sets `/?paired`.
+
+## Choosing a build source
+
+The loader requires API 2 and offers only channel 2. An older runner gets an update
+message before any code is spent. The first open clears an older browser store and
+asks for a fresh pairing. The guest prefers the pairing machine or
+the previous successful build source, and can try another pinned machine on the same
+origin. The relay selects a route. The client checks that machine's own Noise key.
+See [Shared origin and machine pins](../client/README.md#shared-origin-and-machine-pins).
+
+Every new source needs its own build check with the active service worker. A policy
+refusal can offer a previous build only if the worker still authorises it. When all
+machines are offline, a returning phone can open the same verified cache. With no
+cache the page offers a retry and keeps the device and pins.
 
 ## The tap before pairing
 

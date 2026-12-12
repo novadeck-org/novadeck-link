@@ -11,7 +11,7 @@ import { join } from "node:path"
 import { after, before, test } from "node:test"
 import { fileURLToPath } from "node:url"
 
-import { memoryStorage, openGuest, type Guest } from "../src/guest/index.ts"
+import { memoryStorage, openTestGuest as openGuest, type Guest } from "../src/guest/engine.ts"
 import { admissionHeader, createHost, generateHostKey, generateSlotKey, slotOf, wsDial, type Host, type HostEvent, type WsClass } from "../src/host/index.ts"
 import { StubRunner } from "./fixture.ts"
 
@@ -83,7 +83,9 @@ const computer = async (options: { dial?: "ws" } = {}) => {
   const origin = `http://${slot}.localhost:${port}`
   const runner = new StubRunner()
   const events: HostEvent[] = []
+  const runnerId = crypto.randomUUID()
   const host: Host = createHost({
+    pool: { runnerId, pins: () => ({ add: [{ runnerId, hostKey: hostKey.publicKey }], drop: [] }) },
     hostKey,
     slot,
     origin,

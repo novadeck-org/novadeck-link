@@ -5,7 +5,7 @@ import { test } from "node:test"
 
 import type { Bytes } from "../src/bytes.ts"
 import { encodeMode, type Frame } from "../src/frames.ts"
-import { memoryStorage } from "../src/guest/index.ts"
+import { memoryStorage } from "../src/guest/engine.ts"
 import { drive, pair, wire, world } from "./fixture.ts"
 import { newKey, provenRawGuest, rawGuest, type RawGuest } from "./raw.ts"
 import { ClockView, flush, type VirtualClock } from "./sim.ts"

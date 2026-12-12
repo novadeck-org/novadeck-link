@@ -2,7 +2,7 @@
 // The loader end to end: the real `/client.js` in the browser, the Node relay serving the loader
 // and splicing, and a host on the channel library's host role answering bootstrap.
 import { expect, test, type Page } from "../steady.ts"
-import { randomBytes } from "node:crypto"
+import { b64u, generateHostKey } from "@novadeck/link-client/host"
 // @ts-expect-error: plain JS modules.
 import { appBuild } from "../stub/server.mjs"
 // @ts-expect-error: plain JS modules.
@@ -119,8 +119,8 @@ test("a pending key and a new link whose code is no good: the key is asked about
   await expect(page.getByRole("button", { name: "Try again" })).toBeVisible({ timeout: 20_000 })
   const [registered] = newDevices(before)
   expect(await kept(page)).toEqual({ devices: [{ id: registered, state: "pending" }], pins: 1 })
-  // The real client drops a pending key unasked when a new code comes. With a spent one, that
-  // left nothing here and `/?unpaired`, for a phone whose key the computer holds.
+  // Spending this code before checking the earlier key could falsely mark
+  // a phone unpaired even though the computer holds its key.
   const spent = host.invite().code
   host.state.codes.delete(spent)
   const seen = addresses(page)
@@ -322,7 +322,7 @@ test("pairs from the QR link and loads the app over the channel", async ({ page 
   expect(host.state.devices.size).toBeGreaterThan(0)
   const app = await page.evaluate(() => (window as unknown as { __app: { controlled: boolean; api: number } }).__app)
   expect(app.controlled).toBe(true)
-  expect(app.api).toBe(1)
+  expect(app.api).toBe(2)
   // A new build on the computer reaches the next visit.
   host.state.build = appBuild("build-2")
   await page.goto(`${host.origin}/`)
@@ -332,21 +332,36 @@ test("pairs from the QR link and loads the app over the channel", async ({ page 
 test("an old pin and a QR for the same slot with another host key: refused, pin kept", async ({ page }) => {
   await follow(page, host.invite().link)
   await expectApp(page)
-  const other = randomBytes(32).toString("base64url")
+  const other = b64u(generateHostKey().publicKey)
   await page.goto(`${host.origin}/#t1.${other}.${host.invite().code}`)
   await expect(screen(page)).toHaveAttribute("data-screen", "wrong-computer")
   await page.goto(`${host.origin}/`)
   await expectApp(page)
 })
 
-test("a new slot's pin is written only after the handshake succeeds", async ({ page }) => {
-  // A wrong host key never gets past the relay's knock: nothing is pinned.
-  const wrong = randomBytes(32).toString("base64url")
+test("a noncanonical host key never reaches the relay or the storage recovery screen", async ({ page }) => {
+  const sockets: string[] = []
+  page.on("websocket", socket => sockets.push(socket.url()))
+  const wrong = b64u(new Uint8Array(32).fill(255))
+  await page.goto(`${host.origin}/#t1.${wrong}.${host.invite().code}`)
+  await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+  expect(sockets).toEqual([])
+  expect(await kept(page)).toEqual({ devices: [], pins: 0 })
+})
+
+test("a new slot's pin is written only after the handshake succeeds", async ({ page, request }) => {
+  const { protocols } = await (await request.get(host.origin + "/version")).json()
+  const wrong = b64u(generateHostKey().publicKey)
   await follow(page, `${host.origin}/#t1.${wrong}.${host.invite().code}`)
-  // The relay refuses its knock (`not-this-relay`, `unknown-phone`), which says only that the
-  // link's key isn't this computer's: the phone offers a new QR code, and deletes nothing.
+  // r2 waits for that exact key even when another host is online. r1
+  // refuses the knock immediately. Neither route may install the candidate.
+  if (protocols.includes("r2")) {
+    await expect(screen(page)).toHaveAttribute("data-screen", "waiting")
+    await page.getByRole("button", { name: "Cancel" }).click()
+  }
   await expect(screen(page)).toHaveAttribute("data-screen", /^(scan|not-this-relay|unknown-phone)$/, { timeout: 20_000 })
   await expect(page.getByRole("button", { name: /Scan a QR code|Pair with a new QR code/ })).toBeVisible()
+  expect(await kept(page)).toEqual({ devices: [], pins: 0 })
   // So the right link still pairs.
   await follow(page, host.invite().link)
   await expectApp(page)
@@ -399,6 +414,110 @@ test("the relay serves the loader's files and frames with their headers", async 
   const page = await request.get(`${host.origin}/`)
   expect(page.headers()["content-security-policy"]).toContain("frame-ancestors 'none'")
   const version = await (await request.get(`${host.origin}/version`)).json()
-  expect(version.channels).toEqual([1])
+  expect(version.channels).toEqual([2])
   expect((await request.get(`${host.origin}/app/`, { maxRedirects: 0 })).headers()["location"]).toBe("/?from=app")
+})
+
+test("resetting an uncertain pairing keeps the pin and warns again on reload", async ({ page }) => {
+  const before = new Set(host.state.devices.keys())
+  host.state.loseAnswer = true
+  const seen = addresses(page)
+  await follow(page, host.invite().link)
+  await page.getByRole("button", { name: "Pair again", exact: true }).click()
+  await expect(screen(page)).toContainText("Resetting here won’t revoke it")
+  await expect(page.getByRole("button", { name: "Keep trying" })).toBeVisible()
+  await page.getByRole("button", { name: "Reset this attempt" }).click()
+  await expect(screen(page)).toHaveAttribute("data-screen", "unconfirmed")
+  await page.reload()
+  await expect(screen(page)).toHaveAttribute("data-screen", "unconfirmed")
+  await page.getByRole("button", { name: "I understand" }).click()
+  await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+  expect(seen).not.toContain("/?unpaired")
+  expect(await kept(page)).toEqual({ devices: [], pins: 1 })
+  expect(newDevices(before)).toHaveLength(1)
+  await page.goto(host.invite().link)
+  await expectApp(page)
+  expect(newDevices(before)).toHaveLength(2)
+})
+
+test("initial channel 2 pin on an r1 host control, before an app receives its build", async ({ page }) => {
+  const pooled = await startHost({ relay: `http://localhost:${relay.port}`,
+    originOf: (slot: string) => `http://${slot}.localhost:${relay.port}`, build: appBuild("pooled"), pool: true })
+  try {
+    const paths: string[] = []
+    page.on("request", r => paths.push(new URL(r.url()).pathname))
+    await follow(page, pooled.invite().link)
+    await expectApp(page, "pooled")
+    expect(paths).not.toContain("/loader/recovery.js")
+    expect(paths).not.toContain("/loader/failover.js")
+    expect(paths).not.toContain("/loader/rebind.js")
+    const record = await page.evaluate(async slot => {
+      const path = "/client.js"
+      const client = await import(path)
+      return (await client.openGuest({ slot })).hosts()
+    }, pooled.slot)
+    expect(record).toEqual([{ hostId: pooled.knock, runnerId: pooled.runnerId }])
+  } finally { await pooled.stop() }
+})
+
+test("a channel 2 issuer can revoke a pending key after a lost reply", async ({ page }) => {
+  const issuer = await startHost({ relay: `http://localhost:${relay.port}`,
+    originOf: (slot: string) => `http://${slot}.localhost:${relay.port}`, build: appBuild("pooled"), pool: true })
+  try {
+    issuer.state.loseAnswer = true
+    await follow(page, issuer.invite().link)
+    await expect(screen(page)).toHaveAttribute("data-screen", "pending")
+    issuer.revoke([...issuer.state.devices.keys()][0])
+    await page.reload()
+    await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+    expect(address(page)).toBe("/?unpaired")
+    expect(await kept(page)).toEqual({ devices: [], pins: 1 })
+  } finally { await issuer.stop() }
+})
+
+test("r2 selects another enrolled machine after the first refuses the build or goes offline", async ({ page, request }) => {
+  const { protocols } = await (await request.get(host.origin + "/version")).json()
+  test.skip(!protocols.includes("r2"), "requires a multi-host relay")
+  const common = { relay: `http://localhost:${relay.port}`, protocol: "r2", pool: true,
+    originOf: (slot: string) => `http://${slot}.localhost:${relay.port}` }
+  const a = await startHost({ ...common, build: appBuild("first") })
+  let b
+  try {
+    b = await startHost({ ...common, slotKey: a.keys.slotKey, build: appBuild("second") })
+    a.state.peers.push({ hostKey: b.keys.hostKey.publicKey, runnerId: b.runnerId })
+    await follow(page, a.invite().link)
+    await expectApp(page, "first")
+    const saved = await kept(page)
+    b.state.devices = new Map(a.state.devices)
+    // A now has no usable build. The next visit must load the lazy module
+    // and try B with a new bootstrap, still using the same phone key.
+    const paths: string[] = []
+    page.on("request", r => paths.push(new URL(r.url()).pathname))
+    a.state.build = { manifest: appBuild("unavailable").manifest, files: {} }
+    await page.goto(a.origin)
+    await expectApp(page, "second")
+    expect(paths).toContain("/loader/failover.js")
+    expect(b.state.fileRequests.length).toBeGreaterThan(0)
+    await a.leave()
+    b.state.build = appBuild("only-b")
+    await page.goto(a.origin)
+    await expectApp(page, "only-b")
+    expect(await kept(page)).toEqual(saved)
+  } finally {
+    await b?.stop()
+    await a.stop()
+  }
+})
+
+test("an old runner asks for an update without spending the code", async ({ page }) => {
+  const old = await startHost({ relay: `http://localhost:${relay.port}`, pool: false,
+    originOf: (slot: string) => `http://${slot}.localhost:${relay.port}`, build: appBuild("old") })
+  try {
+    const { code, link } = old.invite()
+    await follow(page, link)
+    await expect(screen(page)).toHaveAttribute("data-screen", "host-update")
+    await expect(screen(page)).toContainText("Update Novadeck on this computer")
+    expect(old.state.codes.has(code)).toBe(true)
+    expect(await kept(page)).toEqual({ devices: [], pins: 0 })
+  } finally { await old.stop() }
 })

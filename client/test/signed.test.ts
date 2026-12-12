@@ -5,7 +5,8 @@ import { test } from "node:test"
 import { sha256 } from "@noble/hashes/sha2.js"
 import { hex, utf8 } from "../src/bytes.ts"
 import { decodeSigned, encodeSigned } from "../src/signed.ts"
-import { apiVersion, LinkError } from "../src/guest/index.ts"
+import { apiVersion } from "../src/guest/index.ts"
+import { LinkError } from "../src/guest/engine.ts"
 import { drive, pair, world } from "./fixture.ts"
 
 const vector = async () => {
@@ -14,7 +15,7 @@ const vector = async () => {
 }
 
 test("signed fetchBuild preserves the shared vector bytes and waits before all file requests", async () => {
-  assert.equal(apiVersion, 1)
+  assert.equal(apiVersion, 2)
   const w = world()
   const raw = await vector()
   w.runner.bootstrap.signed = () => raw

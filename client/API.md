@@ -1,4 +1,4 @@
-# `@novadeck/link-client`: API, version 1
+# `@novadeck/link-client` API
 
 The channel library for the tunnel (design: Novadeck's `architecture/tunnel-design.md`, §2, §4, §6).
 It has two roles:
@@ -22,7 +22,7 @@ Conventions:
 ## Shared: `@novadeck/link-client`
 
 ```ts
-export const channelVersions: readonly number[]      // guest offer and non-pool host default [1]
+export const channelVersions: readonly number[]      // non-pool host default [1], guest entry advertises [2]
 export const oldestSafeVersion: number                // 1
 
 export const Close = {
@@ -39,6 +39,7 @@ export type Advice =
   | "update-page"      // 4005, this side is too old
   | "update-host"      // 4005, the computer is too old
   | "unpaired"         // the computer's own 4002 (its close frame, inside the channel): pair again
+  | "moved"            // API 2: authenticated 4002 moved for this device, pair again on the new slot
   | "offline"          // 4000: "waiting for your computer"
   | "paused"           // 4007
   | "not-this-relay"   // 4003 (reason: "secret" | "unconfigured" | other); the relay's 4002 unknown-phone
@@ -84,6 +85,52 @@ Reasons follow contract 1 §1.8: a detail word, then `key=value` words; `retry=<
 
 ---
 
+## Pool guest (API 2)
+
+The guest exports `apiVersion = 2` and `channelVersions = [2]` directly.
+Require API 2 before opening a guest. An old runner gets `4005 update-host`
+before the phone spends a code. Show “Update Novadeck on this computer”.
+The guest reads schema 2 of `novadeck-link`. Its first open atomically clears
+an older store. Pair again with a fresh code.
+
+- Use `await guest.hosts()` in place of a single host key. Subscribe first with
+  `guest.onHostsChanged(listener)`, which returns an unsubscribe function.
+  Reread on notification. Each live entry has a `hostId` (the 43-character
+  base64url knock) and `runnerId` (canonical UUID, null until introduced).
+  Entries are ordered by host id. Candidates and dropped keys stay private.
+- `prepare`, `connect`, `bootstrap` and `fetchBuild` take an optional `hostId`.
+  Without it the guest can try another pinned host, preferring the pairing
+  host or last successful build source. A named target is mandatory for that
+  call. A malformed id gives `bad-link`, a missing pin gives `pin-mismatch`.
+  Each result carries `hostId` and `relay` (`r1` or `r2`). The selection on a
+  prepared socket is a hint until Noise completes. Use that socket once,
+  with the same guest and a compatible target.
+- On channel 2, after the wire handshake succeeds and before publishing the
+  session, await `connection.acceptWire({ channel: connection.channel,
+  deviceId: answer.deviceId, runnerId: answer.server.id })`. Take both ids
+  from the accepted answer. Never call it on rejection. Close a rejected
+  channel and check the device with a new bootstrap on that host. A duplicate
+  call, wrong channel or mismatched identity fails with `protocol`. The first
+  authenticated pin update commits before this promise resolves.
+- Only a guest opened with the link key can call `signIn`. Codes and pending
+  checks go only to their issuer. Check `await guest.pendingAttempt()` even
+  beside an active key. When present, its one-use `abandon()` is for an explicit
+  local reset after confirmation. It returns `changed` after a race or
+  `unconfirmed` after removing that attempt. This cannot revoke a remote key.
+  `await guest.warning()` returns null or a handle whose `acknowledge()` clears
+  only that same warning. An authenticated `4002 moved` gives advice `moved`
+  and requires fresh pairing.
+- A channel 2 host that does not know the phone or refuses its proof returns
+  `host-refused`. Keep the phone's key. Only an explicit revocation or a
+  verified sign-out can remove it. A possibly sent redemption stays pending
+  on `unknown`, with error `unresolved` until settlement or confirmed reset.
+
+Before each new socket the guest reads a fresh same-origin `/version`.
+Only an explicit legacy response selects r1. Bad capabilities or a failed
+read give `discovery`, and an unsupported protocol set gives `update-relay`.
+Neither authorizes downgrading. A new build source gets its own awaited
+`onManifest` check before any files. See [Shared origin and machine pins](README.md#shared-origin-and-machine-pins).
+
 ## Guest role: `/client.js`
 
 The loader bundles `@novadeck/link-client/guest` as `/client.js`. The app imports it with
@@ -91,7 +138,7 @@ The loader bundles `@novadeck/link-client/guest` as `/client.js`. The app import
 `apiVersion` it doesn't know, means "this relay needs an update".
 
 ```ts
-export const apiVersion: 1
+export const apiVersion: 2
 export const channelVersions: readonly number[]
 
 export function openGuest(options: GuestOptions): Promise<Guest>
@@ -113,21 +160,21 @@ export type GuestOptions = {
   readonly slot: string
   /** The slot's origin, which the channel binds. Default: `location.origin`. */
   readonly origin?: string
-  /** Where `/r1/guest` lives. Default: `origin` with `wss:`. */
-  readonly relayUrl?: string
   /** The link's host key (32 bytes, or its b64u from the `#t1.` fragment). A candidate only,
    *  until a handshake with it succeeds. Left out: the slot's pin is used. */
   readonly hostKey?: Uint8Array | string
   /** The relay's pair rate and burst (bytes/s, bytes), which the guest paces its uploads against
-   *  (contract 1 §1.5, at 90% of `rate × 10 + burst` over a sliding 10 s). Left out: read once from
-   *  `<origin>/version`, alongside the first knock; contract 1's defaults if that fails. */
+   *  (contract 1 §1.5, at 90% of `rate × 10 + burst` over a sliding 10 s). Defaults to
+   *  the current relay's published limits. */
   readonly pace?: { readonly rate: number; readonly burst: number }
 }
 ```
 
-`openGuest` opens the client's IndexedDB (`novadeck-link`, its own schema version) and checks the
-pin. **Throws** `LinkError`:
-- `pin-mismatch`: the slot has a pin and `hostKey` differs. The link is refused.
+`openGuest` is local. Reopen after sign-out or a reset. The guest rereads the
+live pins before dialing. A dropped machine cannot be selected again.
+
+**Throws** `LinkError`:
+- `pin-mismatch`: the slot has pins and `hostKey` matches no live pin. The link is refused.
 - `unpaired`: no `hostKey` and no pin.
 - `storage`: IndexedDB can't be opened (private mode, blocked).
 - `bad-link`: `origin` isn't an origin, or `hostKey` isn't a 32-byte key.
@@ -147,30 +194,33 @@ same code is still good. Two things follow:
   with no pin has nothing to settle. (Devices are kept per origin and pins per slot, so on a
   single-origin relay `stored` for another slot shows the origin's device with no pin.)
 
-**Only the computer's own answer about a key drops it.** `hello` is refused about a key in three
-ways: `unknown`, `refused` and `bad-proof`. Any other refusal (`error`, where the computer failed
-while looking the key up or part-way through a sign-in) says nothing of the key, which the computer
-may hold: the call throws `protocol` (`settle` answers `error`), and the pending key is kept, so
-the same code again, or the next `settle`, asks once more.
+**Only an authenticated, conclusive answer retires a key.** A machine may
+simply lack the device. `unknown`, `refused` or `bad-proof` on that host
+gives `host-refused` and retains the key. An interrupted redemption followed
+by `unknown` gives `unresolved` because the first request could still commit.
+An internal lookup failure gives `protocol`. All three keep the pending key.
 
 ```ts
 export interface Guest {
   readonly slot: string
   readonly origin: string
-  readonly hostKey: Uint8Array
+  hosts(): Promise<readonly { hostId: string; runnerId: string | null }[]>
+  onHostsChanged(listener: () => void): () => void
+  pendingAttempt(): Promise<null | { abandon(): Promise<"unconfirmed" | "changed"> }>
+  warning(): Promise<null | { acknowledge(): Promise<boolean> }>
   /** True once the host key is pinned for this slot. */
   readonly pinned: boolean
 
   /** This origin's device, if any. `pending` = a sign-in whose answer may have been lost. */
   device(): Promise<Device | null>
 
-  /** Open `/r1/guest`, knock, and wait for `ready`. No timeout of its own: abort it with `signal`.
+  /** Discover the relay, knock, and wait for `ready`. No timeout of its own: abort it with `signal`.
    *  Its states drive the "waiting for your computer" screen. */
-  prepare(options?: Waits): Promise<Prepared>
+  prepare(options?: Target): Promise<Prepared>
 
   /** Connect in `wire` mode. Uses `prepared` if given (single use), else prepares itself.
    *  Settles a pending device first (see signIn). */
-  connect(options?: { readonly prepared?: Prepared } & Waits): Promise<WireConnection>
+  connect(options?: { readonly prepared?: Prepared } & Target): Promise<WireConnection>
 
   /** Pair this browser with a code from the link. */
   signIn(options: {
@@ -191,14 +241,14 @@ export interface Guest {
   /** A `bootstrap` connection bound to this device by `hello`. The caller closes it when done:
    *  bootstrap connections are short (contract 2 §2.10). signIn, settle and fetchBuild open and
    *  close their own. */
-  bootstrap(options?: { readonly prepared?: Prepared } & Waits): Promise<BootstrapSession>
+  bootstrap(options?: { readonly prepared?: Prepared } & Target): Promise<BootstrapSession>
 
   /** Fetch the computer's build: the manifest, then every file `have` doesn't already hold,
    *  each checked against the manifest's SHA-256. Resolves only when all are fetched and checked.
    *  The manifest is checked first, before any file is fetched: at most 4096 files and 256 MiB in
    *  all, each file at most 40 MiB less 64 KiB and 4 bytes (its answer is one message), with a path (at most 1024 characters, none twice) and a
    *  64-hex SHA-256; else `protocol`. */
-  fetchBuild(options?: Waits & {
+  fetchBuild(options?: Target & {
     readonly have?: (file: ManifestFile) => boolean | Promise<boolean>
     readonly onProgress?: (done: number, total: number) => void
     readonly onManifest?: (signed: SignedEnvelope | null) => void | Promise<void>
@@ -221,7 +271,7 @@ export type Waits = {
 export type PrepareState = "connecting" | "waiting" | "ready"
 
 export class LinkError extends Error { readonly kind: LinkErrorKind; readonly ending: Ending | undefined }
-export type LinkErrorKind = "pin-mismatch" | "unpaired" | "storage" | "aborted" | "ended" | "handshake" | "bad-link" | "protocol"
+export type LinkErrorKind = "pin-mismatch" | "unpaired" | "storage" | "aborted" | "ended" | "handshake" | "bad-link" | "protocol" | "retired" | "unresolved" | "host-refused" | "discovery" | "update-relay"
 
 export type Device = {
   readonly id: string                       // 22-char b64u, from SHA-256 of the 65-byte public key
@@ -230,17 +280,15 @@ export type Device = {
   readonly createdAt: number                // ms since epoch
 }
 
-export type Prepared = { readonly abort: () => void }   // opaque socket at `ready`
+export type Target = Waits & { readonly hostId?: string }
+export type Selected = { readonly hostId: string; readonly relay: "r1" | "r2" }
+export type Prepared = Selected & { readonly abort: () => void }   // opaque socket at `ready`
 
 export type Settled =
-  /** A device is active here. With a pending key, the computer was asked and knows it (a `hello`),
-   *  and it's now the active one; or, beside an active key, the computer never got the pending
-   *  one, so the active key stays as it was. With no pending key the active one is answered at
-   *  once: `settle` doesn't ask the computer about it (`connect` and `bootstrap` do). */
+  /** A confirmed device is active. Without a pending key this is a local read. */
   | { readonly outcome: "paired"; readonly device: Device }
-  /** The computer answered, inside the channel, and doesn't take the pending key: it never got it
-   *  (`unknown`), signed it out (`refused`), or couldn't check it (`bad-proof`). The key is dropped
-   *  here; the pin stays. The computer's words aren't passed on. */
+  /** An unsent reservation can be dropped on an authenticated unknown response.
+   *  A possibly sent redemption stays pending and gives an unresolved error. */
   | { readonly outcome: "rejected"; readonly reason: "unknown" | "refused" | "bad-proof" }
   /** The computer couldn't be reached, or the connection ended before its answer. The pending key
    *  is kept as it was: settle again later. */
@@ -263,9 +311,13 @@ What each `LinkError` kind means, and which calls throw it:
 | Kind | Means | Thrown by |
 | --- | --- | --- |
 | `bad-link` | `origin` or `hostKey` is malformed | `openGuest` |
-| `pin-mismatch` | the slot has a pin and the link's `hostKey` differs | `openGuest` |
-| `unpaired` | no pin (`openGuest`); no device here; or the computer refused the pending device's `hello` (the pending key is dropped). Pair again. | `openGuest`, `connect`, `bootstrap`, `fetchBuild` |
-| `storage` | IndexedDB failed, on open or on any read or write. From `signIn` it also means the pin couldn't be written, so the code wasn't sent. | every call but `prepare` and `settle` |
+| `pin-mismatch` | link key outside the live pins, or stale guest, device or generation | any guest operation |
+| `host-refused` | local refusal in a pool, device retained | authentication |
+| `unresolved` | previous redemption may still commit, wrong issuer or sign-out in progress | opening or authenticating |
+| `discovery` | Unable to verify the relay's capabilities | opening a connection |
+| `update-relay` | The relay supports no usable protocol | opening a connection |
+| `unpaired` | No pin, no device or a verified revocation. Pair again. | `openGuest`, `connect`, `bootstrap`, `fetchBuild` |
+| `storage` | IndexedDB failed. A failed reservation prevents sending the code. A failed promotion retains the pending key. | every call except `settle` |
 | `aborted` | the call's `signal` fired | `prepare`, `connect`, `signIn`, `bootstrap`, `fetchBuild` |
 | `ended` | the socket or connection ended first; `.ending` says why and what to do. A pending device whose `hello` couldn't reach the computer is kept, and `connect`/`bootstrap` throw this with that Ending. | `prepare`, `connect`, `signIn`, `bootstrap`, `fetchBuild` |
 | `handshake` | the Noise handshake failed: the relay paired this knock with a host that doesn't hold the key | `connect`, `signIn`, `bootstrap`, `fetchBuild` |
@@ -273,34 +325,36 @@ What each `LinkError` kind means, and which calls throw it:
 | `protocol` | the computer's answer broke contract 2, or said only that it failed (`error`): a `hello` refused other than `unknown`/`refused` (`bootstrap`), a pending key's `hello` or a `sign-in` refused other than in the ways contract 2 names (the pending key is kept), or a manifest or file that doesn't check out (`fetchBuild`). A malformed envelope closes the connection 4006 instead (`ended`). | `connect`, `signIn`, `bootstrap`, `fetchBuild` |
 
 `settle` throws none of these: it answers. A computer that can't be reached is its `pending` (with
-the Ending), and any other `LinkError` its `error`, with the kind. `stored` throws only `storage`
-and `bad-link`. `signOut`
-throws only `storage`: it deletes the device here whatever happens, and `told` says whether the
-computer heard: true only for its `{ok}` answer, or its own close frame (inside the channel) saying
-`signed-out` or `revoked`. A close on the socket alone never counts. `device` and `forget` throw
-only `storage`.
+the Ending), and any other `LinkError` its `error`, with the kind.
+`signOut` advances the generation and captures both devices before contacting
+their issuers. It clears those keys locally even if the network fails. `told`
+requires confirmation for every possibly enrolled key. Only the computer's
+`ok` or an authenticated sign-out or revocation counts. If interrupted, the
+next open completes local cleanup and preserves an uncertainty warning.
 
-A computer that was rebound to a new host key doesn't show up as `handshake`. While it's online,
-the relay refuses the old key's knock with 4002 at once (`ended`, advice `not-this-relay`: the
-relay's word, not the computer's, so nothing is deleted). While it's
-offline, the relay can't tell: `waiting`, then 4000 `offline` after 10 minutes.
+An r1 relay can refuse an unknown knock with `4002 unknown-phone`. A named r2
+open can wait for that exact machine even while another is online. Neither
+response authorises a change to the phone's pins.
 
 **`signIn` does the design's whole lost-answer order itself** (§2):
 1. A pending key from an earlier try with the **same code** is tried with `hello` first (the same
-   `verify` as `wire`); signed in → done; refused → the key is dropped. *Departs from the design,
+   `verify` as `wire`); signed in → done. An explicit revocation retires the key. *Departs from the design,
    agreed 12-07:* the design tries `wire` here, but the library can't read the runner's
    `wire.handshake` answer, and `hello` goes through the same `verify`, so the outcome is the same.
 2. Unknown → it redeems once more with the same key.
-3. `known-key` for that key → back to 1, once; still not signed in → `known-key`.
-4. `code` → the pending key is dropped; the next `signIn` (with a fresh code) makes a fresh key.
+3. `known-key` for that key → back to 1, once. An inconclusive reply keeps the attempt.
+4. A definitive code refusal on the sole redemption retires that pending key.
 
-A **different** code always gets a fresh key, made once the connection is open and the pin is
-written (above). If this origin already has an active device,
+A **different** code waits for the pending attempt to settle before creating a
+fresh key. If this origin already has an active device,
 `signIn` sends `replaces` with it, and deletes the old one here once the new one is signed in.
 Throws `LinkError` kinds: `aborted`, `ended` (with `.ending: Ending`), `handshake`, `storage`.
 
 ```ts
 export interface WireConnection {
+  readonly hostId: string
+  readonly relay: "r1" | "r2"
+  acceptWire(answer: { channel: WireChannel; deviceId: string; runnerId: string }): Promise<void>
   /** Shaped like `@novadeck/wire`'s Channel: give it to the wire client as is.
    *  Text arrives as `string`, binary as `ArrayBuffer`. */
   readonly channel: WireChannel
@@ -322,23 +376,22 @@ export type WireChannel = {
 ```
 
 - The token is at most 200 characters, starts `k1.`, and is meaningful only on this connection.
-- **`replaces` is automatic.** A `Guest` remembers its last wire connection. Once that one has
+- **`replaces` is automatic.** A `Guest` remembers its last wire connection per machine. Once that one has
   ended, the next `connect()` names it, so the computer closes it first if it's still there.
   Keep one `Guest` per page.
 - **The heartbeat is the library's,** answered from the message handler. The page does nothing.
 - `channel.send` never throws for size. A message over 256 KiB (the host's receive limit) ends
   the connection with 4006.
 - `channel.close()` sends an authenticated close (1000) and closes the socket.
-- `connect` throws `LinkError` kinds: `unpaired` (no device, or the computer refused the pending
-  one), `aborted`, `ended` (with `.ending`, also when a pending device couldn't reach the computer:
+- `connect` throws `LinkError` kinds: `unpaired` (no device or a verified revocation), `aborted`, `ended` (with `.ending`, also when a pending device couldn't reach the computer:
   it's kept), `handshake`, `storage`.
 - The host's verdicts on a connection come **after** `connect` resolves, on `ended`: 4002
-  `revoked`/`signed-out` (advice `unpaired` when it's the computer's close frame; a 4002 on the
+  `moved` (pair again at the new origin) or `revoked`/`signed-out` (advice `unpaired` when it's the computer's close frame; a 4002 on the
   socket alone, which the relay could send, is `reconnect`), 4001 `device-limit` (`too-many-tabs`, a fifth tab),
   4008 `heartbeat`/`replaced`, and the rest. Read `ended`, not only `channel.closed`.
 
 ```ts
-export interface BootstrapSession {
+export interface BootstrapSession extends Selected {
   readonly deviceId: string
   /** The computer's manifest, checked as `fetchBuild` says (limits, paths, hashes); else `protocol`. */
   manifest(): Promise<Manifest>
@@ -365,7 +418,7 @@ export type SignedEnvelope = {
   readonly manifest: string                 // standard base64 of exact manifest bytes
   readonly signature?: string               // standard base64, optional for source builds
 }
-export type Build = {
+export type Build = Selected & {
   readonly signed?: SignedEnvelope
   readonly manifest: Manifest
   readonly files: ReadonlyMap<string, Uint8Array>     // only those fetched (not `have`)
@@ -491,7 +544,7 @@ export interface Host {
 ```
 
 **Pool hosts.** Match the admission format and data path to the control path.
-With `pool`, the host can select channel 2. The shipped guest still offers 1.
+With `pool`, the host can select channel 2. Only API 2 guests offer it.
 Return a synchronous committed view of this device's enrolled machines with
 this host first, plus every removed key in the slot. Use 32-byte X25519 public
 keys and lowercase runner UUIDs. Sort peers and removals separately by raw key.
@@ -661,42 +714,16 @@ export type HostEvent =
 ## Tests and other runtimes
 
 Options the page and the runner leave out, for tests (a virtual clock, a simulated relay) and for
-runtimes without IndexedDB or a global WebSocket:
+runtimes without a global WebSocket. The phone requires IndexedDB.
 
 ```ts
 // GuestOptions, beyond the above:
-readonly storage?: GuestStorage                       // default: IndexedDB (`novadeck-link`)
 readonly clock?: Clock                                // default: Date.now and setTimeout
 readonly webSocket?: (url: string) => WebSocketLike   // default: the global WebSocket
-readonly versions?: readonly number[]                 // default: channelVersions
-readonly oldestSafe?: number                          // default: oldestSafeVersion
 readonly maxReceive?: number                          // default: 40 MiB, a wire message from the host
 
 // HostOptions, beyond the above:
 readonly clock?: Clock
-
-// From the guest entry (Clock and WebSocketLike from the host entry too):
-export function memoryStorage(): GuestStorage         // pins and devices in memory
-export interface GuestStorage {                       // pins per slot, device records per origin
-  getPin(slot: string): Promise<PinRecord | undefined>
-  setPin(record: PinRecord): Promise<void>
-  deletePin(slot: string): Promise<void>
-  devices(origin: string): Promise<DeviceRecord[]>
-  putDevice(record: DeviceRecord): Promise<void>
-  deleteDevice(id: string): Promise<void>
-}
-
-export type PinRecord = { readonly slot: string; readonly hostKey: Uint8Array; readonly pinnedAt: number }
-export type DeviceRecord = {
-  readonly id: string
-  readonly origin: string
-  readonly state: "active" | "pending"
-  readonly name: string
-  readonly createdAt: number
-  readonly publicKey: Uint8Array
-  readonly privateKey: CryptoKey                      // non-extractable ECDSA P-256
-  readonly codeHash?: Uint8Array                      // SHA-256 of the code a pending key was made for
-}
 
 export type Clock = { now(): number; setTimeout(fn: () => void, ms: number): unknown; clearTimeout(timer: unknown): void }
 export type WebSocketLike = {                         // what the browser's and `ws`'s WebSocket share
@@ -712,17 +739,11 @@ export type WebSocketLike = {                         // what the browser's and 
 }
 ```
 
-`GuestStorage`'s records hold a non-extractable `CryptoKey`; a custom store must keep it as is.
 
 ## Versioning
 
 `apiVersion` (guest) changes only on a breaking change to this file. Additions keep it.
 
-One change to an existing call kept version 1 (12-11): `settle` answered `Device | null` before,
-with null for a refusal, an unreachable computer and nothing to settle alike. Its only caller is
-the loader, which the relay serves from the same build as `/client.js`; the app never called it,
-and takes only version 1, so a new version would have turned every released app away for a call it
-doesn't make. `stored`, and the pin's write before a code is spent, came with it as additions.
 The channel's own version (`channelVersions`) is negotiated on the wire (contract 2), separately.
 
 The package's own version (`package.json`) is semver, and a release is a `client-v<version>` tag on

@@ -4,7 +4,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import { b64u } from "../src/bytes.ts"
-import { LinkError, memoryStorage, openGuest, stored } from "../src/guest/index.ts"
+import { LinkError, memoryStorage, openTestGuest as openGuest, testStored as stored } from "../src/guest/engine.ts"
 import { generateHostKey, knockOf } from "../src/host/index.ts"
 import { drive, origin, pair, slot, wire, world } from "./fixture.ts"
 
