@@ -7,14 +7,16 @@ import { deviceIdOf } from "../proofs.ts"
 import { request, run, type DeviceRecord, type PinRecord } from "./store.ts"
 
 type Live = { hostKey: Uint8Array; runnerId: string | null; pinnedAt: number }
+type LastAttempt = { readonly attemptId: string; readonly outcome: "denied" | "unconfirmed" }
 export type SlotPins = {
   slot: string
   generation: string
   live: Map<string, Live>
   dropped: Set<string>
   lastHostId?: string
+  lastAttempt?: LastAttempt
 }
-type Singleton = PinRecord & { generation?: string; runnerId?: string }
+type Singleton = PinRecord & { generation?: string; runnerId?: string; lastAttempt?: LastAttempt }
 type Identity = Pick<DeviceRecord, "id" | "publicKey">
 type Device = DeviceRecord & { issuer?: string; attemptId?: string; predecessor?: Identity }
 export type PinSource = {
@@ -38,8 +40,9 @@ export class PinError extends Error {
 const canonical = (id: string, length: number) =>
   typeof id === "string" && id.length === Math.ceil(length * 4 / 3) && fromB64u(id)?.length === length
 
-const singleton = ({ slot, hostKey, pinnedAt, runnerId, generation = b64u(random(16)) }: Singleton): SlotPins => ({
+const singleton = ({ slot, hostKey, pinnedAt, runnerId, generation = b64u(random(16)), lastAttempt }: Singleton): SlotPins => ({
   slot, generation, live: new Map([[hostId(hostKey), { hostKey, pinnedAt, runnerId: runnerId ?? null }]]), dropped: new Set(),
+  ...(lastAttempt !== undefined && { lastAttempt }),
 })
 
 const validate = (pins: SlotPins, slot: string): SlotPins => {
@@ -56,6 +59,11 @@ const validate = (pins: SlotPins, slot: string): SlotPins => {
   }
   for (const id of dropped) if (!canonical(id, 32)) throw new PinError("storage")
   if (pins.lastHostId !== undefined && !live.has(pins.lastHostId)) throw new PinError("storage")
+  const attempt = pins.lastAttempt
+  if (attempt !== undefined && (!attempt || Object.keys(attempt).length !== 2 ||
+      !canonical(attempt.attemptId, 16) || (attempt.outcome !== "denied" && attempt.outcome !== "unconfirmed"))) {
+    throw new PinError("storage")
+  }
   return pins
 }
 
@@ -93,7 +101,8 @@ const save = async (tx: IDBTransaction, pins: SlotPins) => {
   if (tx.db.version === 2) return request(store.put(pins))
   if (pins.live.size !== 1 || pins.dropped.size) throw new PinError("storage")
   const { hostKey, runnerId, pinnedAt } = pins.live.values().next().value!
-  return request(store.put({ slot: pins.slot, generation: pins.generation, hostKey, pinnedAt, ...(runnerId && { runnerId }) }))
+  const { slot, generation, lastAttempt } = pins
+  return request(store.put({ slot, generation, hostKey, pinnedAt, ...(runnerId && { runnerId }), ...(lastAttempt && { lastAttempt }) }))
 }
 
 const read = async (tx: IDBTransaction, slot: string): Promise<SlotPins | undefined> => {
@@ -150,6 +159,19 @@ const invalidate = () => {
   const channel = new BroadcastChannel(changes)
   channel.postMessage(null)
   channel.close()
+}
+
+/** A stale acknowledgement must not dismiss a later warning in another tab. */
+export const acknowledgeAttempt = async (slot: string, generation: string, attemptId: string): Promise<boolean> => {
+  const cleared = await transaction(async (tx) => {
+    const pins = await read(tx, slot)
+    if (!pins || pins.generation !== generation || pins.lastAttempt?.attemptId !== attemptId) return false
+    delete pins.lastAttempt
+    await save(tx, pins)
+    return true
+  })
+  if (cleared) invalidate()
+  return cleared
 }
 
 /** First contact, after Noise. Racing links may only confirm a live key. */

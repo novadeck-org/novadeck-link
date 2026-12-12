@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { b64u, random } from "../../src/bytes.ts"
-import { commitPins, confirmPin, PinError, readSlot, type PinSource } from "../../src/guest/pin-store.ts"
+import { acknowledgeAttempt, commitPins, confirmPin, PinError, readSlot, type PinSource } from "../../src/guest/pin-store.ts"
 import { databaseName, indexedDbStorage, request, run, type DeviceRecord } from "../../src/guest/store.ts"
 import { generateHostKey } from "../../src/host/index.ts"
 import { hostId } from "../../src/pins.ts"
@@ -18,6 +18,39 @@ const rejected = async (result: Promise<unknown>, kind: PinError["kind"]) => {
 }
 const uuid = (i: number) => `12345678-9abc-4def-8123-00000000000${i}`
 const version = async () => (await indexedDB.databases()).find((d) => d.name === databaseName)?.version
+
+const attemptId = b64u(new Uint8Array(16).fill(42))
+
+export const singletonWarning = async () => {
+  const storage = indexedDbStorage()
+  const [device] = await storage.devices(origin)
+  const old = (await storage.getPin(slot))!
+  const seed = (lastAttempt: unknown) => run(["pins"], "readwrite", tx =>
+    request(tx.objectStore("pins").put({ ...old, lastAttempt })))
+  for (const bad of [null, { attemptId, outcome: "unknown" }, { attemptId: "short", outcome: "denied" }, { attemptId, outcome: "denied", extra: true }]) {
+    await seed(bad)
+    await rejected(readSlot(slot), "storage")
+  }
+  await seed({ attemptId, outcome: "unconfirmed" })
+  const initialized = (await readSlot(slot))!
+  if ((await readSlot(slot))?.lastAttempt?.attemptId !== attemptId) throw new Error("lost warning on generation initialization")
+  const self = { hostKey: old.hostKey, runnerId: uuid(1) }
+  await commitPins({ slot, origin, generation: initialized.generation, hostKey: old.hostKey, device: device! }, { add: [self], drop: [] })
+  return attemptId
+}
+
+export const warningAfterReload = async () => {
+  const pins = (await readSlot(slot))!
+  const [device] = await rows()
+  return { version: await version(), lastAttempt: pins.lastAttempt, id: device?.id, state: device?.state }
+}
+
+export const dismissWarning = async () => {
+  const { generation } = (await readSlot(slot))!
+  if (await acknowledgeAttempt(slot, b64u(random(16)), attemptId)) throw new Error("stale generation")
+  if (await acknowledgeAttempt(slot, generation, b64u(random(16)))) throw new Error("wrong attempt")
+  return acknowledgeAttempt(slot, generation, attemptId)
+}
 
 export const migratePins = async () => {
   const storage = indexedDbStorage()
