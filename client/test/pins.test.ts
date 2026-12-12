@@ -6,9 +6,10 @@ import { decodeEnvelope, encodeEnvelope } from "../src/bootstrap.ts"
 import { b64u, concat, fromHex, fromUtf8 } from "../src/bytes.ts"
 import { localBuffer } from "../src/constants.ts"
 import { decodeFrame, encodeData, encodeMode } from "../src/frames.ts"
+import { decodeOffer } from "../src/negotiate.ts"
 import { decodePins, encodePins, type PinSet } from "../src/pins.ts"
 import { bootstrapMessage, signInMessage } from "../src/proofs.ts"
-import { world } from "./fixture.ts"
+import { pair, world } from "./fixture.ts"
 import { newKey, provenRawGuest, rawGuest, sign, type RawGuest } from "./raw.ts"
 
 const versions = [1, 2]
@@ -85,6 +86,18 @@ const poolWorld = () => {
   return { w, self, calls, pool, set: (next: PinSet) => { view = next } }
 }
 
+test("the shipped guest offers only channel 1 and pairs with a pool host without requesting pins", async () => {
+  const { w, calls } = poolWorld()
+  const { guest } = await w.guest()
+  const device = await pair(w, guest)
+  const offer = w.relay.pairs[0]!.guest.sentLog.find((message) => message instanceof Uint8Array)
+  assert.ok(offer)
+  assert.deepEqual(decodeOffer(offer), [1])
+  assert.equal(device.state, "active")
+  assert.ok(w.runner.devices.has(device.id))
+  assert.deepEqual(calls, [])
+})
+
 test("channel 2 is opt-in at both ends, and no guest can send pins", async () => {
   assert.equal((await provenRawGuest(world(), { versions })).version, 1)
   const { w, calls } = poolWorld()
@@ -138,18 +151,16 @@ for (const commit of [true, false]) test(`a vote fences a stalled refresh until 
   assert.deepEqual(g.ended, { code: 4002, reason: "revoked" })
 })
 
-test("a restored fence and a vote while the initial view is stalled both prevent its first write", async () => {
+test("a restored fence and a reentrant fence inside the initial snapshot callback both prevent its write", async () => {
   const { w, self, pool } = poolWorld()
   w.host.fencePins()
   assert.deepEqual((await provenRawGuest(w, { versions })).ended, { code: 1001, reason: "off" })
   w.host.resumePins()
   pool.pins = () => {
-    w.relay.pairs.at(-1)!.host.pending = localBuffer
     w.host.fencePins()
     return { add: [self, peer], drop: [] }
   }
   const g = await provenRawGuest(w, { versions })
-  w.relay.pairs.at(-1)!.host.pending = 0
   w.host.resumePins()
   await w.clock.advance(100)
   assert.deepEqual(g.ended, { code: 1001, reason: "off" })

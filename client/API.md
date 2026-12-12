@@ -495,8 +495,9 @@ With `pool`, the host can select channel 2. The shipped guest still offers 1.
 Return a synchronous committed view of this device's enrolled machines with
 this host first, plus every removed key in the slot. Use 32-byte X25519 public
 keys and lowercase runner UUIDs. Sort peers and removals separately by raw key.
-The host sends the first view on bind before success. Invalid snapshots and
-throws close that connection with `4006 error`.
+The host writes the initial control to the socket synchronously on bind,
+before success. Only refreshes wait for buffer or pacing capacity. Invalid
+snapshots and throws close that connection with `4006 error`.
 
 Call `refreshPins` after enrolment or membership changes. Omit the device id to
 refresh everyone. Before voting, call `fencePins` synchronously. It cancels

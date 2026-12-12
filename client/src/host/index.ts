@@ -528,6 +528,8 @@ class Connection {
   refreshPins(initial = false): void {
     if (this.version !== 2 || this.stage !== "bound" || this.deviceId === null || !this.channel) return
     if (this.host.pinsFenced || this.#refresh !== null) return
+    // Bind is synchronous. The initial control goes straight to the socket
+    // before success. Only later refreshes wait for buffer or pacing capacity.
     if (!initial && this.socket.bufferedAmount >= localBuffer) return this.#retryRefresh(20)
     const epoch = this.host.pinEpoch
     try {
