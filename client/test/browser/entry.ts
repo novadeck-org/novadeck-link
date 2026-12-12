@@ -6,6 +6,8 @@ import { p256 } from "@noble/curves/nist.js"
 import { utf8 } from "../../src/bytes.ts"
 import { deleteStorage, indexedDbStorage, databaseName, schemaVersion } from "../../src/guest/store.ts"
 import { drive, origin, pair, slot, wire, world } from "../fixture.ts"
+import { dismissWarning, migratePins, reloadPins, singletonWarning, warningAfterReload } from "./pins.ts"
+import { onPinsChanged, readSlot } from "../../src/guest/pin-store.ts"
 
 const describeKey = async (record: { privateKey: CryptoKey; publicKey: Uint8Array }) => {
   const k = record.privateKey
@@ -28,6 +30,24 @@ const describeKey = async (record: { privateKey: CryptoKey; publicKey: Uint8Arra
 }
 
 const phases = {
+  singletonWarning,
+  warningAfterReload,
+  dismissWarning,
+  observe() {
+    const stop = onPinsChanged(() => {
+      void readSlot(slot).then((current) => {
+        if (current?.dropped.size === 1) {
+          stop()
+          document.title = "observed " + current.live.size
+        }
+      })
+    })
+  },
+  migratePins,
+  async reloadPins() {
+    const result = await reloadPins()
+    return { ...result, key: await describeKey(result.key) }
+  },
   async pair() {
     await deleteStorage()
     const w = world()

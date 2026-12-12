@@ -22,7 +22,7 @@ Conventions:
 ## Shared: `@novadeck/link-client`
 
 ```ts
-export const channelVersions: readonly number[]      // what this build speaks: [1]
+export const channelVersions: readonly number[]      // guest offer and non-pool host default [1]
 export const oldestSafeVersion: number                // 1
 
 export const Close = {
@@ -414,10 +414,11 @@ export function knockOf(hostPublicKey: Uint8Array): Uint8Array   // SHA-256("nov
 /** The `Novadeck-Tunnel-Admit` header value (contract 1's layout), signed with the slot key. */
 export function admissionHeader(options: AdmissionOptions): string
 export type AdmissionOptions = {
+  readonly protocol?: "r1" | "r2"          // default r1, signed format byte 1 or 2
   readonly slotKey: Uint8Array | { secretKey: Uint8Array; publicKey: Uint8Array }  // seed, or the pair
   readonly hostPublicKey: Uint8Array
   readonly origin: string                 // the slot's origin
-  readonly instance: Uint8Array           // 16 random bytes, new per runner run (contract 1 §1.4)
+  readonly instance: Uint8Array           // 16 random bytes per slot per run, stable across reconnects
   readonly minute: number                 // floor(relay-corrected unix ms / 60000)
   readonly secret?: Uint8Array | string   // owner mode; UTF-8 if a string
   readonly rebind?: { readonly expected: string | null }   // the new slot is always this slot
@@ -451,7 +452,8 @@ export type HostOptions = {
    *  the oldest such connection (4008 `evicted`) for the new one, passing over one whose `hello`
    *  or `sign-in` the runner is handling; an authenticated one is never closed. */
   readonly maxPending?: number
-  readonly versions?: readonly number[]           // default channelVersions
+  readonly pool?: { readonly runnerId: string; pins(deviceId: string): PinSet }
+  readonly versions?: readonly number[]           // default [1, 2] with pool, [1] otherwise
   readonly oldestSafe?: number                    // default oldestSafeVersion
   /** The data dial. **Node hosts: pass `wsDial(WebSocket)`** with `ws`'s class (below). Left out,
    *  Node's global WebSocket is used, which hears relay-passed closes late under Cloudflare. */
@@ -467,10 +469,18 @@ export function wsDial(WebSocket: WsClass, closeTimeoutMs?: number): NonNullable
 /** `ws`'s WebSocket class, as far as `wsDial` uses it (the library doesn't depend on `ws`). */
 export type WsClass = new (url: string, options: { headers: Record<string, string>; closeTimeout: number; perMessageDeflate: boolean }) => unknown
 
+export type PinSet = {
+  readonly add: readonly { readonly runnerId: string; readonly hostKey: Uint8Array }[]
+  readonly drop: readonly Uint8Array[]
+}
+
 export interface Host {
   /** The relay sent `open <token>`. `busy`: the runner sends `busy <token>` on its control
-   *  socket. `dialing`: the library dials `/r1/data` with the token in the header. */
+   *  socket. `dialing`: the library dials dataUrl with the token in the header. */
   open(pairToken: string): "dialing" | "busy"
+  refreshPins(deviceId?: string): void
+  fencePins(): void
+  resumePins(): void
   /** Connections, by mode (and those still before their mode). */
   readonly count: { readonly wire: number; readonly bootstrap: number; readonly pending: number }
   /** End a device's connections (revocation path). Default 4002 "revoked". */
@@ -479,6 +489,23 @@ export interface Host {
   closeAll(code?: number, reason?: string): void
 }
 ```
+
+**Pool hosts.** Match the admission format and data path to the control path.
+With `pool`, the host can select channel 2. The shipped guest still offers 1.
+Return a synchronous committed view of this device's enrolled machines with
+this host first, plus every removed key in the slot. Use 32-byte X25519 public
+keys and lowercase runner UUIDs. Sort peers and removals separately by raw key.
+The host writes the initial control to the socket synchronously on bind,
+before success. Only refreshes wait for buffer or pacing capacity. Invalid
+snapshots and throws close that connection with `4006 error`.
+
+Call `refreshPins` after enrolment or membership changes. Omit the device id to
+refresh everyone. Before voting, call `fencePins` synchronously. It cancels
+unsent refreshes, including those waiting for socket or pacing capacity. A
+frame handed to the socket has been sent. New channel 2 binds close with
+`1001 off`. Established data, heartbeats and revocations continue. Restore the
+fence before opening after restart. Only after durable commit or abort call
+`resumePins` to refresh all survivors. The fence has no timeout.
 
 **Lifecycle the library enforces itself**, per connection: 10 s from the data dial to the relay's
 `ready`; 5 s from `ready` to Noise and the mode; 5 s more to the wire proof (`bind`) or bootstrap
@@ -577,6 +604,7 @@ export type SignedBuild = {
 export type DeviceAnswer =
   | { readonly publicKey: Uint8Array }                       // known and usable
   | { readonly refused: "unknown" }                          // no row for this id
+  | { readonly refused: "revoked" }                          // durable revoke, ordinary refusal on channel 1
   | { readonly refused: "refused"; readonly words: string }  // revoked, expired, wrong origin…
 
 export type SignInRequest = {

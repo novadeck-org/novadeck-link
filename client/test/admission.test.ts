@@ -48,3 +48,22 @@ test("a header over 1024 characters is refused", () => {
     }),
   )
 })
+
+test("r2 signs format 2, preserving the r1 fields including rebind and secret", () => {
+  for (const a of v.admissions) {
+    const signed = fromHex(a.signed)
+    const offset = Buffer.byteLength("novadeck-tunnel admit") + 2 + Buffer.byteLength(a.origin)
+    signed[offset] = 2
+    const expected = fromHex(a.bytes)
+    expected[0] = 2
+    expected.set(ed25519.sign(signed, fromHex(v.slotKeySeed)), signed.length - offset)
+    const options = {
+      slotKey: fromHex(v.slotKeySeed), hostPublicKey: fromHex(v.hostPublicKey),
+      origin: a.origin, instance: fromHex(a.instance), minute: a.minute, nonce: fromHex(a.nonce),
+      secret: a.secret, ...(a.rebind !== null && { rebind: { expected: a.rebind || null } }),
+    }
+    assert.equal(admissionHeader({ ...options, protocol: "r1" }), a.header)
+    assert.equal(admissionHeader({ ...options, protocol: "r2" }), b64u(expected))
+    assert.throws(() => admissionHeader({ ...options, protocol: "r3" as "r1" }))
+  }
+})

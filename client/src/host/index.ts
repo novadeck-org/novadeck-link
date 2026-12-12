@@ -14,11 +14,13 @@ import {
   Close,
   guest as guestPolicy,
   host as policy,
+  localBuffer,
   manifestMax,
   minimumCap,
   oldestSafeVersion,
 } from "../constants.ts"
-import { encodeKeepalive } from "../frames.ts"
+import { encodeKeepalive, tagLength } from "../frames.ts"
+import { encodePins, isRunnerId, type PinSet } from "../pins.ts"
 import { HandshakeError, respond } from "../handshake.ts"
 import { serializeOrigin } from "../negotiate.ts"
 import type { KeyPair } from "../noise.ts"
@@ -41,6 +43,7 @@ export { bootstrapOps } from "../bootstrap.ts"
 export type { SignedBuild } from "../signed.ts"
 export { admissionHeader, generateHostKey, generateSlotKey, knockOf, slotOf } from "./keys.ts"
 export type { AdmissionOptions } from "./keys.ts"
+export type { PinSet } from "../pins.ts"
 export { parseToken as parseKeyToken } from "../proofs.ts"
 export { adviseClose, type Advice, type Ending } from "../close.ts"
 export { Close, channelVersions, oldestSafeVersion } from "../constants.ts"
@@ -76,6 +79,7 @@ export type Manifest = {
 export type DeviceAnswer =
   | { readonly publicKey: Uint8Array }
   | { readonly refused: "unknown" }
+  | { readonly refused: "revoked" }
   | { readonly refused: "refused"; readonly words: string }
 
 export type SignInRequest = {
@@ -119,6 +123,8 @@ export type HostEvent =
 
 export type HostOptions = {
   readonly hostKey: KeyPair
+  /** Enables channel 2. Return the committed view for this device, self first. */
+  readonly pool?: { readonly runnerId: string; pins(deviceId: string): PinSet }
   readonly slot: string
   readonly origin: string
   readonly dataUrl: string
@@ -140,6 +146,9 @@ export type HostOptions = {
 
 export interface Host {
   open(pairToken: string): "dialing" | "busy"
+  refreshPins(deviceId?: string): void
+  fencePins(): void
+  resumePins(): void
   readonly count: { readonly wire: number; readonly bootstrap: number; readonly pending: number }
   closeDevice(deviceId: string, code?: number, reason?: string): void
   closeAll(code?: number, reason?: string): void
@@ -174,10 +183,14 @@ class HostImpl implements Host {
   readonly wireByDevice = new Map<string, Set<Connection>>()
   readonly bootstrapByDevice = new Map<string, Set<Connection>>()
   #nextId = 1
+  pinsFenced = false
+  pinEpoch = 0
   #beat: Timer | null = null
 
   constructor(options: HostOptions) {
     if (!(options.maxSend > 0)) throw new TypeError("maxSend must be positive")
+    if (options.pool && !isRunnerId(options.pool.runnerId)) throw new TypeError("invalid pool runner id")
+    if (!options.pool && options.versions?.includes(2)) throw new TypeError("channel 2 requires pool")
     // The prologue binds the origin's serialization (contract 2 §2.2): a setting saved with a
     // trailing slash, upper case or `:443` would otherwise fail every handshake.
     const origin = serializeOrigin(options.origin)
@@ -223,6 +236,23 @@ class HostImpl implements Host {
     this.connections.add(connection)
     this.#startBeat()
     return "dialing"
+  }
+
+  refreshPins(deviceId?: string): void {
+    for (const c of [...this.connections]) {
+      if (deviceId === undefined || c.deviceId === deviceId) c.refreshPins()
+    }
+  }
+
+  fencePins(): void {
+    this.pinsFenced = true
+    this.pinEpoch++
+    for (const c of this.connections) c.cancelRefresh()
+  }
+
+  resumePins(): void {
+    this.pinsFenced = false
+    this.refreshPins()
   }
 
   closeDevice(deviceId: string, code: number = Close.unknownPhone, reason = "revoked"): void {
@@ -306,6 +336,9 @@ class Connection {
   readonly closed: Promise<void>
   #signingIn = false
   #spent = false
+  #lastPins: Bytes | null = null
+  #refresh: Timer | null = null
+  #pacer: Pacer | null = null
 
   /** A `hello` or `sign-in` the runner is handling. */
   get authenticating(): boolean {
@@ -356,12 +389,13 @@ class Connection {
     const deadlineAt = this.clock.now() + policy.modeDeadlineMs
     this.#deadline = this.clock.setTimeout(() => this.close(Close.lost, "timeout"), policy.modeDeadlineMs)
     const pacer = new Pacer({ rate, burst }, this.clock)
+    this.#pacer = pacer
     const o = this.host.o
     respond(this.socket, {
       hostKey: o.hostKey,
       slot: o.slot,
       origin: o.origin,
-      versions: o.versions ?? channelVersions,
+      versions: o.versions ?? (o.pool ? [1, 2] : channelVersions),
       oldestSafe: o.oldestSafe ?? oldestSafeVersion,
       clock: this.clock,
       deadlineAt,
@@ -478,9 +512,51 @@ class Connection {
     return parts.replaces ? { deviceId: parts.deviceId, publicKey, replaces: parts.replaces } : { deviceId: parts.deviceId, publicKey }
   }
 
+  cancelRefresh(): void {
+    if (this.#refresh !== null) this.clock.clearTimeout(this.#refresh)
+    this.#refresh = null
+  }
+
+  #retryRefresh(ms: number): void {
+    // Queue only the need for a refresh. Read the committed snapshot at write time.
+    this.#refresh = this.clock.setTimeout(() => {
+      this.#refresh = null
+      this.refreshPins()
+    }, ms)
+  }
+
+  refreshPins(initial = false): void {
+    if (this.version !== 2 || this.stage !== "bound" || this.deviceId === null || !this.channel) return
+    if (this.host.pinsFenced || this.#refresh !== null) return
+    // Bind is synchronous. The initial control goes straight to the socket
+    // before success. Only later refreshes wait for buffer or pacing capacity.
+    if (!initial && this.socket.bufferedAmount >= localBuffer) return this.#retryRefresh(20)
+    const epoch = this.host.pinEpoch
+    try {
+      const pool = this.host.o.pool!
+      const view = pool.pins(this.deviceId)
+      const bytes = encodePins(view)
+      if (view.add[0]!.runnerId !== pool.runnerId || !equal(view.add[0]!.hostKey, this.host.o.hostKey.publicKey)) {
+        return this.close(Close.limit, "error")
+      }
+      if (this.#lastPins && equal(bytes, this.#lastPins)) return
+      if (this.#isEnded() || this.host.pinsFenced || epoch !== this.host.pinEpoch) return
+      const wait = this.#pacer!.waitFor(bytes.length + tagLength)
+      if (!initial && wait > 0) return this.#retryRefresh(wait)
+      this.channel.sendControl(bytes)
+      this.#lastPins = bytes
+    } catch {
+      this.close(Close.limit, "error")
+    }
+  }
+
   #bind(proof: KeyProof): boolean {
     if (this.stage === "ended") return false
     if (this.stage === "bound") return this.deviceId === proof.deviceId && this.publicKey !== null && equal(this.publicKey, proof.publicKey)
+    if (this.version === 2 && this.host.pinsFenced) {
+      this.close(Close.away, "off")
+      return false
+    }
     if (this.mode === "wire") {
       const set = this.host.wireByDevice.get(proof.deviceId) ?? new Set<Connection>()
       if (proof.replaces) {
@@ -507,6 +583,13 @@ class Connection {
     this.publicKey = proof.publicKey
     this.stage = "bound"
     this.#clearDeadline()
+    if (this.version === 2) {
+      this.refreshPins(true)
+      if (!this.#lastPins || this.#isEnded()) {
+        this.close(Close.away, "off")
+        return false
+      }
+    }
     // The nonce count starts at authentication; silence is watched from here.
     this.#ticks = 0
     this.#watchSilence()
@@ -584,6 +667,7 @@ class Connection {
   #ended(end: ChannelEnd): void {
     if (this.stage === "ended") return
     this.stage = "ended"
+    this.cancelRefresh()
     this.#clearDeadline()
     if (this.#silence !== null) this.clock.clearTimeout(this.#silence)
     if (this.#outstanding !== null) this.clock.clearTimeout(this.#outstanding.timer)
@@ -636,7 +720,10 @@ class Connection {
           } finally {
             this.#signingIn = false
           }
-          if ("refused" in answer) return refuse(answer.refused === "unknown" ? { refused: "unknown" } : { refused: "refused", words: answer.words })
+          if ("refused" in answer) {
+            if (answer.refused === "revoked" && this.version !== 2) return refuse({ refused: "refused", words: "this phone was signed out" })
+            return refuse(answer.refused === "refused" ? { refused: "refused", words: answer.words } : { refused: answer.refused })
+          }
           if (deviceIdOf(answer.publicKey) !== deviceId || !verifyP256(answer.publicKey, signature, bootstrapMessage(this.handshakeHash))) {
             return refuse({ refused: "bad-proof" })
           }
@@ -679,6 +766,7 @@ class Connection {
               const oldKey = known.publicKey
               replaces = { deviceId: old, publicKey: oldKey, checkReplaces: (k) => equal(k, oldKey) }
             }
+            if (this.version === 2 && this.host.pinsFenced) return this.close(Close.away, "off")
             answer = await handlers.signIn({ code, name, deviceId, publicKey, ...(replaces && { replaces }) })
           } finally {
             this.#signingIn = false

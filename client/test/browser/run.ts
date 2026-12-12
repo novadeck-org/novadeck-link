@@ -74,6 +74,25 @@ try {
   assert.match(signed.id, /^[0-9a-f]{64}$/)
   console.log("ok signed: exact envelope bytes, awaited preflight and statement-derived build id")
 
+  const attemptId = await run("singletonWarning")
+  const warning = { lastAttempt: { attemptId, outcome: "unconfirmed" }, id: paired.device, state: "active" }
+  assert.deepEqual(await run("warningAfterReload"), { version: 1, ...warning })
+  const observer = await context.newPage()
+  await observer.goto(page)
+  await observer.evaluate(() => (globalThis as unknown as { linkCheck: (p: string) => void }).linkCheck("observe"))
+  await tab.bringToFront()
+  const migration = await run("migratePins") as { version: number; issuer: string }
+  assert.equal(migration.version, 2)
+  assert.equal(migration.issuer, paired.device)
+  await observer.waitForFunction(() => document.title === "observed 2")
+  await observer.close()
+  assert.deepEqual(await run("warningAfterReload"), { version: 2, ...warning })
+  assert.equal(await run("dismissWarning"), true)
+  assert.deepEqual(await run("warningAfterReload"), { version: 2, ...warning, lastAttempt: undefined })
+  console.log("ok pairing warning: preserved through singleton and multi-host reloads until explicit acknowledgement")
+  assert.deepEqual(await run("reloadPins"), { id: paired.device, key, dropped: 2 })
+  console.log("ok pins: blocked upgrade, competing transactions, removal, reload, atomic device promotion and corrupt row")
+
   assert.deepEqual(await run("wipe"), { left: [] })
   console.log("ok wipe: deleteStorage removes the database")
   assert.deepEqual(errors, [])

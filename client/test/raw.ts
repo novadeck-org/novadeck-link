@@ -4,6 +4,7 @@
 import { b64u, utf8, type Bytes } from "../src/bytes.ts"
 import { decodeFrame, encodeAnswer, encodeData, encodeMode, type Frame } from "../src/frames.ts"
 import { initiate } from "../src/handshake.ts"
+import { decodePins } from "../src/pins.ts"
 import { knockOf } from "../src/host/keys.ts"
 import { againMessage, deviceIdOf, encodeToken, wireMessage } from "../src/proofs.ts"
 import { RelaySocket } from "../src/relay.ts"
@@ -20,14 +21,14 @@ export const newKey = async (): Promise<DeviceKey> => {
 export const sign = async (key: DeviceKey, message: Uint8Array): Promise<Bytes> =>
   new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key.privateKey, message as Uint8Array<ArrayBuffer>))
 
-export const rawGuest = async (w: World) => {
+export const rawGuest = async (w: World, versions: readonly number[] = [1]) => {
   const socket = new RelaySocket(w.relay.guestSocket(`wss://${slot}.novadeck.link/r1/guest`))
   const ready = new Promise<void>((resolve) => socket.onText((t) => t.startsWith("ready") && (socket.markReady(), resolve())))
   socket.onOpen(() => socket.sendText(`knock ${b64u(knockOf(w.hostPublicKey))}`))
   await drive(w.clock, ready)
   const established = await drive(
     w.clock,
-    initiate(socket, { hostKey: w.hostPublicKey, slot, origin, versions: [1], oldestSafe: 1, clock: w.clock, timeoutMs: 10_000 }),
+    initiate(socket, { hostKey: w.hostPublicKey, slot, origin, versions, oldestSafe: 1, clock: w.clock, timeoutMs: 10_000 }),
   )
   const t = established.transport
   const received: Bytes[] = []
@@ -38,7 +39,7 @@ export const rawGuest = async (w: World) => {
   const listeners: ((frame: Frame) => void)[] = []
   socket.onBinary((b) => {
     received.push(b)
-    const frame = decodeFrame(t.receive.open(b))
+    const frame = decodeFrame(t.receive.open(b), established.version === 2 ? decodePins : undefined)
     if (frame) {
       frames.push(frame)
       times.push(w.clock.now())
@@ -52,6 +53,7 @@ export const rawGuest = async (w: World) => {
   const write = (plain: Bytes) => socket.sendBinary(t.send.seal(plain))
   return {
     socket,
+    version: established.version,
     handshakeHash: established.handshakeHash,
     received,
     counted,
@@ -79,10 +81,10 @@ export type RawGuest = Awaited<ReturnType<typeof rawGuest>>
  * keepalives at once; nonces are left to the test (`answerNonce`). `holdMs` waits that long
  * before the mode and again before the proof (each under its 5 s deadline).
  */
-export const provenRawGuest = async (w: World, options: { key?: DeviceKey; replaces?: Bytes; answer?: boolean; holdMs?: number } = {}) => {
+export const provenRawGuest = async (w: World, options: { versions?: readonly number[]; key?: DeviceKey; replaces?: Bytes; answer?: boolean; holdMs?: number } = {}) => {
   const key = options.key ?? (await newKey())
   w.runner.devices.set(key.id, { publicKey: key.publicKey, name: "raw" })
-  const g = await rawGuest(w)
+  const g = await rawGuest(w, options.versions)
   if (options.answer !== false) g.onFrame((f) => f.type === "keepalive" && f.nonce === null && g.write(encodeAnswer(null, null)))
   if (options.holdMs) await w.clock.advance(options.holdMs)
   g.write(encodeMode("wire"))

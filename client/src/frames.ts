@@ -2,6 +2,7 @@
 // Contract 2 §2.3: the plaintext inside each Noise transport message.
 
 import { fromUtf8, readU16, readU32, u16, u32, utf8, type Bytes } from "./bytes.ts"
+import { pinsType, type PinSet } from "./pins.ts"
 
 export const FrameType = {
   mode: 0x01,
@@ -10,6 +11,7 @@ export const FrameType = {
   keepalive: 0x04,
   answer: 0x05,
   close: 0x06,
+  pins: pinsType,
 } as const
 
 export const Mode = { wire: 0x01, bootstrap: 0x02 } as const
@@ -30,6 +32,7 @@ export type Frame =
   | { type: "keepalive"; nonce: Bytes | null }
   | { type: "answer"; nonce: Bytes | null; signature: Bytes | null }
   | { type: "close"; code: number; reason: string }
+  | { type: "pins"; view: PinSet }
 
 export const encodeMode = (mode: ModeName): Bytes => new Uint8Array([FrameType.mode, Mode[mode]])
 
@@ -78,9 +81,13 @@ export const encodeClose = (code: number, reason: string): Bytes => {
 }
 
 /** Null for anything malformed: the channel closes on it. */
-export const decodeFrame = (bytes: Bytes): Frame | null => {
+export const decodeFrame = (bytes: Bytes, readPins?: (bytes: Bytes) => PinSet | null): Frame | null => {
   if (bytes.length < 1) return null
   switch (bytes[0]) {
+    case FrameType.pins: {
+      const view = readPins?.(bytes)
+      return view ? { type: "pins", view } : null
+    }
     case FrameType.mode:
       if (bytes.length !== 2) return null
       return bytes[1] === Mode.wire ? { type: "mode", mode: "wire" } : bytes[1] === Mode.bootstrap ? { type: "mode", mode: "bootstrap" } : null

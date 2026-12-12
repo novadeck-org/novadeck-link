@@ -16,6 +16,7 @@ import { drive, pair, slot, world, type World } from "./fixture.ts"
 const hostOptionsFor = (w: World) => ({ hostKey: generateHostKey(), slot, origin: "", dataUrl: "wss://x/r1/data", maxSend: 1, wire: w.runner.wire, bootstrap: w.runner.bootstrap })
 
 const vectorsPath = fileURLToPath(new URL("./vectors/channel-v1.json", import.meta.url))
+const poolVectors = fileURLToPath(new URL("./vectors/channel-v2.json", import.meta.url))
 const v = JSON.parse(readFileSync(vectorsPath, "utf8"))
 
 test("our composition reproduces the vectors", () => {
@@ -55,6 +56,12 @@ test("an independent Noise implementation agrees (python noiseprotocol)", (t) =>
   }
   const script = fileURLToPath(new URL("./interop/noise_vectors.py", import.meta.url))
   assert.equal(execFileSync(python, ["-I", script, vectorsPath], { encoding: "utf8" }).trim(), "ok")
+  assert.equal(execFileSync(python, ["-I", script, poolVectors], { encoding: "utf8" }).trim(), "ok")
+})
+
+test("the two channel 2 transcripts, proofs and pin frames reproduce byte for byte", () => {
+  const script = fileURLToPath(new URL("../scripts/pin-vectors.ts", import.meta.url))
+  assert.equal(execFileSync(process.execPath, [script], { encoding: "utf8" }), readFileSync(poolVectors, "utf8"))
 })
 
 test("selection: the highest common version at or above the host's oldest safe one", () => {
@@ -122,4 +129,28 @@ test("the origin in the prologue is its RFC 6454 serialization (vectors), on bot
   const { guest } = await w.guest()
   await pair(w, guest)
   assert.throws(() => createHost({ ...hostOptionsFor(w), origin: `https://${slot}.novadeck.link/app` }), TypeError)
+})
+
+test("channel 2 binds offer, selection, origin, slot and the exact selected host key", () => {
+  const pool = JSON.parse(readFileSync(poolVectors, "utf8"))
+  const c = pool.cases[0]
+  const offer = fromHex(c.offer)
+  const selection = fromHex(c.selection)
+  const host = keyPairFrom(fromHex(c.hostStaticSecret))
+  for (const altered of [
+    prologue(encodeOffer([2]), selection, slot, pool.origin),
+    prologue(offer, fromHex("020001"), slot, pool.origin),
+    prologue(offer, selection, slot, "https://other.example"),
+    prologue(offer, selection, "a".repeat(26), pool.origin),
+  ]) {
+    assert.throws(() => new Responder(altered, host).readMessage1(fromHex(c.message1)), NoiseError)
+  }
+  const b = keyPairFrom(fromHex(pool.cases[1].hostStaticSecret))
+  assert.throws(() => new Responder(fromHex(c.prologue), b).readMessage1(fromHex(c.message1)), NoiseError)
+  const i = new Initiator(fromHex(c.prologue), host.publicKey, keyPairFrom(fromHex(c.guestEphemeralSecret)))
+  i.writeMessage1()
+  const { transport } = i.readMessage2(fromHex(c.message2))
+  const frame = c.hostToGuest[0]
+  assert.equal(hex(transport.receive.open(fromHex(frame.ciphertext))), frame.plaintext)
+  assert.throws(() => transport.receive.open(fromHex(frame.ciphertext)), NoiseError)
 })

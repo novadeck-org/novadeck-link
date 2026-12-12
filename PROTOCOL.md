@@ -774,7 +774,7 @@ its own origin.
 
 ---
 
-# Contract 2: the channel (version 1)
+# Contract 2: the channel (versions 1 and 2)
 
 Status: **draft 1, 12-07.** Written by the client agent. Changes after it's sent go through the lead first. Design and reasons: Novadeck's
 `architecture/tunnel-design.md` (§2, §4). The reference implementation is `client/` (TypeScript,
@@ -852,11 +852,12 @@ tag. Each plaintext is one frame:
 | `0x04` | **keepalive** | nothing, or a 32-byte nonce | no |
 | `0x05` | **answer** | nothing, or the 32-byte nonce then a 64-byte signature | no |
 | `0x06` | **close** | `u16` code, then the reason: UTF-8, at most 123 bytes | no |
+| `0x07` | **pins** (version 2 only) | `u8 n`, `u16 d`, `n` additions, `d` removals | no |
 
 Anything else (unknown type, wrong length, bad flags, invalid UTF-8) closes `4006 protocol`.
 
 **Which end sends what.** Guest → host: mode, data, credit, answer, close. Host → guest: data,
-credit, keepalive, close. A frame the receiving end doesn't take closes `4006 protocol`.
+credit, keepalive, close, and pins on channel 2. A frame the receiving end doesn't take closes `4006 protocol`.
 
 **A transport message that fails its tag** (forged, out of order, repeated or skipped: the nonces
 must run on by one) closes `4006 protocol`. After a close frame is received, nothing more is read.
@@ -1044,12 +1045,39 @@ fresh code. (4) `code`: it drops the key and asks for a fresh code, with a fresh
 
 ## 2.12 Vectors
 
+`client/test/vectors/channel-v2.json` fixes two wire proofs from the same
+device. A introduces B, then B removes A and introduces C. Each case includes
+the responder key, both ephemerals and the nonce order in both directions.
+
 `client/test/vectors/channel-v1.json`: fixed X25519 keys and ephemerals; two cases (offer, selection,
 prologue, both handshake messages, `h`, sealed first frames each way); the tampered offer that must
 fail; and the bytes each proof signs. Checked by the reference implementation and, independently,
 by Python `noiseprotocol` (`client/test/interop/noise_vectors.py`).
 
 ## 2.13 Changes
+
+**Channel 2.** A pool host can select 2 for an offer of [1, 2]. The same
+prologue, handshake, proofs, heartbeat and credit limits apply. A durable device
+revocation may answer bootstrap `hello` with `{id, refused:"revoked"}` on 2.
+Version 1 keeps the ordinary refusal.
+
+On 2, send one complete encrypted `pins` frame at successful device bind
+before the bootstrap or wire success, then refresh it on changes. Count it
+for pacing and relay receipts. Never send it in the other direction or on 1.
+Each of 1–65 additions is a canonical, non-low-order 32-byte X25519 public
+key and a 36-byte lowercase ASCII runner UUID (8-4-4-4-12). The first is the
+Noise responder. Each of 0–1024 removals is a key with the same encoding.
+Sort peers and removals separately by unsigned key bytes. Reject duplicates
+(knock or UUID), overlap, wrong self, incorrect order, early frames and any
+length other than `4 + 68n + 32d` with `4006 protocol`.
+
+Stage the initial view until the matching authenticated bootstrap or wire
+success. For wire require the same connection, device and server UUID.
+Discard it on loss or refusal. Success without the initial view is a protocol
+error. Atomically recheck the sender and device, apply removals before
+additions, and remember removed keys for the life of the slot. Ignore stale
+additions of removed keys. Omission leaves a pin unchanged. Never relabel a
+live key or exceed the bounds on the durable union.
 
 **12-09, from the security review's findings 4 and 5:** only the host's close frame is its word
 (§2.9). A guest no longer treats a socket-level `4002` as unpaired or a sign-out as heard: the

@@ -16,12 +16,13 @@ import {
 } from "./frames.ts"
 import { maxNoiseMessage, type Transport } from "./noise.ts"
 import type { Pacer } from "./pace.ts"
+import type { decodePins } from "./pins.ts"
 import type { Clock, RelaySocket, Timer } from "./relay.ts"
 
 export type EndedBy = "local" | "remote" | "socket"
 export type ChannelEnd = { readonly code: number; readonly reason: string; readonly by: EndedBy }
 
-export type ControlFrame = Extract<Frame, { type: "mode" | "keepalive" | "answer" }>
+export type ControlFrame = Extract<Frame, { type: "mode" | "keepalive" | "answer" | "pins" }>
 
 export type SecureChannelOptions = {
   readonly socket: RelaySocket
@@ -33,8 +34,10 @@ export type SecureChannelOptions = {
   readonly pacer?: Pacer | undefined
   readonly onMessage: (data: string | ArrayBuffer) => void
   readonly onControl: (frame: ControlFrame) => void
+  /** Only a channel 2 guest installs a pin decoder. */
+  readonly readPins?: typeof decodePins
   /** The control frames the other end may send this one (contract 2 §2.3): the host gets `mode`
-   *  and `answer`, the guest `keepalive`. Any other closes `4006 protocol`. Default: all. */
+   *  and `answer`, the guest `keepalive` and (on 2) `pins`. Anything else closes `4006 protocol`. */
   readonly controls?: readonly ControlFrame["type"][]
   /** The host's: the first frame must be the mode (§2.4). */
   readonly modeFirst?: boolean
@@ -206,7 +209,7 @@ export class SecureChannel {
     } catch {
       return this.#fail(Close.limit, "protocol")
     }
-    const frame = decodeFrame(plain)
+    const frame = decodeFrame(plain, this.#o.readPins)
     if (frame === null) return this.#fail(Close.limit, "protocol")
     if (this.#modeFirst) {
       if (frame.type !== "mode") return this.#fail(Close.limit, "protocol")
