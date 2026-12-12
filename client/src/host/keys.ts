@@ -24,6 +24,7 @@ export const knockOf = (hostPublicKey: Uint8Array): Bytes =>
   sha256(concat(utf8("novadeck-tunnel knock"), hostPublicKey)) as Bytes
 
 export type AdmissionOptions = {
+  readonly protocol?: "r1" | "r2"
   readonly slotKey: Uint8Array | KeyPair
   readonly hostPublicKey: Uint8Array
   readonly origin: string
@@ -38,8 +39,9 @@ const exact = (name: string, bytes: Uint8Array, length: number): void => {
   if (bytes.length !== length) throw new TypeError(`${name} must be ${length} bytes`)
 }
 
-/** The `Novadeck-Tunnel-Admit` header value, format 1. */
+/** The signed format byte follows the control path. Existing callers use r1. */
 export const admissionHeader = (options: AdmissionOptions): string => {
+  if (options.protocol !== undefined && options.protocol !== "r1" && options.protocol !== "r2") throw new TypeError("unknown relay protocol")
   const seed = options.slotKey instanceof Uint8Array ? options.slotKey : options.slotKey.secretKey
   exact("slot key", seed, 32)
   exact("host public key", options.hostPublicKey, 32)
@@ -59,7 +61,7 @@ export const admissionHeader = (options: AdmissionOptions): string => {
     rebind = concat(new Uint8Array([expected.length]), expected)
   }
   const signed = concat(
-    new Uint8Array([0x01, options.rebind ? 0x01 : 0x00]),
+    new Uint8Array([options.protocol === "r2" ? 0x02 : 0x01, options.rebind ? 0x01 : 0x00]),
     slotPublic,
     u32(options.minute),
     nonce,
