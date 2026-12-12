@@ -74,6 +74,18 @@ try {
   assert.match(signed.id, /^[0-9a-f]{64}$/)
   console.log("ok signed: exact envelope bytes, awaited preflight and statement-derived build id")
 
+  const observer = await context.newPage()
+  await observer.goto(page)
+  await observer.evaluate(() => (globalThis as unknown as { linkCheck: (p: string) => void }).linkCheck("observe"))
+  await tab.bringToFront()
+  const migration = await run("migratePins") as { version: number; issuer: string }
+  assert.equal(migration.version, 2)
+  assert.equal(migration.issuer, paired.device)
+  await observer.waitForFunction(() => document.title === "observed 2")
+  await observer.close()
+  assert.deepEqual(await run("reloadPins"), { id: paired.device, key, dropped: 2 })
+  console.log("ok pins: blocked upgrade, competing transactions, removal, reload, atomic device promotion and corrupt row")
+
   assert.deepEqual(await run("wipe"), { left: [] })
   console.log("ok wipe: deleteStorage removes the database")
   assert.deepEqual(errors, [])

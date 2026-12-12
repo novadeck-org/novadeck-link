@@ -30,39 +30,50 @@ export interface GuestStorage {
   deleteDevice(id: string): Promise<void>
 }
 
-const request = <T>(req: IDBRequest<T>): Promise<T> =>
+export const request = <T>(req: IDBRequest<T>): Promise<T> =>
   new Promise((resolve, reject) => {
     req.onsuccess = () => resolve(req.result)
     req.onerror = () => reject(req.error)
   })
 
-const open = (): Promise<IDBDatabase> =>
+type Schema = { version?: number; upgrade?: (tx: IDBTransaction) => void }
+
+const open = (schema: Schema): Promise<IDBDatabase> =>
   new Promise((resolve, reject) => {
-    const req = indexedDB.open(databaseName, schemaVersion)
+    const req = schema.version === undefined ? indexedDB.open(databaseName) : indexedDB.open(databaseName, schema.version)
+    let blocked = false
     req.onupgradeneeded = (event) => {
+      // A blocked request cannot be cancelled. Prevent a late upgrade after the caller failed.
+      if (blocked || (schema.upgrade && event.oldVersion !== 1)) return req.transaction!.abort()
       const db = req.result
       if (event.oldVersion < 1) {
         db.createObjectStore("pins", { keyPath: "slot" })
         const devices = db.createObjectStore("devices", { keyPath: "id" })
         devices.createIndex("origin", "origin")
       }
+      schema.upgrade?.(req.transaction!)
     }
     req.onsuccess = () => {
       const db = req.result
+      if (blocked) return db.close()
       // Another tab deleting or upgrading the database: let it.
       db.onversionchange = () => db.close()
       resolve(db)
     }
     req.onerror = () => reject(req.error)
-    req.onblocked = () => reject(new Error("blocked"))
+    req.onblocked = () => {
+      blocked = true
+      reject(new Error("blocked"))
+    }
   })
 
-const run = async <T>(
+export const run = async <T>(
   stores: string[],
   mode: IDBTransactionMode,
   body: (tx: IDBTransaction) => Promise<T>,
+  schema: Schema = { version: schemaVersion },
 ): Promise<T> => {
-  const db = await open()
+  const db = await open(schema)
   try {
     // A write answers only once it's on disk ("strict"), not merely handed to the system, which is
     // all some engines promise by default: the pin and a pending key are written before a pairing
@@ -70,12 +81,18 @@ const run = async <T>(
     const tx = mode === "readonly" ? db.transaction(stores, mode) : db.transaction(stores, mode, { durability: "strict" })
     const done = new Promise<void>((resolve, reject) => {
       tx.oncomplete = () => resolve()
-      tx.onerror = () => reject(tx.error)
       tx.onabort = () => reject(tx.error ?? new Error("aborted"))
     })
-    const result = await body(tx)
-    await done
-    return result
+    try {
+      const result = await body(tx)
+      await done
+      return result
+    } catch (error) {
+      // A failed guard after an earlier put must abort the whole transaction.
+      try { tx.abort() } catch { /* already finished */ }
+      await done.catch(() => {})
+      throw error
+    }
   } finally {
     db.close()
   }
