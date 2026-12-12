@@ -431,7 +431,7 @@ export class Slot {
     this.trimWaiting();
   }
 
-  private trimWaiting(arrival?: Protocol): void {
+  private trimWaiting(arrival?: GuestA): void {
     const occupied = this.occupied();
     const counts = new Map<string, number>();
     let unclaimed = 0;
@@ -440,8 +440,11 @@ export class Slot {
     // r1 applies its waiting limit once per new knock. Loss of a control can
     // return up to 24 guests at once, none of whom should lose their seats.
     const legacy = waiting.filter(({ a }) => a.protocol === "r1");
-    if (arrival === "r1" && legacy.length > this.s.waitingMax) {
-      const oldest = legacy.pop()!;
+    if (arrival?.protocol === "r1" && legacy.length > this.s.waitingMax) {
+      // A late first knock may come from the oldest socket. Only guests
+      // already waiting before this knock are candidates for eviction.
+      const index = legacy.findLastIndex(({ a }) => a.id !== arrival.id);
+      const oldest = legacy.splice(index, 1)[0]!;
       this.shut(oldest.s, 4000, "evicted");
       waiting.splice(waiting.indexOf(oldest), 1);
     }
@@ -778,7 +781,7 @@ export class Slot {
         } catch {
           // closing
         }
-        this.trimWaiting(a.protocol);
+        this.trimWaiting(a);
       }
       return;
     }

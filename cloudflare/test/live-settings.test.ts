@@ -636,6 +636,23 @@ describe("reader rollout and rollback", () => {
     for (const g of [...guests.slice(1), next]) assert.equal(g.closedWith, null);
   });
 
+  it("an older socket sending its first r1 knock evicts an existing waiter, never itself", async () => {
+    const p = new FakeState();
+    const slot = new Slot(p, await owner(OLD));
+    const delayed = p.accept(await slot.admitGuest());
+    const waiting = [];
+    for (let i = 0; i < 16; i++) {
+      p.clock++;
+      const g = p.accept(await slot.admitGuest());
+      await slot.message(g, "knock " + key());
+      waiting.push(g);
+    }
+    await slot.message(delayed, "knock " + key());
+    assert.deepEqual(waiting[0]!.closedWith, { code: 4000, reason: "evicted" });
+    assert.equal(delayed.closedWith, null);
+    assert.deepEqual(delayed.sent, ["waiting"]);
+  });
+
   it("an r1 ping after sleep can restore liveness before the next sweep", async () => {
     const p = new FakeState();
     p.autoPing = () => null;
