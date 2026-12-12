@@ -57,6 +57,8 @@ export interface GuestA extends Base {
   role: "guest";
   state: GuestState;
   knock?: string;
+  /** Socket that checked the knock and owns any reservation, even across a wake. */
+  controlId?: string;
   token?: string;
   tokenAt?: number;
   peer?: string;
@@ -214,7 +216,6 @@ export class Slot {
       this.turnAway();
       return;
     }
-    const hadControl = this.control() !== null;
     for (const s of this.p.sockets()) {
       const a = att(s);
       if (!a || a.v !== V) {
@@ -231,11 +232,9 @@ export class Slot {
     for (const { s, a } of this.live()) {
       if ((a.role === "data" || (a.role === "guest" && a.state === "spliced")) && !this.peerOf(a)) this.shut(s, 4008, "lost");
     }
-    // A control socket closed here (a changed secret) went like any other: its reservations are
-    // void and its queued guests wait again (§1.4). Its own close event comes marked gone, so it
-    // won't do this.
-    // Under drain, settle() closes them all 4007 instead.
-    if (hadControl && !this.control() && !this.s.drained) this.controlGone();
+    // A changed secret can retire a control here. Older attachments without an owner must
+    // also go through the knock check again. Under drain, settle() closes them all 4007 instead.
+    if (!this.s.drained) this.requeueGuests(this.control()?.a.id);
   }
 
   /** Every event ends here: drain, liveness, deadlines, the queue, then the alarm. */
@@ -250,7 +249,7 @@ export class Slot {
     let control = this.control();
     if (control && now - this.lastPing(control.s, control.a) > 2 * t.pingMs) {
       this.shut(control.s, 4008, "heartbeat");
-      this.controlGone();
+      this.requeueGuests();
       control = null;
     }
     const live = control && now - this.lastPing(control.s, control.a) <= 1.5 * t.pingMs ? control : null;
@@ -273,7 +272,7 @@ export class Slot {
         soon(a.at + t.waitMs);
       }
       if (a.state === "waiting" && live) {
-        if (knockEq(a.knock ?? "", live.a.knock)) this.save(s, { ...a, state: "checked" });
+        if (knockEq(a.knock ?? "", live.a.knock)) this.save(s, { ...a, state: "checked", controlId: live.a.id });
         else this.shut(s, 4002, "unknown-phone");
       } else if (a.state === "pairing") {
         if (now >= (a.tokenAt ?? 0) + t.pairMs) this.shut(s, 4001, "timeout");
@@ -339,11 +338,12 @@ export class Slot {
     await this.p.setAlarm(next);
   }
 
-  /** The control socket went: queued guests wait again, reservations are void (§1.4). */
-  private controlGone(): void {
+  /** A checked knock and its token belong to one control socket, even on a same-instance redial. */
+  private requeueGuests(currentId?: string): void {
     for (const { s, a } of this.guests()) {
+      if (currentId && a.controlId === currentId) continue;
       if (a.state === "checked" || a.state === "pairing") {
-        const { token: _t, tokenAt: _ta, ...rest } = a;
+        const { token: _t, tokenAt: _ta, controlId: _c, ...rest } = a;
         this.save(s, { ...rest, state: "waiting", at: this.p.now() });
         try {
           s.send("waiting");
@@ -443,6 +443,7 @@ export class Slot {
           if (a.instance === adm.instance) this.shut(s, 1000, "superseded");
           else this.shut(s, 4004, "replaced");
         }
+        this.requeueGuests(attachment.id);
         void this.settle();
       },
     };
@@ -471,18 +472,22 @@ export class Slot {
     };
   }
 
+  private reservation(control: ControlA, token: string): { s: RelaySocket; a: GuestA } | undefined {
+    const now = this.p.now();
+    return this.guests().find(
+      ({ a }) => a.state === "pairing" && a.controlId === control.id && a.token === token && now < (a.tokenAt ?? 0) + this.s.timing.pairMs,
+    );
+  }
+
   async claim(token: string | null): Promise<Decision> {
     await this.wake();
     if (this.denied) return { kind: "refuse", status: 403, reason: "denied" };
-    const now = this.p.now();
-    const g = token
-      ? this.guests().find(({ a }) => a.state === "pairing" && a.token === token && now < (a.tokenAt ?? 0) + this.s.timing.pairMs)
-      : undefined;
     const control = this.control();
-    if (!g || !control) return { kind: "refuse", status: 404, reason: "reservation" };
-    const attachment: DataA = { v: V, role: "data", id: randomToken(12), at: now, peer: g.a.id, sh: control.a.sh, fwd: 0, ack: 0 };
+    const g = control && token ? this.reservation(control.a, token) : undefined;
+    if (!control || !g) return { kind: "refuse", status: 404, reason: "reservation" };
+    const attachment: DataA = { v: V, role: "data", id: randomToken(12), at: this.p.now(), peer: g.a.id, sh: control.a.sh, fwd: 0, ack: 0 };
     // Take the reservation now, in the same step as the check.
-    const { token: _t, tokenAt: _ta, ...rest } = g.a;
+    const { token: _t, tokenAt: _ta, controlId: _c, ...rest } = g.a;
     this.save(g.s, { ...rest, state: "spliced", peer: attachment.id });
     return {
       kind: "accept",
@@ -525,21 +530,19 @@ export class Slot {
   private onControl(sock: RelaySocket, a: ControlA, msg: string | ArrayBuffer | ArrayBufferView): void {
     if (typeof msg !== "string") {
       this.shut(sock, 4006, "binary retry=5");
-      this.controlGone();
+      this.requeueGuests();
       return;
     }
     if (size(msg) > 256) {
       this.shut(sock, 4006, "size retry=5");
-      this.controlGone();
+      this.requeueGuests();
       return;
     }
     if (msg === "ping") return this.pong(sock);
     if (msg.startsWith("busy ")) {
-      const token = msg.slice(5);
-      const g = this.guests().find(({ a: ga }) => ga.state === "pairing" && ga.token === token);
+      const g = this.reservation(a, msg.slice(5));
       if (g) this.shut(g.s, 4001, "busy");
     }
-    void a;
   }
 
   private onGuest(sock: RelaySocket, a: GuestA, msg: string | ArrayBuffer | ArrayBufferView): void {
@@ -556,7 +559,7 @@ export class Slot {
       const live = control && now - this.lastPing(control.s, control.a) <= 1.5 * this.s.timing.pingMs ? control : null;
       if (live) {
         if (!knockEq(knock, live.a.knock)) return this.shut(sock, 4002, "unknown-phone");
-        this.save(sock, { ...a, knock, state: "checked" });
+        this.save(sock, { ...a, knock, state: "checked", controlId: live.a.id });
         return;
       }
       const waiting = this.guests().filter(({ s, a: ga }) => s !== sock && ga.state === "waiting");
@@ -618,7 +621,7 @@ export class Slot {
     if (a && !a.gone) {
       this.save(sock, { ...a, gone: true });
       if (a.role === "control") {
-        if (!this.control()) this.controlGone();
+        if (!this.control()) this.requeueGuests();
       } else {
         const peer = this.peerOf(a);
         if (peer) this.shut(peer.s, crossCode(code), code === crossCode(code) ? reasonOf(reason) : "lost");
