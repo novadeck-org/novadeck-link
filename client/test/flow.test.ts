@@ -43,14 +43,19 @@ test("signOut is told only once the computer signed the device out: its answer w
   const device = await pair(w, guest)
   const { c } = await wire(w, guest)
   // The runner's sign-out takes its time to commit.
+  const started = Promise.withResolvers<void>()
   const committed = Promise.withResolvers<void>()
   const signOut = w.runner.bootstrap.signOut
   w.runner.bootstrap.signOut = async (id) => {
+    started.resolve()
     await committed.promise
     return signOut(id)
   }
   let told: boolean | undefined
   const out = guest.signOut().then((answer) => (told = answer.told))
+  // Start the artificial stall at the runner. Jumping straight to five seconds
+  // can expire the proof deadline while WebCrypto is still signing hello.
+  await drive(w.clock, started.promise)
   await w.clock.advance(5_000)
   assert.equal(told, undefined, "no answer before the commit")
   committed.resolve()
