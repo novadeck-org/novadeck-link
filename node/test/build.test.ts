@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import net from "node:net";
 import { after, before, describe, it } from "node:test";
-import { computer, DOMAIN, get, Host, hostName, pair, SECRET, sleep, startRelay, type Relay } from "../../contract-tests/src/harness.ts";
+import { computer, DOMAIN, get, Host, hostName, pair, SECRET, startRelay, type Relay } from "../../contract-tests/src/harness.ts";
 
 /** One raw HTTP/1.1 request; the status line and the reason header of the answer. */
 function raw(relay: Relay, request: string): Promise<string> {
@@ -41,22 +41,24 @@ describe("node build", () => {
     // the host-side test sends them on the guest's behalf, from what it sent.
     (guest.ws as unknown as { _socket: { pause(): void } })._socket.pause();
     const chunk = Buffer.alloc(65535, 3);
-    let sent = 0;
-    let acked = 0;
-    let closed: { code: number; reason: string } | null = null;
-    void data.closed.then((x) => (closed = x));
-    while (!closed && sent < 80 * MiB) {
-      data.send(chunk);
-      sent += chunk.length;
-      // Send one message at a time, so the relay has forwarded about all of it, and ack 512 KiB
-      // behind, in steps the relay accepts: never past what it forwarded, never tripping its count.
-      const n = sent - 512 * KiB;
-      if (n >= acked + 256 * KiB) {
-        acked = n;
-        guest.send("ack " + n);
+    // A data-side pong is ordered after the preceding frames at the relay.
+    // Local writes completing (or sleeping) cannot order an ack on the other socket.
+    const closed = data.closed.then(() => null);
+    const marker = Buffer.of(1);
+    for (let sent = 0; sent < 80 * MiB;) {
+      for (let i = 0; i < 4; i++) {
+        data.send(chunk);
+        sent += chunk.length;
       }
-      while (!closed && data.ws.bufferedAmount > 0) await sleep(0);
-      await sleep(0);
+      data.send("ping");
+      const reply = await Promise.race([data.next(), closed]);
+      if (reply === null) break;
+      assert.equal(reply, "pong");
+      guest.send("ack " + sent);
+      // Wait until the receipt has been processed before sending another batch.
+      // This keeps unacked bytes below the cap, isolating the bufferedAmount check.
+      guest.send(marker);
+      assert.deepEqual(await Promise.race([data.next(), closed]), marker);
     }
     const result = await data.closedWithin(5000);
     assert.equal(result.code, 4006);
