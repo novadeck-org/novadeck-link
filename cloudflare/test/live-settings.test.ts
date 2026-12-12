@@ -272,3 +272,465 @@ describe("cloudflare build: settings changed under live sockets", () => {
     }
   });
 });
+
+const key = () => b64u(randomBytes(32));
+const request = (secretHash: string | null, knock = key()) => ({
+  slot: "a".repeat(26), minute: 30_000_000, nonce: b64u(randomBytes(16)), instance: b64u(randomBytes(16)),
+  knock, rebind: null, secretHash,
+});
+const lastToken = (s: FakeSocket) => {
+  assert.match(s.sent.at(-1)!, /^open [A-Za-z0-9_-]{43}$/);
+  return s.sent.at(-1)!.slice(5);
+};
+
+describe("the multi-host reader with either front", () => {
+  it("keeps a legacy pair and counters on wake but voids unproven v1 reservations", async () => {
+    const { p, host, data, paired, reserved, token } = await liveSlot();
+    for (const s of p.all) {
+      const a = s.deserializeAttachment() as Record<string, unknown>;
+      delete a.protocol;
+      delete a.controlProtocol;
+      if (s === data) delete a.knock;
+      s.serializeAttachment({ ...a, v: 1, fwd: 131072, ack: 65536 });
+    }
+    const settings = await owner(OLD);
+    const slot = new Slot(p, settings);
+    await slot.alarm();
+    assert.equal(reserved.sent.at(-1), "waiting");
+    assert.deepEqual(await slot.claim(token), { kind: "refuse", status: 404, reason: "reservation" });
+    p.accept(await slot.claim(lastToken(host)));
+    const copy = data.deserializeAttachment() as Record<string, unknown>;
+    assert.equal(copy.knock, (paired.deserializeAttachment() as Record<string, unknown>).knock);
+    assert.equal(copy.protocol, "r1");
+    assert.equal(copy.v, 1);
+    await slot.message(data, "ack 131072");
+    await slot.message(paired, Uint8Array.of(42));
+    assert.deepEqual(data.deserializeAttachment(), { ...copy, ack: 131072, fwd: 131073 });
+    data.serializeAttachment({ ...copy, knock: key() });
+    await new Slot(p, settings).alarm();
+    for (const s of [paired, data]) assert.deepEqual(s.closedWith, { code: 4008, reason: "lost" });
+  });
+
+  it("confirms r2 before open, answers current r1 only, and preserves each proven reservation across a wake", async () => {
+    const p = new FakeState();
+    const settings = await owner(OLD);
+    const a = request(settings.secretHash), b = request(settings.secretHash);
+    const slot = new Slot(p, settings);
+    const first = p.accept(await slot.admitGuest("r2"));
+    await slot.message(first, "open " + a.knock);
+    const ha = p.accept(await slot.admitHost(a, "r2"));
+    assert.equal(ha.sent[0], "admitted");
+    const ta = lastToken(ha);
+    const hb = p.accept(await slot.admitHost(b));
+    const guest = p.accept(await slot.admitGuest("r2"));
+    const offline = key();
+    await slot.message(guest, "open any " + [offline, b.knock, a.knock].join(" "));
+    const tb = lastToken(hb);
+    assert.equal(hb.sent.length, 1);
+    assert.ok(!JSON.stringify(p.all.map((s) => s.deserializeAttachment())).includes(offline));
+    await slot.message(hb, "admit?");
+    assert.equal(hb.sent.at(-1), "admitted");
+    const next = new Slot(p, settings);
+    await next.message(ha, "busy " + tb);
+    assert.deepEqual(await next.claim(ta), { kind: "refuse", status: 404, reason: "reservation" });
+    p.accept(await next.claim(tb));
+    p.accept(await next.claim(ta, "r2"));
+    assert.equal(first.sent.at(-1), "ready host=" + a.knock);
+    assert.equal(guest.sent.at(-1), "ready host=" + b.knock);
+    const replacement = p.accept(await next.admitHost(request(settings.secretHash, b.knock), "r2"));
+    await next.message(hb, "admit?");
+    assert.equal(hb.sent.length, 2);
+    assert.deepEqual(replacement.sent, ["admitted"]);
+    assert.equal(await p.getAlarm(), null);
+  });
+
+  it("rejects front/object skew before saving a known bit or remembering a nonce", async () => {
+    const open = await readSettings({ MODE: "open", DOMAIN: "relay.example" });
+    const first = await owner(OLD), second = await owner(NEW);
+    for (const settings of [open, first, second]) {
+      const p = new FakeState();
+      const slot = new Slot(p, settings);
+      const a = request(settings.secretHash);
+      for (const secretHash of [undefined, "no", "f".repeat(63), null, first.secretHash, second.secretHash]) {
+        if (secretHash === settings.secretHash) continue;
+        for (const protocol of ["r1", "r2"] as const) {
+          const denied = await slot.admitHost({ ...a, secretHash: secretHash! }, protocol);
+          assert.deepEqual(denied, { kind: "refuse", status: 401, reason: "secret" });
+        }
+      }
+      assert.equal(await p.get("known"), undefined);
+      assert.equal(slot.replayMemoryUntil(), null);
+      const host = p.accept(await slot.admitHost(a, "r2"));
+      assert.deepEqual(host.sent, ["admitted"]);
+      assert.equal(await p.get("known"), true);
+    }
+  });
+
+  it("a mismatched secret cannot replace a live control or move a binding, warm or cold", async () => {
+    const settings = await owner(NEW, { DOMAIN: "" });
+    const old = await owner(OLD);
+    const p = new FakeState();
+    const slot = new Slot(p, settings);
+    const a = request(settings.secretHash);
+    const host = p.accept(await slot.admitHost(a));
+    const guest = p.accept(await slot.admitGuest());
+    await slot.message(guest, "knock " + a.knock);
+    const token = lastToken(host);
+    const binding = await p.get("binding");
+    const attempt = request(old.secretHash, a.knock);
+    const move = { ...attempt, slot: "b".repeat(26), rebind: a.slot };
+    const cold = new Slot(p, settings);
+    for (const reader of [slot, cold]) {
+      for (const admission of [attempt, move]) {
+        assert.deepEqual(await reader.admitHost(admission, "r2"), { kind: "refuse", status: 401, reason: "secret" });
+        assert.deepEqual(await p.get("binding"), binding);
+        assert.equal(host.closedWith, null);
+      }
+    }
+    p.accept(await cold.claim(token));
+    const aborted = await cold.admitHost({ ...move, secretHash: settings.secretHash }, "r2");
+    assert.equal(aborted.kind, "accept");
+    await aborted.abort!();
+    assert.deepEqual(await p.get("binding"), binding);
+    assert.equal(await cold.bound(), a.slot);
+    const next = p.accept(await cold.admitHost({ ...move, secretHash: settings.secretHash }, "r2"));
+    assert.deepEqual(next.sent, ["admitted"]);
+    for (const s of [host, guest]) assert.deepEqual(s.closedWith, { code: 4003, reason: "rebound" });
+  });
+
+  it("an object under drain cannot confirm or pair even through an older front", async () => {
+    const { p, host, token } = await liveSlot();
+    const settings = await owner(OLD, { DRAIN: "1" });
+    const slot = new Slot(p, settings);
+    const drained = { kind: "refuse", status: 503, reason: "drained" };
+    assert.deepEqual(await slot.admitHost(request(settings.secretHash), "r2"), drained);
+    assert.deepEqual(await slot.claim(token), drained);
+    assert.deepEqual(await slot.admitGuest(), drained);
+    await slot.message(host, "admit?");
+    assert.ok(!host.sent.includes("admitted"));
+    for (const s of p.all) assert.deepEqual(s.closedWith, { code: 4007, reason: "drained" });
+  });
+
+  it("counts a surviving pair, allows its own host back, and releases the place on final close", async () => {
+    const settings = await owner(OLD, { MAX_HOSTS: "1" });
+    const { p, host, paired, reserved } = await liveSlot();
+    const slot = new Slot(p, settings);
+    const knock = (host.deserializeAttachment() as { knock: string }).knock;
+    await slot.closed(host, 1006, "");
+    const b = request(settings.secretHash);
+    const full = { kind: "refuse", status: 503, reason: "slot-full" };
+    assert.deepEqual(await slot.admitHost(b, "r2"), full);
+    const back = p.accept(await slot.admitHost(request(settings.secretHash, knock), "r2"));
+    assert.equal(back.sent[0], "admitted");
+    const claim = await slot.claim(lastToken(back), "r2");
+    assert.equal(claim.kind, "accept");
+    await claim.abort!();
+    assert.deepEqual(reserved.closedWith, { code: 4008, reason: "lost" });
+    await slot.closed(back, 1006, "");
+    assert.deepEqual(await slot.admitHost(b), full);
+    await slot.closed(paired, 1006, "");
+    p.accept(await slot.admitHost(b));
+  });
+});
+
+describe("per-host deadlines and seats", () => {
+  it("uses the first reservation deadline even if pings never wake the object", async () => {
+    const p = new FakeState();
+    const settings = await owner(OLD);
+    const slot = new Slot(p, settings);
+    const a = request(settings.secretHash), b = request(settings.secretHash);
+    const ha = p.accept(await slot.admitHost(a, "r2"));
+    const hb = p.accept(await slot.admitHost(b, "r2"));
+    const first = p.accept(await slot.admitGuest("r2"));
+    await slot.message(first, "open " + a.knock);
+    const deadline = p.clock + 10000;
+    // The earlier knock alarm may be retained, and must then reschedule the reservation.
+    p.clock += settings.timing.knockMs;
+    await slot.alarm();
+    assert.equal(await p.getAlarm(), deadline);
+    p.clock += 50;
+    const second = p.accept(await slot.admitGuest("r2"));
+    await slot.message(second, "open " + b.knock);
+    p.clock = deadline;
+    await slot.alarm();
+    assert.deepEqual(first.closedWith, { code: 4001, reason: "timeout" });
+    assert.equal(await p.getAlarm(), deadline + settings.timing.knockMs + 50);
+    p.accept(await slot.claim(lastToken(hb), "r2"));
+    assert.deepEqual(await slot.claim(lastToken(ha), "r2"), { kind: "refuse", status: 404, reason: "reservation" });
+    assert.equal(await p.getAlarm(), null);
+  });
+
+  it("limits guesses across knocks, including guests returning to waiting", async () => {
+    const p = new FakeState();
+    const settings = await owner(OLD, { MAX_HOSTS: "1" });
+    const slot = new Slot(p, settings);
+    const guesses = [];
+    for (let i = 0; i < 17; i++) {
+      const guest = p.accept(await slot.admitGuest("r2"));
+      await slot.message(guest, "open " + key());
+      guesses.push(guest);
+    }
+    assert.deepEqual(guesses[0]!.closedWith, { code: 4000, reason: "evicted" });
+    const a = request(settings.secretHash);
+    const host = p.accept(await slot.admitHost(a));
+    const named = p.accept(await slot.admitGuest("r2"));
+    await slot.message(named, "open " + a.knock);
+    const any = p.accept(await slot.admitGuest("r2"));
+    await slot.message(any, "open any " + a.knock);
+    await slot.closed(host, 1006, "");
+    assert.deepEqual(any.closedWith, { code: 4000, reason: "offline" });
+    assert.deepEqual(named.sent, ["waiting"]);
+    assert.deepEqual(guesses[1]!.closedWith, { code: 4000, reason: "evicted" });
+    for (const guest of guesses.slice(2)) assert.equal(guest.closedWith, null);
+  });
+
+  it("auto-ping, expiry and recovery are independent for each host", async () => {
+    const p = new FakeState();
+    const settings = await owner(OLD);
+    const slot = new Slot(p, settings);
+    const a = request(settings.secretHash), b = request(settings.secretHash);
+    const ha = p.accept(await slot.admitHost(a, "r2"));
+    const hb = p.accept(await slot.admitHost(b, "r2"));
+    const last = p.clock;
+    p.autoPing = (s?: RelaySocket) => s === ha ? last : p.clock;
+    p.clock += 45001;
+    const guest = p.accept(await slot.admitGuest("r2"));
+    await slot.message(guest, "open " + a.knock);
+    assert.deepEqual(guest.sent, ["waiting"]);
+    const offered = p.accept(await slot.admitGuest("r2"));
+    await slot.message(offered, "open any " + a.knock + " " + b.knock);
+    p.accept(await slot.claim(lastToken(hb), "r2"));
+    assert.deepEqual(offered.sent, ["ready host=" + b.knock]);
+    assert.ok((await p.getAlarm())! <= p.clock + settings.timing.pollMs);
+    p.clock += 16000;
+    await slot.alarm();
+    assert.deepEqual(ha.closedWith, { code: 4008, reason: "heartbeat" });
+    assert.equal(hb.closedWith, null);
+    const replacement = p.accept(await slot.admitHost(request(settings.secretHash, a.knock), "r2"));
+    assert.equal(replacement.sent[0], "admitted");
+    p.accept(await slot.claim(lastToken(replacement), "r2"));
+    assert.equal(guest.sent.at(-1), "ready host=" + a.knock);
+  });
+});
+
+describe("reader rollout and rollback", () => {
+  it("writes main-readable v1 on r1 and preserves new ownership fields on another wake", async () => {
+    const { p, host, reserved, token } = await liveSlot();
+    const settings = await owner(OLD);
+    const slot = new Slot(p, settings);
+    await slot.alarm();
+    for (const s of p.all) {
+      const a = s.deserializeAttachment() as { v: number; protocol: string };
+      assert.equal(a.v, 1);
+      assert.equal(a.protocol, "r1");
+      assert.equal(s.closedWith, null);
+    }
+    assert.equal(token, lastToken(host));
+    p.accept(await slot.claim(token));
+    assert.equal(reserved.sent.at(-1), "ready");
+    const r2 = p.accept(await slot.admitGuest("r2"));
+    assert.equal((r2.deserializeAttachment() as { v: number }).v, 2);
+  });
+
+  it("keeps a single r1 control beside other r2 hosts, including at the host limit", async () => {
+    const p = new FakeState();
+    const settings = await owner(OLD, { MAX_HOSTS: "2" });
+    const slot = new Slot(p, settings);
+    const a = request(settings.secretHash), b = request(settings.secretHash);
+    const old = p.accept(await slot.admitHost(a));
+    const other = p.accept(await slot.admitHost(b, "r2"));
+    const next = p.accept(await slot.admitHost(request(settings.secretHash)));
+    assert.deepEqual(old.closedWith, { code: 4004, reason: "replaced" });
+    assert.equal(other.closedWith, null);
+    assert.equal(next.closedWith, null);
+    p.accept(await slot.admitHost(request(settings.secretHash, b.knock)));
+    for (const s of [other, next]) assert.deepEqual(s.closedWith, { code: 4004, reason: "replaced" });
+  });
+
+  it("bounds r1 across distinct guesses, counting assigned and unassigned seats together", async () => {
+    const p = new FakeState();
+    const slot = new Slot(p, await owner(OLD));
+    const waiting = [];
+    for (let i = 0; i < 17; i++) {
+      const g = p.accept(await slot.admitGuest());
+      await slot.message(g, "knock " + key());
+      waiting.push(g);
+      p.clock++;
+    }
+    assert.deepEqual(waiting[0]!.closedWith, { code: 4000, reason: "evicted" });
+    for (let i = 0; i < 9; i++) p.accept(await slot.admitGuest());
+    assert.deepEqual(waiting[1]!.closedWith, { code: 4000, reason: "evicted" });
+    for (const s of waiting.slice(2)) assert.equal(s.closedWith, null);
+  });
+
+  for (const reconnect of ["disconnect", "replacement", "legacy wake"] as const) {
+    it("keeps all 24 queued r1 guests through " + reconnect + " and serves them in order", async () => {
+      const p = new FakeState();
+      const settings = await owner(OLD, { MAX_HOSTS: "1" });
+      let slot = new Slot(p, settings);
+      const a = request(settings.secretHash);
+      const host = p.accept(await slot.admitHost(a));
+      const guests = [];
+      for (let i = 0; i < 24; i++) {
+        const g = p.accept(await slot.admitGuest());
+        await slot.message(g, "knock " + a.knock);
+        guests.push(g);
+      }
+      assert.equal(host.sent.length, 8);
+      const old = lastToken(host);
+      // Let the open bucket refill before reconnecting.
+      p.clock += 2000;
+      let next = host;
+      if (reconnect === "legacy wake") {
+        for (const g of guests) {
+          const attachment = g.deserializeAttachment() as Record<string, unknown>;
+          delete attachment.controlProtocol;
+          delete attachment.protocol;
+          g.serializeAttachment(attachment);
+        }
+        slot = new Slot(p, settings);
+        await slot.alarm();
+      } else {
+        if (reconnect === "disconnect") {
+          await slot.closed(host, 1006, "");
+          for (const g of guests) assert.equal(g.closedWith, null);
+        }
+        next = p.accept(await slot.admitHost({ ...a, nonce: b64u(randomBytes(16)) }));
+      }
+      const offset = next === host ? 8 : 0;
+      assert.deepEqual(await slot.claim(old), { kind: "refuse", status: 404, reason: "reservation" });
+      for (const g of guests) {
+        assert.equal(g.closedWith, null);
+        assert.deepEqual(g.sent, ["waiting"]);
+      }
+      for (const [i, g] of guests.entries()) {
+        const open = next.sent[offset + i]!;
+        assert.match(open, /^open /);
+        const data = p.accept(await slot.claim(open.slice(5)));
+        assert.equal(g.sent.at(-1), "ready");
+        // Finish each pair to leave room for the rest of the queue.
+        await slot.closed(data, 1000, "");
+        p.clock += 250;
+        await slot.alarm();
+      }
+    });
+  }
+
+  it("a new r1 knock evicts only one waiting guest after a large requeue", async () => {
+    const p = new FakeState();
+    const settings = await owner(OLD);
+    const slot = new Slot(p, settings);
+    const a = request(settings.secretHash);
+    const host = p.accept(await slot.admitHost(a));
+    const guests = [];
+    for (let i = 0; i < 20; i++) {
+      const g = p.accept(await slot.admitGuest());
+      await slot.message(g, "knock " + a.knock);
+      guests.push(g);
+    }
+    await slot.closed(host, 1006, "");
+    p.clock++;
+    const next = p.accept(await slot.admitGuest());
+    await slot.message(next, "knock " + key());
+    assert.deepEqual(guests[0]!.closedWith, { code: 4000, reason: "evicted" });
+    for (const g of [...guests.slice(1), next]) assert.equal(g.closedWith, null);
+  });
+
+  it("an older socket sending its first r1 knock evicts an existing waiter, never itself", async () => {
+    const p = new FakeState();
+    const slot = new Slot(p, await owner(OLD));
+    const delayed = p.accept(await slot.admitGuest());
+    const waiting = [];
+    for (let i = 0; i < 16; i++) {
+      p.clock++;
+      const g = p.accept(await slot.admitGuest());
+      await slot.message(g, "knock " + key());
+      waiting.push(g);
+    }
+    await slot.message(delayed, "knock " + key());
+    assert.deepEqual(waiting[0]!.closedWith, { code: 4000, reason: "evicted" });
+    assert.equal(delayed.closedWith, null);
+    assert.deepEqual(delayed.sent, ["waiting"]);
+  });
+
+  it("an r1 ping after sleep can restore liveness before the next sweep", async () => {
+    const p = new FakeState();
+    p.autoPing = () => null;
+    const settings = await owner(OLD);
+    const slot = new Slot(p, settings);
+    const a = request(settings.secretHash);
+    const host = p.accept(await slot.admitHost(a));
+    p.clock += 60001;
+    await slot.message(host, "ping");
+    assert.deepEqual(host.sent, ["pong"]);
+    assert.equal(host.closedWith, null);
+    const g = p.accept(await slot.admitGuest());
+    await slot.message(g, "knock " + a.knock);
+    p.accept(await slot.claim(lastToken(host)));
+  });
+
+  it("r1 waits behind eight reservations even with eight pairs, then takes a released turn", async () => {
+    const p = new FakeState();
+    const settings = await owner(OLD);
+    const slot = new Slot(p, settings);
+    const a = request(settings.secretHash);
+    const host = p.accept(await slot.admitHost(a));
+    const knock = async () => {
+      const g = p.accept(await slot.admitGuest());
+      await slot.message(g, "knock " + a.knock);
+      return g;
+    };
+    for (let i = 0; i < 8; i++) {
+      await knock();
+      p.accept(await slot.claim(lastToken(host)));
+    }
+    p.clock += 2000;
+    for (let i = 0; i < 8; i++) await knock();
+    const token = lastToken(host);
+    const late = await knock();
+    assert.equal(late.closedWith, null);
+    p.clock += 250;
+    await slot.message(host, "busy " + token);
+    assert.notEqual(lastToken(host), token);
+    p.accept(await slot.claim(lastToken(host)));
+    assert.equal(late.sent.at(-1), "ready");
+  });
+
+  it("bounds pending seats per knock and refuses the 25th while another host can serve", async () => {
+    const p = new FakeState();
+    const settings = await owner(OLD);
+    const slot = new Slot(p, settings);
+    const a = request(settings.secretHash), b = request(settings.secretHash);
+    const ha = p.accept(await slot.admitHost(a, "r2"));
+    const hb = p.accept(await slot.admitHost(b, "r2"));
+    for (let i = 0; i < 25; i++) {
+      const g = p.accept(await slot.admitGuest("r2"));
+      await slot.message(g, "open " + a.knock);
+      assert.deepEqual(g.closedWith, i === 24 ? { code: 4001, reason: "full" } : null);
+    }
+    assert.equal(ha.sent.length, 9);
+    const other = p.accept(await slot.admitGuest("r2"));
+    await slot.message(other, "open any " + a.knock + " " + b.knock);
+    p.accept(await slot.claim(lastToken(hb), "r2"));
+    assert.deepEqual(other.sent, ["ready host=" + b.knock]);
+  });
+
+  it("allows 16 hosts and 712 offer bytes by default, refusing host 17 and byte 713", async () => {
+    const p = new FakeState();
+    const settings = await owner(OLD);
+    const slot = new Slot(p, settings);
+    const keys = Array.from({ length: 16 }, key);
+    const hosts = [];
+    for (const k of keys) hosts.push(p.accept(await slot.admitHost(request(settings.secretHash, k), "r2")));
+    assert.deepEqual(await slot.admitHost(request(settings.secretHash), "r2"), { kind: "refuse", status: 503, reason: "slot-full" });
+    const msg = "open any " + keys.join(" ");
+    assert.equal(msg.length, 712);
+    const g = p.accept(await slot.admitGuest("r2"));
+    await slot.message(g, msg);
+    p.accept(await slot.claim(lastToken(hosts[0]!), "r2"));
+    assert.equal(g.sent.at(-1), "ready host=" + keys[0]);
+    const bad = p.accept(await slot.admitGuest("r2"));
+    await slot.message(bad, msg + " ");
+    assert.deepEqual(bad.closedWith, { code: 4006, reason: "size retry=5" });
+  });
+});

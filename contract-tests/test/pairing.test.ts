@@ -194,8 +194,9 @@ describe("pairing", () => {
     const first = new Host(relay, c);
     // The ninth guest is checked but queued behind eight reservations.
     for (let i = 0; i < 8; i++) await first.nextOpen();
-    const next = new Host(relay, { ...c, knock: randomBytes(32) });
+    const next = new Host(relay, { ...c, instance: randomBytes(16), knock: randomBytes(32) });
     await next.opened;
+    assert.deepEqual(await first.closedWithin(), { code: 4004, reason: "replaced" });
     await Promise.all(guests.map(async (guest) => {
       assert.equal(await guest.text(), "waiting");
       assert.deepEqual(await guest.closedWithin(), { code: 4002, reason: "unknown-phone" });

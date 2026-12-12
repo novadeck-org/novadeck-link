@@ -4,6 +4,7 @@
 
 import { ADMIT_HEADER, isRefusal, verifyAdmit, type Admission } from "./admit.ts";
 import { SLOT_RE } from "./bytes.ts";
+import type { Protocol } from "./slot.ts";
 import type { Settings } from "./settings.ts";
 
 export interface LoaderMeta {
@@ -36,9 +37,9 @@ export type Route =
   | { kind: "accept-close"; code: number; reason: string }
   /** /version in the single layout: the slot object adds the binding. */
   | { kind: "version"; object: string }
-  | { kind: "host"; object: string; admission: Admission }
-  | { kind: "guest"; object: string }
-  | { kind: "data"; object: string; token: string | null };
+  | { kind: "host"; protocol?: Protocol; object: string; admission: Admission }
+  | { kind: "guest"; protocol?: Protocol; object: string }
+  | { kind: "data"; protocol?: Protocol; object: string; token: string | null };
 
 /** The name of the single layout's one slot object. Not slot-shaped, so it can't collide. */
 export const SINGLE = "single";

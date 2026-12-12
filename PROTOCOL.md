@@ -214,6 +214,33 @@ additive messages). A message over 256 bytes closes the socket with `4006 size r
   checked within 10 s of the host's first ping after it recovers; a queue drains at the `open` rate
   on its own.
 
+### Rolling out the shared slot reader
+
+The reader still advertises r1 alone. A current r1 control may query installation
+with `admit?`. The reader replies `admitted` only after successful installation,
+including a second check of the front's verified mode and secret hash against the
+slot's settings before replay or binding changes. A mismatch gives `401 secret`.
+Old hosts receive no unsolicited confirmation. A 101 or pong cannot confirm installation.
+
+Keep one r1 control per slot. A second r1 admission replaces the first even with a
+different knock. An r1 ping received before the next heartbeat sweep refreshes
+liveness. Keep r1's slot-wide 24 pending seats. Only a new r1 knock joining
+16 or more waiting guests evicts the oldest r1 waiter. Requeue all checked and
+pairing r1 guests without eviction on loss, replacement or wake. An r1 guest
+queued behind eight reservations waits for a free reservation before testing
+pair capacity.
+
+During a mixed deployment an r1 guest can match any live control by knock. Each
+knock's queue and limits count guests from both paths. Controls on different knocks
+can coexist when at least one uses r2. A new control always replaces the one for its
+own knock. On a shared slot count every distinct knock with a control or surviving
+pair toward `MAX_HOSTS` (1–65, default 16). Invalid settings disable upgrades. A new
+knock at capacity gives `503 slot-full`. Account for the control being displaced.
+
+Write v1 attachments for r1 with extra ownership fields that the previous build
+ignores. Until r2 is enabled this allows rollback with live sockets. Once r2 is
+enabled, the minimum rollback is this reader, which also understands v2 attachments.
+
 ## 1.5 Limits
 
 Defaults; a relay may set its own (§1.12) and publishes them (§1.10, and the host's `ready`).
@@ -221,7 +248,7 @@ Defaults; a relay may set its own (§1.12) and publishes them (§1.10, and the h
 | Limit | Default | Over it |
 | --- | --- | --- |
 | guest pool per slot (sockets before their knock + `waiting` + `checked` + `pairing`) | 24 | the oldest **unchecked** guest (no knock yet, or `waiting`) is closed `4000 evicted`; if none is unchecked, the newcomer is closed `4001 full` |
-| `waiting` guests per slot | 16 | the oldest `waiting` guest is closed `4000 evicted` |
+| `waiting` guests per slot | 16 on arrival | each new waiter closes one oldest waiter `4000 evicted`. Returning guests keep their seats |
 | first frame (knock) deadline | 5 s (a `ping` doesn't extend it) | `4006 knock retry=5` |
 | `waiting` and `checked` deadline | 10 min from arrival (or from going back to `waiting`) | `4000 offline` |
 | data reservations per slot | 8 | the guest whose turn comes waits for the next turn |

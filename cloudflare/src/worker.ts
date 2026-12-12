@@ -17,6 +17,7 @@ import {
   type Env as SettingsEnv,
   type FrontRequest,
   type Platform,
+  type Protocol,
   type RelaySocket,
   type Settings,
   HSTS_VALUE,
@@ -31,7 +32,11 @@ interface Env {
 
 /** What the front tells an object about a request. Always set by the front, never from outside. */
 const INTERNAL = "x-novadeck-internal";
-type Internal = { kind: "host"; admission: Admission } | { kind: "guest" } | { kind: "data"; token: string | null } | { kind: "version" } | { kind: "deny" };
+type Upgrade =
+  | { kind: "host"; admission: Admission; protocol?: Protocol }
+  | { kind: "guest"; protocol?: Protocol }
+  | { kind: "data"; token: string | null; protocol?: Protocol };
+type Internal = Upgrade | { kind: "version" } | { kind: "deny" };
 
 let cached: { env: Env; settings: Promise<Settings> } | null = null;
 function settingsOf(env: Env): Promise<Settings> {
@@ -95,6 +100,8 @@ async function answer(request: Request, env: Env, settings: Settings): Promise<R
   const stub = env.SLOT.get(env.SLOT.idFromName(r.object));
   const internal: Internal =
     r.kind === "host" ? { kind: "host", admission: r.admission } : r.kind === "data" ? { kind: "data", token: r.token } : { kind: r.kind };
+  // Omit the field for r1 so a rolling deployment still speaks to an older object.
+  if (r.kind !== "version" && r.protocol === "r2") Object.assign(internal, { protocol: r.protocol });
   const headers = new Headers(request.headers);
   headers.set(INTERNAL, JSON.stringify(internal));
   const forwarded = new Request(request.url, { method: request.method, headers });
@@ -162,16 +169,33 @@ export class SlotObject extends DurableObject<Env> {
       await this.slot.deny();
       return new Response(null, { status: 204 });
     }
+    // A binding write, token consumption and socket installation form one turn.
+    return this.ctx.blockConcurrencyWhile(async () => {
+      if (deniedSlotOf(this.settings, new URL(request.url).host)) await this.slot.deny();
+      return this.upgrade(internal);
+    });
+  }
+
+  private async upgrade(internal: Upgrade): Promise<Response> {
     const d =
       internal.kind === "host"
-        ? await this.slot.admitHost(internal.admission)
+        ? await this.slot.admitHost(internal.admission, internal.protocol)
         : internal.kind === "guest"
-          ? await this.slot.admitGuest()
-          : await this.slot.claim(internal.token);
-    if (d.kind === "refuse") return respond(refusal(d.status, d.reason, Date.now()));
+          ? await this.slot.admitGuest(internal.protocol)
+          : await this.slot.claim(internal.token, internal.protocol);
+    if (d.kind === "refuse") {
+      if (d.reason === "drained") return acceptClose(4007, d.reason);
+      if (internal.kind === "guest") return acceptClose(4003, d.reason);
+      return respond(refusal(d.status, d.reason, Date.now()));
+    }
     const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
-    this.ctx.acceptWebSocket(server, d.tags);
-    server.serializeAttachment(d.attachment);
+    try {
+      this.ctx.acceptWebSocket(server, d.tags);
+      server.serializeAttachment(d.attachment);
+    } catch (error) {
+      await d.abort?.();
+      throw error;
+    }
     d.after(server as unknown as RelaySocket);
     return new Response(null, { status: 101, webSocket: client });
   }

@@ -52,6 +52,7 @@ export interface Settings {
   timing: Timing;
   /** Per-IP upgrades under /r1/ per 10 s (Node). */
   ipRate: number;
+  maxHosts: number;
   /** Limits a deployment never changes in r1; kept here so tests can read them. */
   guestPool: number;
   waitingMax: number;
@@ -92,6 +93,10 @@ export async function readSettings(env: Env): Promise<Settings> {
       secretHash = await sha256Hex(secret);
     }
   }
+
+  const hostLimit = env.MAX_HOSTS || "16";
+  const validLimit = /^[1-9][0-9]?$/.test(hostLimit) && Number(hostLimit) <= 65;
+  if (!validLimit) problems.push("max-hosts");
 
   const rate = num(env.RATE, 8 * MiB);
   const burst = num(env.BURST, 4 * MiB);
@@ -153,6 +158,7 @@ export async function readSettings(env: Env): Promise<Settings> {
     unconfigured: problems.length ? problems.join(",") : null,
     timing,
     ipRate: num(env.IP_RATE, 50) || 50,
+    maxHosts: validLimit ? Number(hostLimit) : 16,
     guestPool: 24,
     waitingMax: 16,
     reservations: 8,

@@ -335,50 +335,43 @@ export async function startRelay(o: RelayOptions): Promise<RunningRelay> {
     handing: () => void,
   ): Promise<void> => {
     let d: Decision;
-    if (r.kind === "host") d = await p.slot.admitHost(r.admission);
-    else if (r.kind === "guest") d = await p.slot.admitGuest();
-    else d = await p.slot.claim(r.token);
+    if (r.kind === "host") d = await p.slot.admitHost(r.admission, r.protocol);
+    else if (r.kind === "guest") d = await p.slot.admitGuest(r.protocol);
+    else d = await p.slot.claim(r.token, r.protocol);
     if (d.kind === "refuse") return writeRaw(socket, sealed(req, refusal(d.status, d.reason, Date.now())));
     const decision = d;
-    let accepted: NodeSocket | null = null;
+    let accepted = false;
     handing();
-    wss.handleUpgrade(req, socket, head, (ws) => {
-      const s = new NodeSocket(ws, decision.tags);
-      s.serializeAttachment(decision.attachment);
-      p.all.add(s);
-      accepted = s;
-      ws.on("message", (data: Buffer, isBinary: boolean) => {
-        p.slot.message(s, isBinary ? data : data.toString("utf8")).catch((e: unknown) => {
-          failed("a message", e);
-          ws.terminate();
-        });
-      });
-      ws.on("error", () => {
-        // the close event follows with 1006
-      });
-      ws.on("close", (code: number, reason: Buffer) => {
-        p.slot
-          .closed(s, code, reason.toString("utf8"))
-          .catch((e: unknown) => failed("a close", e))
-          .then(() => {
-            p.all.delete(s);
-            p.idleCheck();
+    // Storage and handleUpgrade are synchronous here. Stay in this turn from
+    // the decision through installation, including a failed handshake.
+    try {
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        const s = new NodeSocket(ws, decision.tags);
+        s.serializeAttachment(decision.attachment);
+        p.all.add(s);
+        accepted = true;
+        ws.on("message", (data: Buffer, isBinary: boolean) => {
+          p.slot.message(s, isBinary ? data : data.toString("utf8")).catch((e: unknown) => {
+            failed("a message", e);
+            ws.terminate();
           });
+        });
+        ws.on("error", () => {
+          // the close event follows with 1006
+        });
+        ws.on("close", (code: number, reason: Buffer) => {
+          p.slot
+            .closed(s, code, reason.toString("utf8"))
+            .catch((e: unknown) => failed("a close", e))
+            .then(() => {
+              p.all.delete(s);
+              p.idleCheck();
+            });
+        });
+        decision.after(s);
       });
-      decision.after(s);
-    });
-    if (!accepted) {
-      // The client went before the upgrade finished: end what the decision started.
-      const ghost = new NodeSocket(null as unknown as WebSocket, decision.tags);
-      ghost.serializeAttachment(decision.attachment);
-      ghost.close = () => {};
-      ghost.send = () => {};
-      p.all.add(ghost);
-      try {
-        await p.slot.closed(ghost, 1006, "");
-      } finally {
-        p.all.delete(ghost);
-      }
+    } finally {
+      if (!accepted) await decision.abort?.();
     }
   };
 
