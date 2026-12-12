@@ -22,7 +22,8 @@ describe("http surface", () => {
     assert.ok(Math.abs(time - Date.now()) < 5000);
     assert.ok(r.headers.get("date"));
     const v = JSON.parse(r.text);
-    assert.deepEqual(v.protocols, ["r1"]);
+    assert.deepEqual(v.protocols, ["r1", "r2"]);
+    assert.equal(v.maxHosts, 16);
     assert.equal(v.mode, "open");
     assert.equal(v.layout, "wildcard");
     assert.equal(v.configured, true);
@@ -224,14 +225,15 @@ describe("admission: per-IP rate", () => {
   before(async () => (relay = await startRelay({ ...OPEN_WILDCARD, IP_RATE: "10" })));
   after(() => relay.stop());
 
-  it("refuses requests under /r1/ past the per-IP rate with 429 rate, on every path", async (t) => {
+  it("both prefixes spend one per-IP allowance, including plain GETs and upgrades", async (t) => {
     if (process.env.RELAY_TARGET === "cloudflare") return t.skip("a Cloudflare rule, not code");
     const c = computer();
     const statuses: number[] = [];
-    for (let i = 0; i < 12; i++) statuses.push((await get(relay, hostName(c), "/r1/state")).status);
+    for (let i = 0; i < 12; i++) statuses.push((await get(relay, hostName(c), i % 2 ? "/r1/state" : "/r2/guest")).status);
     assert.equal(statuses.filter((s) => s === 429).length, 2);
     const g = new Guest(relay, hostName(c), c.knock);
     assert.equal((await g.refused).status, 429);
+    assert.equal((await new Host(relay, c, { protocol: "r2" }).refused).status, 429);
     await sleep(10);
   });
 });

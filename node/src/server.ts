@@ -212,7 +212,7 @@ export async function startRelay(o: RelayOptions): Promise<RunningRelay> {
     return p;
   };
 
-  // Per IP, every request under /r1/ (as Cloudflare's rule counts them), over a sliding 10 s.
+  // Per IP, every request under /r1/ or /r2/ (as Cloudflare's rule counts them), over a sliding 10 s.
   const hits = new Map<string, number[]>();
   const overRate = (ip: string, now: number): boolean => {
     const list = (hits.get(ip) ?? []).filter((t) => t > now - 10_000);
@@ -255,7 +255,7 @@ export async function startRelay(o: RelayOptions): Promise<RunningRelay> {
     return req.socket.remoteAddress ?? "";
   };
   const rateRefused = (req: http.IncomingMessage, f: FrontRequest, now: number): Answer | null => {
-    if (!f.pathname.startsWith("/r1/")) return null;
+    if (!f.pathname.startsWith("/r1/") && !f.pathname.startsWith("/r2/")) return null;
     if (settings.drained && f.upgrade) return null; // drain answers first
     return overRate(ipOf(req), now) ? refusal(429, "rate", now) : null;
   };

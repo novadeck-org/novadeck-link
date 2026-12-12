@@ -3,20 +3,30 @@
 Draft: the relay's part only. The rest (Cloudflare's processing, retention, roles) is written with
 the design's §9 and the lawyer's answers.
 
-## What anyone can learn about a computer from the relay
+## Who can see which computers are online
 
-**Whether a computer is online.** A computer's slot is public: it's the hostname
-(`<slot>.novadeck.link`), so it shows in DNS lookups and in TLS's SNI. Anyone who knows a slot can
-open a guest connection with any knock and see how the relay answers:
+A wildcard slot appears in DNS and TLS's server name as `<slot>.novadeck.link`.
+Several computers can share that slot. Anyone who knows it can open an r1 guest
+connection with a random knock. The relay sends `waiting` when no host is live
+and closes with `4002 unknown-phone` when a host is live but none matches.
+That reveals whether at least one host is online. Someone who already knows a
+particular knock can check that host's availability.
 
-- `waiting`: no host for that slot is connected (or its connection is stale);
-- `4002 unknown-phone` at once: a host is connected, and the knock isn't its own.
+## What the relay sees
 
-So a stranger can learn when a computer is online, and how often, but nothing else: not who owns
-it, not which phones are paired, and nothing that passes between them (that's end-to-end
-encrypted, contract 2). This comes from how a relay must work: it has to tell a waiting phone that
-the computer isn't there yet. Novadeck accepts it rather than hide it (PROTOCOL.md §1.6, review
-L12).
+The relay sees a knock derived from each host's public key and can recognize
+reconnections during a run. With `open any` it sees the knocks a guest offers
+together and their order. That can reveal which computers belong together and
+which the guest prefers, even when some are offline.
+
+The relay discards the offer after selection or refusal. Only the selected knock
+stays on an addressed socket. The relay keeps no list of machines in storage,
+puts no knock in a URL and writes no offer to logs. Runner and phone identifiers
+remain inside the encrypted channel. The relay cannot read pins or session data.
+
+IP addresses, timing, reuse of a host key or a move at a single origin can link
+slots. A rebind header includes the expected previous slot. The sizes and timing
+of encrypted pin updates can suggest a change in membership or its extent.
 
 ## What Cloudflare records for the relay (probe P6, 2026-12-07)
 

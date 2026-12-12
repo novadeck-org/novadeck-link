@@ -50,7 +50,7 @@ export interface Settings {
   /** Why not configured, for tests and logs only (never sent). */
   unconfigured: string | null;
   timing: Timing;
-  /** Per-IP upgrades under /r1/ per 10 s (Node). */
+  /** Per-IP upgrades under /r1/ or /r2/ per 10 s (Node). */
   ipRate: number;
   maxHosts: number;
   /** Limits a deployment never changes in r1; kept here so tests can read them. */
