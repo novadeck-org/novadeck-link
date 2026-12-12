@@ -298,7 +298,7 @@ export class Slot {
     const gs = this.guests();
     let reserved = gs.filter(({ a }) => a.state === "pairing").length;
     let paired = gs.filter(({ a }) => a.state === "spliced").length;
-    const queue = gs.filter(({ a }) => a.state === "checked").sort((x, y) => x.a.at - y.a.at);
+    const queue = gs.filter(({ a }) => a.state === "checked" && a.controlId === control.a.id).sort((x, y) => x.a.at - y.a.at);
     for (const { s, a } of queue) {
       if (reserved >= this.s.reservations) return null; // a reservation ending is an event
       if (reserved + paired >= this.s.pairs) {

@@ -191,6 +191,21 @@ describe("cloudflare build: settings changed under live sockets", () => {
     assert.equal(reserved.sent.at(-1), "ready");
   });
 
+  it("a control cannot refuse or claim a reservation owned by another socket", async () => {
+    const { p, host, reserved, token } = await liveSlot();
+    const after = new Slot(p, await owner(OLD));
+    await after.alarm();
+    // Keep the reservation in place to exercise the owner check independently of requeueing.
+    const original = host.deserializeAttachment() as { id: string };
+    host.serializeAttachment({ ...original, id: b64u(randomBytes(12)) });
+    await after.message(host, "busy " + token);
+    assert.equal(reserved.closedWith, null);
+    assert.deepEqual(await after.claim(token), { kind: "refuse", status: 404, reason: "reservation" });
+    host.serializeAttachment(original);
+    p.accept(await after.claim(token));
+    assert.equal(reserved.sent.at(-1), "ready");
+  });
+
   it("a busy reply after the token expired cannot take precedence over timeout", async () => {
     const { p, host, reserved, token } = await liveSlot();
     const after = new Slot(p, await owner(OLD));
