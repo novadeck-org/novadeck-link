@@ -28,7 +28,10 @@ export async function launchWrangler(env: Record<string, string>, stateDir: stri
   const vars = KEYS.flatMap((k) => k === "RELAY_POLICY" && env[k] === undefined ? [] : ["--var", `${k}:${env[k] ?? ""}`]);
   const child = spawn(
     join(CLOUDFLARE, "node_modules/.bin/wrangler"),
-    ["dev", "--port", String(port), "--ip", "127.0.0.1", "--persist-to", join(stateDir, "wrangler"), "--show-interactive-dev-session=false", ...vars],
+    // The test client needs only the HTTP port. Let the OS choose the inspector
+    // port so two local suites cannot race for the default inspector address.
+    ["dev", "--port", String(port), "--ip", "127.0.0.1", "--inspector-port", "0",
+      "--persist-to", join(stateDir, "wrangler"), "--show-interactive-dev-session=false", ...vars],
     {
       cwd: CLOUDFLARE,
       detached: true,
