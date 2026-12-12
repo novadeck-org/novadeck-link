@@ -138,13 +138,20 @@ for (const commit of [true, false]) test(`a vote fences a stalled refresh until 
   assert.deepEqual(g.ended, { code: 4002, reason: "revoked" })
 })
 
-test("a restored fence blocks new binds and a vote during the snapshot prevents its write", async () => {
+test("a restored fence and a vote while the initial view is stalled both prevent its first write", async () => {
   const { w, self, pool } = poolWorld()
   w.host.fencePins()
   assert.deepEqual((await provenRawGuest(w, { versions })).ended, { code: 1001, reason: "off" })
   w.host.resumePins()
-  pool.pins = () => { w.host.fencePins(); return { add: [self], drop: [] } }
+  pool.pins = () => {
+    w.relay.pairs.at(-1)!.host.pending = localBuffer
+    w.host.fencePins()
+    return { add: [self, peer], drop: [] }
+  }
   const g = await provenRawGuest(w, { versions })
+  w.relay.pairs.at(-1)!.host.pending = 0
+  w.host.resumePins()
+  await w.clock.advance(100)
   assert.deepEqual(g.ended, { code: 1001, reason: "off" })
   assert.deepEqual(views(g), [])
 })
