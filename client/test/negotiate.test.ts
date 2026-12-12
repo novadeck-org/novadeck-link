@@ -16,6 +16,7 @@ import { drive, pair, slot, world, type World } from "./fixture.ts"
 const hostOptionsFor = (w: World) => ({ hostKey: generateHostKey(), slot, origin: "", dataUrl: "wss://x/r1/data", maxSend: 1, wire: w.runner.wire, bootstrap: w.runner.bootstrap })
 
 const vectorsPath = fileURLToPath(new URL("./vectors/channel-v1.json", import.meta.url))
+const poolVectors = fileURLToPath(new URL("./vectors/channel-v2.json", import.meta.url))
 const v = JSON.parse(readFileSync(vectorsPath, "utf8"))
 
 test("our composition reproduces the vectors", () => {
@@ -55,6 +56,12 @@ test("an independent Noise implementation agrees (python noiseprotocol)", (t) =>
   }
   const script = fileURLToPath(new URL("./interop/noise_vectors.py", import.meta.url))
   assert.equal(execFileSync(python, ["-I", script, vectorsPath], { encoding: "utf8" }).trim(), "ok")
+  assert.equal(execFileSync(python, ["-I", script, poolVectors], { encoding: "utf8" }).trim(), "ok")
+})
+
+test("the two channel 2 transcripts, proofs and pin frames reproduce byte for byte", () => {
+  const script = fileURLToPath(new URL("../scripts/pin-vectors.ts", import.meta.url))
+  assert.equal(execFileSync(process.execPath, [script], { encoding: "utf8" }), readFileSync(poolVectors, "utf8"))
 })
 
 test("selection: the highest common version at or above the host's oldest safe one", () => {

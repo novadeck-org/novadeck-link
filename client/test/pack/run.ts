@@ -102,7 +102,7 @@ console.log("ok node: each entry imports by name with exactly its exports; deep 
 // ── 4. Types, as a consumer's TypeScript resolves them ──────────────────────────────────────────
 writeFileSync(join(project, "consumer.ts"), `
 import { Close, adviseClose, b64u, type Ending } from "@novadeck/link-client"
-import { bootstrapOps, createHost, generateHostKey, wsDial, type Host, type HostEvent, type HostOptions, type SignedBuild, type WsClass } from "@novadeck/link-client/host"
+import { admissionHeader, bootstrapOps, createHost, generateHostKey, wsDial, type AdmissionOptions, type Host, type HostEvent, type HostOptions, type PinSet, type SignedBuild, type WsClass } from "@novadeck/link-client/host"
 import { LinkError, memoryStorage, openGuest, type Guest, type GuestOptions, type GuestStorage, type SignedEnvelope, type WebSocketLike, type WireConnection } from "@novadeck/link-client/guest"
 // @ts-expect-error: only the three entries are exported
 import "@novadeck/link-client/dist/noise.js"
@@ -112,6 +112,13 @@ export const text: string = b64u(generateHostKey().publicKey)
 export const storage: GuestStorage = memoryStorage()
 export const supportsSigned: boolean = bootstrapOps.includes("page.signed")
 export const made = (options: HostOptions): Host => createHost(options)
+export const pooled = (options: HostOptions, runnerId: string, pins: (id: string) => PinSet) => {
+  const host = createHost({ ...options, pool: { runnerId, pins } })
+  host.fencePins()
+  host.resumePins()
+  host.refreshPins()
+}
+export const admit = (options: AdmissionOptions) => admissionHeader({ ...options, protocol: "r2" })
 export const dial = (ws: WsClass) => wsDial(ws)
 export const open = (options: GuestOptions): Promise<Guest> => openGuest(options)
 export const signedBytes: SignedBuild = { statement: new Uint8Array(), manifest: new Uint8Array() }

@@ -163,7 +163,7 @@ export type World = {
   guest(options?: Partial<GuestOptions> & { storage?: GuestStorage; view?: ClockView }): Promise<{ guest: Guest; view: ClockView; storage: GuestStorage }>
 }
 
-export const world = (options: { uplink?: LinkSpec; downlink?: LinkSpec; limits?: Partial<RelayLimits>; maxSend?: number; aggregateBudget?: number; hostOrigin?: string } = {}): World => {
+export const world = (options: { pool?: HostOptions["pool"]; uplink?: LinkSpec; downlink?: LinkSpec; limits?: Partial<RelayLimits>; maxSend?: number; aggregateBudget?: number; hostOrigin?: string } = {}): World => {
   const clock = new VirtualClock()
   const relay = new SimRelay(clock, options.limits)
   if (options.uplink) relay.uplink = options.uplink
@@ -175,6 +175,7 @@ export const world = (options: { uplink?: LinkSpec; downlink?: LinkSpec; limits?
   const events: HostEvent[] = []
   const host = createHost({
     hostKey,
+    ...(options.pool && { pool: options.pool }),
     slot,
     origin: options.hostOrigin ?? origin,
     dataUrl: `wss://${slot}.novadeck.link/r1/data`,

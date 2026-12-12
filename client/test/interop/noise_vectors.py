@@ -34,7 +34,8 @@ def main(path):
         offer, selection = bytes.fromhex(case["offer"]), bytes.fromhex(case["selection"])
         prologue = framed(b"novadeck-tunnel", offer, selection, slot, origin)
         assert prologue.hex() == case["prologue"], (case["name"], "prologue")
-        g, h = conn(True, prologue, v), conn(False, prologue, v)
+        keys = {**v, **case}
+        g, h = conn(True, prologue, keys), conn(False, prologue, keys)
         m1 = g.write_message(b"")
         assert m1.hex() == case["message1"], (case["name"], "message 1")
         h.read_message(m1)
@@ -50,6 +51,9 @@ def main(path):
             ct = h.encrypt(bytes.fromhex(f["plaintext"]))
             assert ct.hex() == f["ciphertext"], (case["name"], "host frame")
             assert g.decrypt(ct).hex() == f["plaintext"]
+    if "hosts" in v:
+        print("ok")
+        return
     t = v["tampered"]
     gp = framed(b"novadeck-tunnel", bytes.fromhex(t["guestOffer"]), bytes.fromhex(t["selection"]), slot, origin)
     hp = framed(b"novadeck-tunnel", bytes.fromhex(t["hostOffer"]), bytes.fromhex(t["selection"]), slot, origin)
