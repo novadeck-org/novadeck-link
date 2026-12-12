@@ -187,22 +187,20 @@ describe("pairing", () => {
     });
   }
 
-  it("a second knock leaves the first host’s pairing and queued guests on that host", async () => {
+  it("a replacement with another knock must recheck both pairing and queued guests", async () => {
     const c = computer();
     const guests = Array.from({ length: 9 }, () => new Guest(relay, hostName(c), c.knock));
     for (const guest of guests) assert.equal(await guest.text(), "waiting");
     const first = new Host(relay, c);
     // The ninth guest is checked but queued behind eight reservations.
-    const token = await first.nextOpen();
-    for (let i = 1; i < 8; i++) await first.nextOpen();
-    const other = { ...c, knock: randomBytes(32) };
-    const next = new Host(relay, other);
+    for (let i = 0; i < 8; i++) await first.nextOpen();
+    const next = new Host(relay, { ...c, instance: randomBytes(16), knock: randomBytes(32) });
     await next.opened;
-    const data = dial(relay, hostName(c), token);
-    await data.opened;
-    await first.nextOpen();
-    const second = await pair(relay, next, other);
-    for (const s of [...guests, data, first, second.guest, second.data]) s.close();
+    assert.deepEqual(await first.closedWithin(), { code: 4004, reason: "replaced" });
+    await Promise.all(guests.map(async (guest) => {
+      assert.equal(await guest.text(), "waiting");
+      assert.deepEqual(await guest.closedWithin(), { code: 4002, reason: "unknown-phone" });
+    }));
     next.close();
   });
 
