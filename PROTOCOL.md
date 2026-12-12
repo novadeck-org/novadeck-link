@@ -224,8 +224,11 @@ Old hosts receive no unsolicited confirmation. A 101 or pong cannot confirm inst
 
 Keep one r1 control per slot. A second r1 admission replaces the first even with a
 different knock. An r1 ping received before the next heartbeat sweep refreshes
-liveness. Keep r1's slot-wide 24 pending and 16 waiting limits. An r1 guest queued
-behind eight reservations waits for a free reservation before testing pair capacity.
+liveness. Keep r1's slot-wide 24 pending seats. Only a new r1 knock joining
+16 or more waiting guests evicts the oldest r1 waiter. Requeue all checked and
+pairing r1 guests without eviction on loss, replacement or wake. An r1 guest
+queued behind eight reservations waits for a free reservation before testing
+pair capacity.
 
 During a mixed deployment an r1 guest can match any live control by knock. Each
 knock's queue and limits count guests from both paths. Controls on different knocks
@@ -245,7 +248,7 @@ Defaults; a relay may set its own (§1.12) and publishes them (§1.10, and the h
 | Limit | Default | Over it |
 | --- | --- | --- |
 | guest pool per slot (sockets before their knock + `waiting` + `checked` + `pairing`) | 24 | the oldest **unchecked** guest (no knock yet, or `waiting`) is closed `4000 evicted`; if none is unchecked, the newcomer is closed `4001 full` |
-| `waiting` guests per slot | 16 | the oldest `waiting` guest is closed `4000 evicted` |
+| `waiting` guests per slot | 16 on arrival | each new waiter closes one oldest waiter `4000 evicted`. Returning guests keep their seats |
 | first frame (knock) deadline | 5 s (a `ping` doesn't extend it) | `4006 knock retry=5` |
 | `waiting` and `checked` deadline | 10 min from arrival (or from going back to `waiting`) | `4000 offline` |
 | data reservations per slot | 8 | the guest whose turn comes waits for the next turn |

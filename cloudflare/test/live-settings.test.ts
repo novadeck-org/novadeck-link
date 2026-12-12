@@ -563,6 +563,79 @@ describe("reader rollout and rollback", () => {
     for (const s of waiting.slice(2)) assert.equal(s.closedWith, null);
   });
 
+  for (const reconnect of ["disconnect", "replacement", "legacy wake"] as const) {
+    it("keeps all 24 queued r1 guests through " + reconnect + " and serves them in order", async () => {
+      const p = new FakeState();
+      const settings = await owner(OLD, { MAX_HOSTS: "1" });
+      let slot = new Slot(p, settings);
+      const a = request(settings.secretHash);
+      const host = p.accept(await slot.admitHost(a));
+      const guests = [];
+      for (let i = 0; i < 24; i++) {
+        const g = p.accept(await slot.admitGuest());
+        await slot.message(g, "knock " + a.knock);
+        guests.push(g);
+      }
+      assert.equal(host.sent.length, 8);
+      const old = lastToken(host);
+      // Let the open bucket refill before reconnecting.
+      p.clock += 2000;
+      let next = host;
+      if (reconnect === "legacy wake") {
+        for (const g of guests) {
+          const attachment = g.deserializeAttachment() as Record<string, unknown>;
+          delete attachment.controlProtocol;
+          delete attachment.protocol;
+          g.serializeAttachment(attachment);
+        }
+        slot = new Slot(p, settings);
+        await slot.alarm();
+      } else {
+        if (reconnect === "disconnect") {
+          await slot.closed(host, 1006, "");
+          for (const g of guests) assert.equal(g.closedWith, null);
+        }
+        next = p.accept(await slot.admitHost({ ...a, nonce: b64u(randomBytes(16)) }));
+      }
+      const offset = next === host ? 8 : 0;
+      assert.deepEqual(await slot.claim(old), { kind: "refuse", status: 404, reason: "reservation" });
+      for (const g of guests) {
+        assert.equal(g.closedWith, null);
+        assert.deepEqual(g.sent, ["waiting"]);
+      }
+      for (const [i, g] of guests.entries()) {
+        const open = next.sent[offset + i]!;
+        assert.match(open, /^open /);
+        const data = p.accept(await slot.claim(open.slice(5)));
+        assert.equal(g.sent.at(-1), "ready");
+        // Finish each pair to leave room for the rest of the queue.
+        await slot.closed(data, 1000, "");
+        p.clock += 250;
+        await slot.alarm();
+      }
+    });
+  }
+
+  it("a new r1 knock evicts only one waiting guest after a large requeue", async () => {
+    const p = new FakeState();
+    const settings = await owner(OLD);
+    const slot = new Slot(p, settings);
+    const a = request(settings.secretHash);
+    const host = p.accept(await slot.admitHost(a));
+    const guests = [];
+    for (let i = 0; i < 20; i++) {
+      const g = p.accept(await slot.admitGuest());
+      await slot.message(g, "knock " + a.knock);
+      guests.push(g);
+    }
+    await slot.closed(host, 1006, "");
+    p.clock++;
+    const next = p.accept(await slot.admitGuest());
+    await slot.message(next, "knock " + key());
+    assert.deepEqual(guests[0]!.closedWith, { code: 4000, reason: "evicted" });
+    for (const g of [...guests.slice(1), next]) assert.equal(g.closedWith, null);
+  });
+
   it("an r1 ping after sleep can restore liveness before the next sweep", async () => {
     const p = new FakeState();
     p.autoPing = () => null;

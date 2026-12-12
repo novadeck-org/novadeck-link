@@ -431,24 +431,34 @@ export class Slot {
     this.trimWaiting();
   }
 
-  private trimWaiting(): void {
+  private trimWaiting(arrival?: Protocol): void {
     const occupied = this.occupied();
     const counts = new Map<string, number>();
     let unclaimed = 0;
-    let r1 = 0;
     // Keep the newest seats. Reverse first to break equal timestamps in arrival order.
     const waiting = this.guests().filter(({ a }) => a.state === "waiting").reverse().sort((x, y) => y.a.at - x.a.at);
-    for (const { s, a } of waiting) {
+    // r1 applies its waiting limit once per new knock. Loss of a control can
+    // return up to 24 guests at once, none of whom should lose their seats.
+    const legacy = waiting.filter(({ a }) => a.protocol === "r1");
+    if (arrival === "r1" && legacy.length > this.s.waitingMax) {
+      const oldest = legacy.pop()!;
+      this.shut(oldest.s, 4000, "evicted");
+      waiting.splice(waiting.indexOf(oldest), 1);
+    }
+    // Preserve the r1 overflow through later sweeps too, including a pair
+    // closing or a wake. It still consumes capacity for r2 waiters.
+    const protect = !arrival || legacy.length > this.s.waitingMax;
+    const ordered = protect ? [...legacy, ...waiting.filter(({ a }) => a.protocol === "r2")] : waiting;
+    for (const { s, a } of ordered) {
       const k = a.knock!;
       const count = counts.get(k) ?? 0;
-      if (count >= this.s.waitingMax || (a.protocol === "r1" && r1 >= this.s.waitingMax) ||
-          (!occupied.has(k) && unclaimed >= this.s.waitingMax * this.s.maxHosts)) {
+      const full = count >= this.s.waitingMax || (!occupied.has(k) && unclaimed >= this.s.waitingMax * this.s.maxHosts);
+      if (full && !(protect && a.protocol === "r1")) {
         this.shut(s, 4000, "evicted");
         continue;
       }
       counts.set(k, count + 1);
       if (!occupied.has(k)) unclaimed++;
-      if (a.protocol === "r1") r1++;
     }
   }
 
@@ -768,7 +778,7 @@ export class Slot {
         } catch {
           // closing
         }
-        this.trimWaiting();
+        this.trimWaiting(a.protocol);
       }
       return;
     }
