@@ -130,3 +130,27 @@ test("the origin in the prologue is its RFC 6454 serialization (vectors), on bot
   await pair(w, guest)
   assert.throws(() => createHost({ ...hostOptionsFor(w), origin: `https://${slot}.novadeck.link/app` }), TypeError)
 })
+
+test("channel 2 binds offer, selection, origin, slot and the exact selected host key", () => {
+  const pool = JSON.parse(readFileSync(poolVectors, "utf8"))
+  const c = pool.cases[0]
+  const offer = fromHex(c.offer)
+  const selection = fromHex(c.selection)
+  const host = keyPairFrom(fromHex(c.hostStaticSecret))
+  for (const altered of [
+    prologue(encodeOffer([2]), selection, slot, pool.origin),
+    prologue(offer, fromHex("020001"), slot, pool.origin),
+    prologue(offer, selection, slot, "https://other.example"),
+    prologue(offer, selection, "a".repeat(26), pool.origin),
+  ]) {
+    assert.throws(() => new Responder(altered, host).readMessage1(fromHex(c.message1)), NoiseError)
+  }
+  const b = keyPairFrom(fromHex(pool.cases[1].hostStaticSecret))
+  assert.throws(() => new Responder(fromHex(c.prologue), b).readMessage1(fromHex(c.message1)), NoiseError)
+  const i = new Initiator(fromHex(c.prologue), host.publicKey, keyPairFrom(fromHex(c.guestEphemeralSecret)))
+  i.writeMessage1()
+  const { transport } = i.readMessage2(fromHex(c.message2))
+  const frame = c.hostToGuest[0]
+  assert.equal(hex(transport.receive.open(fromHex(frame.ciphertext))), frame.plaintext)
+  assert.throws(() => transport.receive.open(fromHex(frame.ciphertext)), NoiseError)
+})

@@ -5,7 +5,7 @@
 const KiB = 1024
 const MiB = 1024 * KiB
 
-/** Channel versions this build speaks, and the oldest it still accepts. */
+/** Default guest offer and non-pool host versions. Pool hosts may also select 2. */
 export const channelVersions: readonly number[] = [1]
 export const oldestSafeVersion = 1
 

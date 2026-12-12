@@ -22,7 +22,7 @@ Conventions:
 ## Shared: `@novadeck/link-client`
 
 ```ts
-export const channelVersions: readonly number[]      // what this build speaks: [1]
+export const channelVersions: readonly number[]      // guest offer and non-pool host default [1]
 export const oldestSafeVersion: number                // 1
 
 export const Close = {

@@ -196,3 +196,46 @@ test("bootstrap sign-in and hello bind before success, revocation never binds", 
     }
   }
 })
+
+test("a delayed refresh reads the latest view exactly once and only on the matching device", async () => {
+  const { w, self, calls, set } = poolWorld()
+  const first = await provenRawGuest(w, { versions })
+  const other = await provenRawGuest(w, { versions })
+  const socket = w.relay.pairs[0]!.host
+  socket.pending = localBuffer
+  set({ add: [self, peer], drop: [] })
+  w.host.refreshPins(first.key.id)
+  await w.clock.advance(80)
+  set({ add: [self], drop: [peer.hostKey] })
+  w.host.refreshPins(first.key.id)
+  socket.pending = 0
+  await w.clock.advance(100)
+  assert.deepEqual(calls, [first.key.id, other.key.id, first.key.id])
+  assert.deepEqual(views(first), [{ add: [self], drop: [] }, { add: [self], drop: [peer.hostKey] }])
+  assert.equal(views(other).length, 1)
+})
+
+test("a vote during asynchronous hello prevents the bind even after proof succeeds", async () => {
+  const { w, calls } = poolWorld()
+  const device = await newKey()
+  const g = await rawGuest(w, versions)
+  const release = Promise.withResolvers<void>()
+  let checking = false
+  w.runner.bootstrap.device = async () => {
+    checking = true
+    await release.promise
+    return { publicKey: device.publicKey }
+  }
+  g.write(encodeMode("bootstrap"))
+  const signature = b64u(await sign(device, bootstrapMessage(g.handshakeHash)))
+  const data = encodeEnvelope({ op: "hello", id: 1, device: device.id, signature })
+  g.write(encodeData(true, false, true, data.length, data))
+  await w.clock.advance(100)
+  assert.equal(checking, true)
+  w.host.fencePins()
+  release.resolve()
+  await w.clock.advance(100)
+  assert.deepEqual(calls, [])
+  assert.deepEqual(g.frames.map((f) => f.type), ["close"])
+  assert.deepEqual(g.ended, { code: 1001, reason: "off" })
+})
