@@ -215,7 +215,10 @@ export function computer(seed?: number): Computer {
 export const hostName = (c: Computer | string) => `${typeof c === "string" ? c : c.slot}.${DOMAIN}`;
 export const originOf = (c: Computer) => `https://${hostName(c)}`;
 
+export type Protocol = "r1" | "r2";
+
 export interface AdmitOptions {
+  protocol?: Protocol;
   host?: string;
   origin?: string;
   minute?: number;
@@ -236,6 +239,7 @@ export class Host extends Sock {
       o.header ??
       admitHeader({
         key: c.key,
+        format: o.protocol === "r2" ? 2 : 1,
         origin: o.origin ?? originOf(c),
         minute: o.minute ?? minuteNow(),
         nonce: o.nonce,
@@ -244,7 +248,7 @@ export class Host extends Sock {
         rebind: o.rebind,
         secret: o.secret,
       }).header;
-    super(relay, o.host ?? hostName(c), "/r1/host", { "novadeck-tunnel-admit": header });
+    super(relay, o.host ?? hostName(c), "/" + (o.protocol ?? "r1") + "/host", { "novadeck-tunnel-admit": header });
     const ping = o.pingMs ?? 1000;
     if (ping > 0) {
       this.opened.then(
@@ -269,14 +273,14 @@ export class Host extends Sock {
 }
 
 export class Guest extends Sock {
-  constructor(relay: Relay, host: string, knock?: Buffer | null) {
-    super(relay, host, "/r1/guest");
-    if (knock) this.opened.then(() => this.send("knock " + b64u(knock)), () => {});
+  constructor(relay: Relay, host: string, knock?: Buffer | null, protocol: Protocol = "r1") {
+    super(relay, host, "/" + protocol + "/guest");
+    if (knock) this.opened.then(() => this.send((protocol === "r2" ? "open " : "knock ") + b64u(knock)), () => {});
   }
 }
 
-export function dial(relay: Relay, host: string, token: string | null): Sock {
-  return new Sock(relay, host, "/r1/data", token === null ? {} : { "novadeck-tunnel-pair": token });
+export function dial(relay: Relay, host: string, token: string | null, protocol: Protocol = "r1"): Sock {
+  return new Sock(relay, host, "/" + protocol + "/data", token === null ? {} : { "novadeck-tunnel-pair": token });
 }
 
 /** Host online, guest knocks, host dials: returns both ends after their `ready`. */

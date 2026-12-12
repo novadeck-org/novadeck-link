@@ -27,23 +27,25 @@ accepted. A way to read or change content **without** serving a modified page is
 
 | Who | Can | Must not be able to |
 | --- | --- | --- |
-| The relay operator | see IPs, slots, timing and sizes; drop or delay traffic; serve the phone's page, and so use that phone's access to its computer, terminals included, or change its pairing | read or change content without serving a modified page |
+| The relay operator | see IPs, slots, knocks, ordered guest offers, timing and sizes; drop or delay traffic; serve the phone's page, and so use that phone's access to its computer, terminals included, or change its pairing | read or change content without serving a modified page |
 | A computer a phone paired with | run anything in its own app on the phone | touch the phone's data for any other computer, or act as that phone toward another computer |
 | A bug or XSS in a computer's build | everything that device can do on that computer, terminals included: an endpoint compromise of that computer | copy the device key off the phone through the browser's API; keep a tunnel connection alive once nothing in the browser can use the key |
 | The network | see TLS to the relay, and the slot in DNS and SNI | anything more |
 | Anyone who has seen the host key: an old pairing link or QR code, a revoked or lost phone, a relay this computer used | knock and finish Noise until "Forget every phone" changes the key; then, per connection, one `hello` or `sign-in` attempt (at most two signature checks and two lookups by the computer) before it's closed, within 5 s to the mode and 5 s more to the proof; hold at most 8 connections at the host that haven't authenticated (dialing ones included), each new one closing the oldest; and, like any knock holder, keep phones out by keeping the relay's guest pool and pairs full (§1.5), until "Forget every phone": a phone then has about 2 s from its `open` (8 opens at the relay's 4 a second) to authenticate | sign in without a code, or reach a device's sessions without its key; make the host check more than two signatures, or ask the computer more than twice, per connection |
-| A stranger who knows a slot | learn when its computer is online (`PRIVACY.md`); open guest connections, which wait at the relay and are checked against the knock, and so, while the host is offline, push out guests waiting for it (the guest pool, `PROTOCOL.md` §1.5) | make the host do any work; stop a guest from pairing while the host is online; run up costs beyond the per-IP and per-slot limits (§1.3, §1.5) |
+| A stranger who knows a slot | learn when any host in the slot is online (`PRIVACY.md`); open guest connections, which wait at the relay and are checked against the knock, and so, while the host is offline, push out guests waiting for it (the guest pool, `PROTOCOL.md` §1.5) | make the host do any work; stop a guest from pairing while the host is online; run up costs beyond the per-IP and per-slot limits (§1.3, §1.5) |
 
 So these are vulnerabilities, too:
 - a guest pairing with a host without its knock;
 - a host admitted without the slot key's signature, or without the secret in owner mode;
 - a pair token used twice or after it expires;
-- one slot's sockets reaching another's;
+- a guest reaching a different slot or a knock it did not offer;
 - a relay that forwards past its cap or rate;
 - any way to keep it from enforcing its limits.
 
 `PROTOCOL.md` §1.15 lists the gaps we already know about, and `PRIVACY.md` what anyone can learn
 from the relay.
+
+One origin serves the machines in a pool. See `PRIVACY.md` for what the relay sees.
 
 ## Running your own relay
 
@@ -55,7 +57,7 @@ from the relay.
   Cloudflare, `wrangler secret put` reaches a busy slot within about 5 minutes, unless the update is
   forced. The relay then closes hosts admitted under the old one `4003 secret`. Removing a leaked
   secret from a file doesn't revoke it.
-- **After a suspected compromise of a computer, on a relay that serves one computer at a time,
+- **After a suspected compromise of a computer, on a single-layout relay,
   give the relay a new hostname.** Every computer it serves shares one origin on a phone. The
   loader clears the origin when the relay names a slot the phone holds no pin for, as after "Forget
   every phone", but a tab still running the old computer's build can write that origin's storage,
@@ -66,6 +68,6 @@ from the relay.
   tell such a tab is there either: Novadeck's client lets go of its database as soon as another tab
   deletes it, so the cleanup goes through while the old tab runs on. (The loader asks the person to
   close Novadeck's other tabs only when a tab won't let go of one of the origin's databases.) A
-  relay that gives each computer its own address puts the new slot on a new origin.
+  wildcard relay puts each new slot on a new origin.
 - **Keep your relay current with `main`:** fixes land there, not on older commits, and Novadeck
   speaks only the current and the previous relay protocol version.

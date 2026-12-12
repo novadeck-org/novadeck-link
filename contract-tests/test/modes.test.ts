@@ -14,9 +14,14 @@ describe("drain at the front", () => {
 
   it("every upgrade is accepted, then closed 4007 drained", async () => {
     const c = computer();
-    for (const s of [new Host(relay, c), new Guest(relay, hostName(c), c.knock), dial(relay, hostName(c), "x")]) {
-      await s.opened;
-      assert.deepEqual(await s.closedWithin(), { code: 4007, reason: "drained" });
+    for (const protocol of ["r1", "r2"] as const) {
+      const host = new Host(relay, c, { protocol });
+      const guest = new Guest(relay, hostName(c), null, protocol);
+      for (const s of [host, guest, dial(relay, hostName(c), "x", protocol)]) {
+        await s.opened;
+        assert.deepEqual(await s.closedWithin(), { code: 4007, reason: "drained" });
+        assert.ok(!s.pending().includes("admitted"));
+      }
     }
   });
 
@@ -285,18 +290,20 @@ describe("DENY_SLOTS", () => {
 
   it("a denied slot answers 403 denied on every path, the loader's page included; a guest is closed 4003 denied", async () => {
     for (const c of [denied, pasted]) {
-      for (const path of ["/", "/version", "/r1/state", "/r1/host", "/loader/loader.js"]) {
+      for (const path of ["/", "/version", "/r1/state", "/r1/host", "/r2/host", "/loader/loader.js"]) {
         const a = await get(relay, hostName(c), path);
         assert.equal(`${a.status} ${a.headers.get("novadeck-tunnel-reason")}`, "403 denied", path);
       }
-      for (const s of [new Host(relay, c), dial(relay, hostName(c), "x")]) {
-        const r = await s.refused;
-        assert.equal(`${r.status} ${r.reason}`, "403 denied");
+      for (const protocol of ["r1", "r2"] as const) {
+        for (const s of [new Host(relay, c, { protocol }), dial(relay, hostName(c), "x", protocol)]) {
+          const r = await s.refused;
+          assert.equal(`${r.status} ${r.reason}`, "403 denied");
+        }
+        // A browser sees nothing of an HTTP refusal, so the guest hears it in a close.
+        const g = new Guest(relay, hostName(c), null, protocol);
+        await g.opened;
+        assert.deepEqual(await g.closedWithin(), { code: 4003, reason: "denied" });
       }
-      // As under drain: a browser sees nothing of an HTTP refusal, so the guest hears it in a close.
-      const g = new Guest(relay, hostName(c), c.knock);
-      await g.opened;
-      assert.deepEqual(await g.closedWithin(), { code: 4003, reason: "denied" });
     }
   });
 

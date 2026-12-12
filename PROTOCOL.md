@@ -2,7 +2,7 @@
 
 Two contracts, each with its own owner:
 
-- **Contract 1, the relay protocol (`r1`):** what a relay does, and what a host and a guest send to
+- **Contract 1, the relay protocol (`r1` and `r2`):** what a relay does, and what a host and a guest send to
   it and get from it. Both relay builds (`node/`, `cloudflare/`) implement it, and
   `contract-tests/` checks them against it.
 - **Contract 2, the channel:** everything the two endpoints say to each other through the relay,
@@ -13,10 +13,10 @@ contract: where they differ, this file wins, and the design is fixed to match.
 
 ---
 
-# Contract 1: the relay protocol (`r1`)
+# Contract 1: the relay protocol (`r1` and `r2`)
 
-Status: **draft 4, 12-08** (changelog at the end of this contract, §1.16).
-Changes after it's sent to the client and host agents go through the lead first.
+A slot can serve multiple computers. Each host has its own knock and control socket.
+The relay version selects paths and messages independently of the channel version.
 
 ## 1.1 Words
 
@@ -24,10 +24,10 @@ Changes after it's sent to the client and host agents go through the lead first.
 | --- | --- |
 | **host** | a Novadeck runner, reaching the relay as a Node client (so it can set headers) |
 | **guest** | a phone or browser page, reaching the relay as a browser WebSocket |
-| **slot** | one computer's place on the relay: 26 characters, `[a-z2-7]` |
-| **control socket** | the host's one long-lived socket per slot, `/r1/host` |
-| **guest socket** | one per phone connection, `/r1/guest` |
-| **data socket** | one per guest, dialled by the host on an `open`, `/r1/data` |
+| **slot** | a shared place on the relay, 26 characters, `[a-z2-7]` |
+| **control socket** | the host's one long-lived socket per slot, `/r1/host` or `/r2/host` |
+| **guest socket** | one per phone connection, `/r1/guest` or `/r2/guest` |
+| **data socket** | one per guest, dialled by the host on an `open`, `/r1/data` or `/r2/data` |
 | **pair** | a guest socket spliced to a data socket |
 | **splice** | the moment a pair is made; after it the relay forwards binary as is |
 
@@ -57,7 +57,9 @@ knock = SHA-256("novadeck-tunnel knock" || host public key)        32 bytes
 
 (`"novadeck-tunnel knock"` is the 21 ASCII bytes, no terminator.) The host presents it at
 admission; the guest computes it from the link's host key and sends it first. The relay only
-compares the two, as bytes, in constant time.
+compares the two, as bytes, in constant time. The knock addresses a host within a slot.
+For the rest of this contract, K means its canonical 43-character base64url spelling.
+No runner UUID or device identifier is sent to the relay.
 
 **Two origin layouts**, set by the relay's `DOMAIN` setting (§1.12):
 
@@ -79,9 +81,9 @@ Every path below is on a slot's origin (wildcard) or the relay's origin (single)
 | --- | --- | --- | --- |
 | `/version` | GET | loader, service worker, host | the relay's facts (§1.10). In single layout it reads the binding |
 | `/r1/state` | GET | host | commit, drained, configured (§1.10). Never wakes a slot |
-| `/r1/host` | GET + Upgrade | host | the control socket; admission in the upgrade (§1.4) |
-| `/r1/guest` | GET + Upgrade | guest | a guest socket (§1.6) |
-| `/r1/data` | GET + Upgrade | host | a data socket, claiming a pair token (§1.7) |
+| `/r1/host` or `/r2/host` | GET + Upgrade | host | the control socket; admission in the upgrade (§1.4) |
+| `/r1/guest` or `/r2/guest` | GET + Upgrade | guest | a guest socket (§1.6) |
+| `/r1/data` or `/r2/data` | GET + Upgrade | host | a data socket, claiming a pair token (§1.7) |
 | `/`, `/client.js`, `/sw.js`, `/loader/*` | GET | browser | the loader's files, as the loader package lists them, with the headers it lists (contract 3). Not part of contract 1 beyond being served on every slot origin, configured or not |
 
 Anything else: `404 not-found`. A non-upgrade request to an upgrade path: `426 upgrade`. On Node,
@@ -91,8 +93,8 @@ A slot the operator denied (`DENY_SLOTS`, §1.12): `403 denied` on every path, t
 `/version` included, before anything else but the per-IP rate (drain included); a guest's upgrade
 is accepted and closed `4003 denied` instead, as under drain (§1.6).
 
-**Per-IP rate.** Every request under `/r1/` (upgrade or not, `/r1/state` included) counts against
-its IP: 50 per 10 s by default. Past it, the answer is `429 rate`, on every path and every role,
+**Per-IP rate.** Every request under `/r1/` or `/r2/` (upgrade or not, `/r1/state` included) counts against
+a shared allowance of 50 per IP per 10 s by default. Past it, the answer is `429 rate`, on every path and every role,
 checked right after drain and before any other work. A browser sees a refused guest upgrade only as
 a failed handshake, and backs off. On Cloudflare this is a rate-limiting rule in front of the
 Worker; on Node it's code (`IP_RATE`).
@@ -107,22 +109,22 @@ word, and the same word in `Novadeck-Tunnel-Reason`. A browser sees a refused up
 failed handshake, so the relay never refuses a **guest** upgrade for a reason the phone must show:
 it accepts it and closes it with a code (§1.8).
 
-## 1.4 Admission: the host's control socket, `/r1/host`
+## 1.4 Admission: the host's control socket, `/r1/host` or `/r2/host`
 
 The host sends one request header, **`Novadeck-Tunnel-Admit: <base64url>`**, at most **1024
 characters**. The relay decides before accepting the socket: it either accepts it as `admitted`, or
 refuses the upgrade. A control socket is never held open undecided.
 
-### Byte layout (format 1)
+### Byte layout
 
 | Offset | Size | Field |
 | --- | --- | --- |
-| 0 | 1 | `format` = `0x01` |
+| 0 | 1 | `format` = `0x01` on r1, `0x02` on r2 |
 | 1 | 1 | `flags`: bit 0 = rebind present; other bits must be 0 |
 | 2 | 32 | slot public key (Ed25519, raw) |
 | 34 | 4 | `minute`: u32, `floor(unix ms / 60000)` by the relay's clock, as the host corrects it |
 | 38 | 16 | nonce, random per admission |
-| 54 | 16 | instance id, random **per runner run** (so a copied store gets its own) |
+| 54 | 16 | instance id, independently random per slot per runner run, kept across reconnects and path changes |
 | 70 | 32 | knock (§1.2) |
 | 102 | 1 + n | **only if rebind:** `u8 n` (0 or 26), then the expected slot as `n` ASCII bytes; `n = 0` means "expected: no binding" |
 | S | 64 | Ed25519 signature by the slot key (below) |
@@ -130,7 +132,7 @@ refuses the upgrade. A control socket is never held open undecided.
 
 `S` is 102 without a rebind, 103 + n with one. Nothing may follow the secret: trailing bytes are
 `malformed`. An expected slot that isn't exactly 26 of `[a-z2-7]` (when `n = 26`), any `n` but 0 or
-26, a `format` other than 1, or a set unknown flag bit: `malformed`. The rebind's new slot is always
+26, a `format` that disagrees with the path, or a set unknown flag bit: `malformed`. The rebind's new slot is always
 the slot this header admits; it isn't sent.
 
 **The signature** covers:
@@ -158,15 +160,27 @@ Size: the largest header (rebind with 26, a 256-byte secret) is 129 + 64 + 2 + 2
 | 5 | `|minute − relay minute| ≤ 1` | `401 clock` (the host reads `Novadeck-Tunnel-Time`, corrects its offset, retries once) |
 | 6 | the signature verifies | `401 signature` |
 | 7 | owner mode: the secret equals `ADMIT_SECRET`, byte for byte, in constant time | `401 secret` |
-| 8 | not a replay: the nonce hasn't been seen for this slot (remembered until its minute can no longer pass check 5, ≤ 3 minutes, in memory, so lost on hibernation or restart); **and**, against the current control socket's own admission (kept in its attachment, so it survives hibernation), a header from the **same instance** with the same nonce or an earlier minute is refused | `409 replay` |
+| 8 | not a replay: the nonce hasn't been seen for this slot (remembered until its minute can no longer pass check 5, ≤ 3 minutes, in memory, so lost on hibernation or restart); **and**, against the current control socket's own admission for this knock (kept in its attachment, so it survives hibernation), a header from the **same instance** with the same nonce or an earlier minute is refused | `409 replay` |
 | 9 | wildcard: the relay takes new slots, or this slot has had a host admitted before (`NO_NEW_SLOTS`, §1.11) | `503 new-slots` |
 | 10 | single layout: the binding (§1.9) admits this slot, applying the rebind if asked | `403 not-this-relay` / `409 conflict` / `409 replay` |
 
-Checks 0–8 change nothing. Only checks 9 and 10 can change state, and only on a pass: check 9 records
+Both builds repeat deny, drain and configuration checks at the slot. Before check 8,
+compare the front's verified secret hash against the slot's own settings on every host
+admission, including warm objects. Require explicit null for open mode or the matching
+32-byte SHA-256 digest in lowercase hex for owner mode. Use constant-time comparison.
+Missing, malformed or mismatched values give `401 secret`. Only the front supplies this field.
+
+After check 8, count distinct knocks with a control or surviving pair across both versions.
+Expire dead controls first. A new knock at `maxHosts` gets `503 slot-full`. Reconnects and
+replacements fit even after the operator lowers the limit. The prospective new binding
+starts empty. A refused move leaves the incumbent hosts alone.
+
+Checks 0–8 change nothing about admissions. Only checks 9 and 10 can change state, and only on a pass: check 9 records
 the slot as known (once per slot), check 10 the binding. Open mode
 ignores any secret sent. Wildcard layout ignores the rebind (there is no binding).
 
-**On pass** the socket is accepted in state `admitted`, and only then installed:
+**On pass** install one control per (slot, K) across both path versions. Serialize
+the decision through installation or abort. Only a predecessor for that same K is displaced.
 - **Same instance id** as the current control socket: the older one is closed with `1000
   superseded`.
 - **Different instance id:** the older one is closed with **`4004 replaced`** (that host backs off
@@ -187,8 +201,10 @@ a limit), §1.9 (`rebound`), §1.11 (drain, a changed secret) or a denied slot (
 | Direction | Message | Meaning |
 | --- | --- | --- |
 | host → relay | `ping` | liveness, every **30 s**. Answered `pong` (on Cloudflare by auto-response, without waking the slot) |
-| relay → host | `open <token>` | a checked guest's turn: dial `/r1/data` with `<token>` within 10 s, or answer `busy` |
-| host → relay | `busy <token>` | the host won't take this guest: the guest is closed `4001 busy` and the reservation is freed. An unknown, used or expired token is ignored |
+| host → relay | `admit?` | r1 only, ask for installation confirmation |
+| relay → host | `admitted` | r2 once before any open, or r1 in response to the query, only after successful installation on the current control |
+| relay → host | `open <token>` | a checked guest's turn: dial the control's version of the data path with `<token>` within 10 s, or answer `busy` |
+| host → relay | `busy <token>` | the host won't take this guest: the guest is closed `4001 busy` and the reservation is freed. Ignore a token that is unknown, used, expired or owned by another control |
 | relay → host | `pong` | answer to `ping` |
 
 `<token>` is 32 random bytes, base64url (43 characters), compared as an exact string. It's
@@ -204,9 +220,10 @@ additive messages). A message over 256 bytes closes the socket with `4006 size r
 - **Dead:** last ping > 60 s ago (two intervals). The relay closes it with `4008 heartbeat` at its
   next event or alarm.
 - A missed or refused dial never drops the control socket.
-- **When the control socket goes** (closed, dead, replaced with none newer), every `checked` or
-  `pairing` guest goes back to `waiting` as if just arrived (sent `waiting`, its 10-minute deadline
-  restarted), and every reservation is voided.
+- **On loss or replacement**, void only that control's reservations. Its named and r1
+  `checked` or `pairing` guests return to `waiting` with a fresh deadline. Send `waiting`,
+  apply the waiting bounds and check the new control before another open. Close pending
+  `any` guests with `4000 offline`. A late close cannot displace the new socket.
 - **The relay looks again by itself.** Cloudflare auto-answers pings without waking the slot, so a
   host that recovers on the same socket brings no event. So, while a control socket exists and any
   guest is `waiting` or `checked`, the relay re-evaluates (liveness, knocks, the queue) at least
@@ -247,19 +264,22 @@ Defaults; a relay may set its own (§1.12) and publishes them (§1.10, and the h
 
 | Limit | Default | Over it |
 | --- | --- | --- |
-| guest pool per slot (sockets before their knock + `waiting` + `checked` + `pairing`) | 24 | the oldest **unchecked** guest (no knock yet, or `waiting`) is closed `4000 evicted`; if none is unchecked, the newcomer is closed `4001 full` |
-| `waiting` guests per slot | 16 on arrival | each new waiter closes one oldest waiter `4000 evicted`. Returning guests keep their seats |
+| unassigned guests per slot across versions, before the first knock or open | 24 | evict the oldest with `4000 evicted` |
+| pending guests per K (`waiting`, `checked`, `pairing`) | 24 | evict the oldest waiting guest with `4000 evicted`, or refuse the newcomer `4001 full` if none is waiting |
+| waiting r1 guests across the slot | 16 on arrival | only a new r1 knock joining 16 or more waiting r1 guests evicts one existing r1 waiter, oldest first. Returning guests keep their seats |
+| waiting per K | 16 | evict the oldest waiting guest with `4000 evicted`. Preserve r1 guests returning to waiting |
+| waiting across all knocks with neither a control nor a pair | 16 × maxHosts | evict the oldest with `4000 evicted`. Preserve returning r1 guests |
 | first frame (knock) deadline | 5 s (a `ping` doesn't extend it) | `4006 knock retry=5` |
 | `waiting` and `checked` deadline | 10 min from arrival (or from going back to `waiting`) | `4000 offline` |
-| data reservations per slot | 8 | the guest whose turn comes waits for the next turn |
+| data reservations per K | 8 | the guest whose turn comes waits for the next turn |
 | reservation deadline (`pairing`) | 10 s | guest closed `4001 timeout`, token void |
-| `open` rate per slot | 4 per second, burst 8 | the queue moves at this rate |
-| spliced pairs per slot (reservations count) | 16 | the guest whose turn comes is closed `4001 pairs` |
+| `open` rate per K | 4 per second, burst 8 | the queue moves at this rate |
+| spliced pairs per K (reservations count) | 16 | the guest whose turn comes is closed `4001 pairs` |
 | per pair, per direction: bytes in any 10 s | `rate × 10 s + burst`: 8 MiB/s × 10 s + 4 MiB = 84 MiB | pair closed `4006 rate retry=10` |
 | unacked bytes per receiving socket (the **cap**) | 4 MiB; floor 2.5 MiB | pair closed `4006 backlog retry=5` |
-| message size before the splice (text) | 256 bytes | `4006 size retry=5` |
+| text before splice except the first r2 `open any ` (§1.6) | 256 bytes | `4006 size retry=5` |
 | message size after the splice (binary) | 65,535 bytes | pair closed `4006 size retry=5` |
-| per IP, every request under `/r1/` | 50 per 10 s | `429 rate` (§1.3) |
+| per IP, every request under `/r1/` or `/r2/` | 50 per 10 s | `429 rate` (§1.3) |
 
 **The pair rate** is "8 MiB/s averaged over 10 s, plus a burst of 4 MiB" (design §3), counted in
 whole seconds of the relay's clock: for each direction of a pair, the bytes forwarded in the current
@@ -267,24 +287,35 @@ second and the 9 before it, plus the message at hand, may not pass `rate × 10 +
 that would pass it closes the pair instead of being forwarded. The window is kept in memory: a slot
 hibernates only after 10 s of quiet, when the window is empty anyway. The host paces against this.
 
-Only `RATE`, `BURST` and `CAP` are settable (§1.12). The cap's floor is `2 × (1 MiB window + 256 KiB
+The pair limits `RATE`, `BURST` and `CAP` are settable (§1.12). The cap's floor is `2 × (1 MiB window + 256 KiB
 receipt step)` = 2.5 MiB (design §3); `RATE` and `BURST` must each be at least 64 KiB, so a
 maximum-size message always fits. A relay configured below a floor is `unconfigured`.
 
-## 1.6 The guest, `/r1/guest`
+## 1.6 The guest, `/r1/guest` or `/r2/guest`
 
-No request headers beyond a browser's. On drain, an unconfigured relay or a denied slot the upgrade
-is accepted and closed at once (`4007 drained`, `4003 unconfigured`, `4003 denied`). Otherwise it's accepted and takes a seat in
-the guest pool (§1.5).
+Ordinary browser upgrade. Drain, unconfigured and denied upgrades close immediately
+with `4007 drained`, `4003 unconfigured` and `4003 denied` respectively. Otherwise the
+guest occupies one unassigned seat until its first message, due within 5 seconds.
+Answer `ping` with `pong` throughout. It never counts as that message or extends a deadline.
 
-**Its first message is the knock,** text, within 5 s (`ping` is answered at any time, and is never
-the first message: it neither counts as one nor extends the deadline):
+| Path | First text | If no match is live |
+| --- | --- | --- |
+| r1 | `knock K` | `4002 unknown-phone` if another host is live, otherwise wait and recheck when one becomes live |
+| r2 | `open K` | wait for K even when another host is live |
+| r2 | `open any K [K ...]` | `4000 offline` |
 
-```
-knock <base64url of the 32-byte knock>            (49 characters)
-```
+Require single ASCII spaces and strict K values. For `any`, supply 1 through `maxHosts`
+distinct knocks in preference order. Only the first r2 text starting with `open any `
+gets a size limit of 8 + 44 × maxHosts bytes (712 by default). Check size before parsing.
+Wrong version, missing message, bad syntax or duplicate gives `4006 knock retry=5`.
+Binary gives `4006 early retry=5`. Ignore later in-limit text apart from `ping`.
 
-Anything else first closes it `4006 knock retry=5`. The knock MUST decode strictly to 32 bytes.
+Move the seat atomically to one host. Named requests only match the specified K.
+For `any` select the first live match with pair capacity and an available or evictable
+pending seat. If all live matches lack pair capacity give `4001 pairs`. If some have
+pair capacity but none has a seat give `4001 full`. A full reservation queue or empty
+rate bucket delays a turn. Discard the list after selection or refusal. Keep only K on
+the socket, never send the offer to hosts or try another host on the same connection.
 
 **Then:**
 
@@ -292,37 +323,31 @@ Anything else first closes it `4006 knock retry=5`. The knock MUST decode strict
 | --- | --- |
 | `waiting` (host offline or not live; the relay sends text `waiting`) | the host is admitted or proves live → checked; deadline → `4000 offline`; evicted → `4000 evicted` |
 | `checked` (knock matched the control socket's) | its turn at the `open` rate with a free reservation → `pairing`; at 16 pairs → `4001 pairs` |
-| `pairing` (`open` sent to the host) | the data socket claims the token → `spliced` (sent `ready`); `busy` → `4001 busy`; 10 s → `4001 timeout`; control socket gone → `waiting` |
+| `pairing` (`open` sent to the host) | the data socket claims the token → `spliced` (sent `ready`); `busy` → `4001 busy`; 10 s → `4001 timeout`; control gone → `waiting` for named guests or `4000 offline` for any |
 | `spliced` | §1.7 |
 
-A knock that doesn't match the live host's: **`4002 unknown-phone`**. Checked at once when the host
-is live, else when it's next admitted or seen live.
+On r1 the guest accepts `ready` with optional space-separated extensions. On r2
+require exactly `ready host=K` naming one offered knock, including for an r1 host.
+Close `4006 protocol` on a malformed, duplicate or unoffered selection before Noise.
+Only a successful Noise handshake with the matching key authenticates a host.
+A relay answer cannot change a pin or sign a guest out. An r1 mismatch still discloses
+whether any host in the slot is live (see `PRIVACY.md`).
 
-**Relay → guest text before the splice:** `waiting`, `ready`, `pong`. Guests must ignore any other
-text before `ready` (room for additive messages), and must accept `ready` followed by a space and
-parameters, which they may ignore.
+## 1.7 Pairing and the splice, `/r1/data` or `/r2/data`
 
-**Guest → relay before the splice:** only `knock` (first) and `ping` (answered `pong`, any time).
-Other text after the knock is ignored; binary closes it `4006 early retry=5`. A guest that closes
-before `ready` frees its seat and voids any reservation: a late dial for it is refused.
-
-**Who's online is visible.** Anyone who knows a slot (it's in DNS and SNI) can learn whether its host
-is live: a wrong knock gets `waiting` when it isn't, `4002` at once when it is. The design implies
-this; `PRIVACY.md` says it.
-
-## 1.7 Pairing and the splice, `/r1/data`
-
-The host dials `/r1/data` with **`Novadeck-Tunnel-Pair: <token>`** (never in the URL). The upgrade
-claims the token's live reservation in one step, before the socket is accepted:
+Dial the control's path version with **`Novadeck-Tunnel-Pair: <token>`** outside the URL.
+Atomically check slot, control id and version, K, pairing guest and expiry and consume
+the token before accepting. A different path cannot claim or consume a reservation.
+A failed data installation closes its claimed guest with `4008 lost`. Closing a guest before the splice voids its reservation.
 - **No live reservation** (unknown, used, expired, voided, guest gone): `404 reservation`. Other
   reservations are untouched.
 - **Drained / unconfigured / denied slot:** accepted and closed `4007 drained` / refused `503
   unconfigured` / refused `403 denied`.
 - **Claimed:** the relay accepts the socket, maps the two to each other, then sends, in this order:
-  1. to the guest: `ready`
+  1. to the guest, `ready` on r1 or `ready host=K` on r2
   2. to the data socket: `ready rate=<bytes/s> burst=<bytes> cap=<bytes>`
 
-  and starts forwarding. Nothing forwarded reaches either socket before its `ready`. Parameters are
+  and starts forwarding. Nothing forwarded reaches either socket before its `ready`. Data socket parameters are
   `key=value`, decimal, space-separated; endpoints ignore keys they don't know. If `/version`
   differs, `ready` wins. **The host refuses a `ready` whose `cap` is missing or under 2.5 MiB, or
   whose `rate` or `burst` is missing,** by closing its data socket `4005 relay-limits` (the guest sees
@@ -395,9 +420,9 @@ Each waits a random 0.5–3 s first. A socket that never opened follows normal b
 | --- | --- | --- | --- |
 | 4000 | `offline` | `offline`, `evicted` | the computer isn't here (or the seat was given away); retry |
 | 4001 | `busy` | `busy`, `timeout`, `pairs`, `full` | the computer or slot is at its limit; retry with backoff |
-| 4002 | `unknown-phone` | `unknown-phone` | the knock doesn't match this computer; scan again |
+| 4002 | `unknown-phone` | `unknown-phone` | r1 has live hosts but none matches this knock |
 | 4003 | `not-this-relay` | `not-this-relay`, `secret`, `unconfigured`, `rebound`, `denied` | the slot isn't admitted or bound here; `secret`: the owner's secret changed; `unconfigured`: the relay isn't set up; `rebound`: the binding moved to another slot; `denied`: the operator turned the slot away (§1.12) |
-| 4004 | `replaced` | `replaced` | another instance took the slot (control socket only) |
+| 4004 | `replaced` | `replaced` | another instance took this knock (control socket only) |
 | 4005 | `update` | (endpoints only: `update`, `relay-limits`) | `update`: versions don't overlap; `relay-limits`: the relay's `ready` limits are too tight |
 | 4006 | `limit` | `rate`, `backlog`, `ack`, `text`, `size`, `binary`, `knock`, `early`; the relay's always end with `retry=<s>` | a capacity or traffic limit was hit; an endpoint's 4006 without `retry` means 5 s |
 | 4007 | `drained` | `drained` | the operator is shedding traffic |
@@ -435,8 +460,7 @@ admissions that moved it in that minute (at most 32; a new minute starts the lis
   guests, pairs: both sides).
 - `/version` carries the bound slot (`slot`, or `null`). A new install with no earlier slot sends the
   current binding as `expected`.
-- Guests on a single-layout relay belong to the bound slot. With no binding they wait (§1.6) and see
-  `4000 offline` at the deadline.
+- Guests on a single-layout relay belong to the bound slot. With no binding, named guests wait until their deadline and `any` closes immediately (§1.6).
 
 Open mode is never single layout (§1.12).
 
@@ -450,7 +474,8 @@ Open mode is never single layout (§1.12).
   "commit": "<build commit, or \"dev\">",
   "loader": "<the loader build's id>",
   "policy": {"format": 1, "revision": 1, "digest": "<policy file SHA-256>", "mode": "any", "keys": []},
-  "protocols": ["r1"],
+  "protocols": ["r1", "r2"],
+  "maxHosts": 16,
   "channels": [1],
   "mode": "open",
   "layout": "wildcard",
@@ -468,6 +493,7 @@ Open mode is never single layout (§1.12).
 - `policy` identifies the policy embedded in the served worker. Its digest covers the exact
   UTF-8 bytes of the policy file, including its final newline. The keys are public key ids.
   A missing or invalid policy produces `null` and the relay refuses its loader and worker paths.
+- `protocols` lists relay path versions. `maxHosts` gives the effective host bound.
 - `channels`: the channel versions the served loader speaks (from the loader package).
 - `mode`: `open` or `owner` (`owner` when the setting is missing; the setting's raw value is never
   echoed, so an unknown mode shows `owner` with `configured: false`).
@@ -488,7 +514,7 @@ Both answer when unconfigured or drained.
 
 ## 1.11 Owner mode, a changed secret, drain
 
-**Drained** (`DRAIN=1`): every upgrade (`/r1/host`, `/r1/guest`, `/r1/data`) is accepted and closed
+**Drained** (`DRAIN=1`): every upgrade on either prefix is accepted and closed
 at once **`4007 drained`**, before any other check but a denied slot's (§1.12). `/version`, `/r1/state` and the loader's files
 answer, with `drained: true`. Existing sockets are closed `4007 drained` at the slot's next event or
 alarm on a drained build (a spliced pair: both sides; waiting, checked and pairing guests: 4007, not
@@ -527,15 +553,16 @@ The same names in both builds (Worker vars and secrets; environment variables fo
 | `DOMAIN` | e.g. `novadeck.link` | none | set: wildcard layout. Unset: single layout, which needs owner mode (open + single: unconfigured) |
 | `ORIGIN` | an origin | wildcard: `https://<slot>.<DOMAIN>`; single: `https://` + request host | single layout: the one origin (set it behind a proxy). Wildcard: a template with exactly one `{slot}`, for local runs (`http://{slot}.localhost:8787`). Not `http(s)://host[:port]`: unconfigured |
 | `DRAIN` | `1` or not | not | |
+| `MAX_HOSTS` | decimal integer 1–65 | 16 | concurrent hosts per slot. Invalid values give `configured: false` and report 16 |
 | `NO_NEW_SLOTS` | `1` or not | not | wildcard layout: refuse hosts of slots not admitted before (§1.11) |
 | `HSTS` | `1` or not | not | every answer the relay makes carries `Strict-Transport-Security: max-age=31536000; includeSubDomains` (no `preload`). In the wildcard layout only answers for slot names do, never the bare domain's or another name's, so it pins each slot's name and the names under it, nothing else of the domain. Set it only where those names are https for good: a browser then refuses plain http to them for a year. Node sends it only with `TRUST_PROXY=1`, as it serves no TLS itself. On Cloudflare, answers the platform makes (its rate rule's `429`, its error pages) don't carry it |
 | `RATE`, `BURST`, `CAP` | bytes | 8 MiB/s, 4 MiB, 4 MiB | `CAP` under 2.5 MiB, `RATE` or `BURST` under 64 KiB: unconfigured |
 | `RELAY_POLICY` | JSON text | absent | build verification policy supplied at deploy or Node startup |
 | `COMMIT` | text | `dev` | set by CI |
-| `DENY_SLOTS` | slots, separated by commas or whitespace, each as a slot, its hostname or its URL | none | wildcard layout (the single layout ignores it): each answers `403 denied` on every path, a guest's upgrade `4003 denied` (§1.3). Its live sockets close `4003 denied` at the slot's next event that names it (a control socket's), or when a request to the slot under `/r1/` reaches the front, which tells the slot's object; from then on it admits nothing, even from a front on older settings. An entry that is none of these: unconfigured. For a slot serving abuse; on Cloudflare a change is a new deploy of settings, no code |
+| `DENY_SLOTS` | slots, separated by commas or whitespace, each as a slot, its hostname or its URL | none | wildcard layout (the single layout ignores it): each answers `403 denied` on every path, a guest's upgrade `4003 denied` (§1.3). Its live sockets close `4003 denied` at the slot's next event that names it (a control socket's), or when a request to the slot under `/r1/` or `/r2/` reaches the front, which tells the slot's object; from then on it admits nothing, even from a front on older settings. An entry that is none of these: unconfigured. For a slot serving abuse; on Cloudflare a change is a new deploy of settings, no code |
 | `PORT`, `HOST`, `STATE_DIR` | Node only | 8787, 127.0.0.1, none | `STATE_DIR` keeps what slots store across restarts: the single layout's binding, and which wildcard slots are known (one file per slot; `NO_NEW_SLOTS` needs it) |
 | `TRUST_PROXY` | Node only | off | `1`: the client IP from `X-Forwarded-For`'s last hop, the host from `X-Forwarded-Host`; `HSTS` takes effect |
-| `IP_RATE` | Node only | 50 | requests under `/r1/` per IP per 10 s |
+| `IP_RATE` | Node only | 50 | requests under `/r1/` or `/r2/` per IP per 10 s |
 | `LOADER_MODULE` | Node only | none | a path to a built `serve.js` to serve instead of the workspace's `@novadeck-link/loader/serve` |
 | `TEST_TIMESCALE` | tests only | 1 | divides every relay deadline; never set in a deployment |
 
@@ -544,15 +571,36 @@ access logs: the first carries the owner secret.
 
 ## 1.13 What an endpoint must do (summary for the client and host)
 
-**Host:**
-1. `GET /version` (clock offset from `time`, checks `configured`, `drained`, `channels`, `slot`).
-2. Dial `/r1/host` with `Novadeck-Tunnel-Admit`. On `401 clock`: correct from
-   `Novadeck-Tunnel-Time`, retry once.
+**Discovery for both peers.** Get a fresh, uncached `/version` before each new guest
+or control attempt. Require HTTP 200, `relay` equal to `novadeck-link`, and the usual
+configuration, policy, clock, drain and binding checks. Require nonempty arrays of
+distinct values, strings matching `^r[1-9][0-9]*$` for protocols and JSON integers
+1–65,535 for channels. Ignore unknown fields. Select r2 whenever listed and require
+integer `maxHosts` from 1 to 65. Only exactly `["r1"]` without `maxHosts` allows the
+slot's founder to use the old host path. Other hosts or unsupported protocols require
+a relay update. A failed or inconsistent read authorizes no new dial or code. Keep
+the current connection and pins, preserve any specific refusal and retry discovery
+with backoff. Never infer r1 from failure. After a front change start a fresh attempt.
+Data follows its existing control through changes. Only the channel handshake picks a channel.
+
+**Host**
+
+1. Discover the protocol (§1.10). Use `/r1/state` only for status.
+2. Dial the selected host path with `Novadeck-Tunnel-Admit`. On `401 clock` correct from
+   `Novadeck-Tunnel-Time`, retry once. Require `admitted` on this attempt before issuing
+   codes, completing rebind or recovery, or sharing state. Invalidate confirmation on
+   loss. Neither 101 nor a pong confirms admission. Query with `admit?` on r1 and
+   decline early opens immediately with `busy <token>` until eligible. On an old relay
+   a solicited pong and fresh discovery confirming mode, origin and binding allow
+   only the founder to serve existing paired devices on its existing binding.
+   Show `update-relay`. A late confirmation only counts on the same current attempt.
 3. `ping` every 30 s. Ignore text it doesn't know.
    - **`1000 superseded` on its newest control socket** (one it didn't replace itself): readmit at
      once with a fresh nonce. That's how a replayed header loses the slot again. On an older socket
      it replaced itself: ignore it.
-   - **`4004 replaced`:** another instance holds the slot; back off an hour and say so.
+   - **`4004 replaced`:** another instance holds this knock; back off an hour and say so.
+   - **`503 slot-full`** at admission means the slot has no room for another host.
+     Back off for an hour or until settings change.
    - **`503 new-slots`** at admission: the relay takes no new computers for now; back off an hour
      and say so.
    - **`403 denied`** on any request (`/version`, `/r1/state`, admission), or **`4003 denied`**:
@@ -565,19 +613,21 @@ access logs: the first carries the owner secret.
      frame, measured on novadeck.link). A client that waits for the connection to end would hear of
      a close late wherever this happens: give ws for Node a `closeTimeout` of about 2 s (30 s by
      default), as browsers do.
-4. On `open <token>`: dial `/r1/data` with `Novadeck-Tunnel-Pair: <token>`, or send `busy <token>`.
+4. On `open <token>`: dial the same version's data path with `Novadeck-Tunnel-Pair: <token>`, or send `busy <token>`.
 5. On the data socket: wait for `ready …` (refuse a missing or low `cap` with `4005 relay-limits`), then run
    contract 2; send `ack <n>` per 256 KiB boundary crossed, before anything else on that socket.
 6. Check `GET /r1/state` on the design's schedule.
 
 **Guest:**
-1. Open `/r1/guest`, send `knock <base64url>` at once.
+1. Discover the protocol and send §1.6's first text immediately. For r1 try one
+   pinned key per socket. For r2 offer only locally held keys for this slot, in
+   successive batches of at most `maxHosts`. Back off after a failed pass.
 2. Show "waiting for your computer" on `waiting`; keep the socket open.
-3. On `ready`, run contract 2; send `ack <n>` per 256 KiB boundary crossed.
+3. Validate `ready` (§1.6), then run contract 2; send `ack <n>` per 256 KiB boundary crossed.
 
 ## 1.14 Test vectors
 
-See `contract-tests/vectors/r1.json`: slot, knock, admission headers with and without rebind and
+See `contract-tests/vectors/r1.json` and `contract-tests/vectors/r2.json` (use the first admission's clock for r2 refusals): slot, knock, admission headers with and without rebind and
 secret, signed bytes, and refusals (each a header with the status and reason it must get from a
 fresh open-mode wildcard relay, or the owner-mode one named). Generated with RFC 8032 Ed25519 from
 fixed seeds, and recomputed independently in review; both relay builds and the host's encoder are
@@ -593,6 +643,17 @@ checked against them.
   platform check runs before open mode.
 
 ## 1.16 Changes
+
+**r2 and the shared slot reader**
+
+The admission format now binds the protocol. Controls, queues and pair limits are
+per knock on both paths. r2 adds explicit confirmation, named and ordered opens
+and an identified ready reply. The slot reads v1 attachments as r1, recovers a
+paired data socket's knock only from its reciprocal guest and rechecks old
+reservations with new tokens. Unknown formats and inconsistent pairs close
+`4008 lost`. Attachment v2 retains counters, ids, secret hashes and deadlines,
+and records the path, selected knock, pending request kind and owning control
+id and version. On wake revalidate each reservation against that control.
 
 **Draft 4:**
 - ⚑ Host: `403 denied` on any request and `4003 denied`: the operator turned the slot away
@@ -638,13 +699,22 @@ Novadeck uses its own relay unless you choose **My own** in its settings and giv
 address (one origin, `https` except for a local try, with no path and no slot) and secret. Run your own in **owner mode**: it admits only hosts that know its secret
 (§1.11). Pick one of three setups.
 
-| Setup | Computers | Address for **My own** | You need |
+| Setup | Slots | Address for **My own** | You need |
 | --- | --- | --- | --- |
-| **A. Cloudflare, `workers.dev`** | one per relay (deploy again for another) | `https://novadeck-link-relay.<you>.workers.dev` | a Cloudflare account |
+| **A. Cloudflare, `workers.dev`** | one per relay | `https://novadeck-link-relay.<you>.workers.dev` | a Cloudflare account |
 | **B. Cloudflare, your own domain** | any number | `https://<your domain>`: the domain, not a slot's | a domain on Cloudflare used for nothing else (the route takes every proxied name in it) |
 | **C. Node** | one (single layout) or any number (wildcard) | the TLS proxy's public address: the hostname (single) or the domain (wildcard) | a server, a TLS proxy, and a wildcard certificate for the wildcard layout |
 
 Common to all three:
+
+- A shared slot can hold 16 concurrent hosts by default. To raise the limit, set
+  `MAX_HOSTS` to an integer up to 65 in the Worker variables or Node environment.
+  A pair keeps a place after the control disconnects. At `503 slot-full`, wait
+  for a place to clear or raise the limit. Lowering it leaves incumbents connected.
+  Check `protocols`, `maxHosts` and `configured` on `/version` after a change.
+- For an existing deployment, first install the build that reads both attachment
+  versions and guards admissions while still advertising r1. Confirm that it is live
+  before enabling r2 or rotating a secret. Roll back to that reader if necessary.
 
 - **To build it:** Node 26 or later, and pnpm at the version `package.json` pins
   (`npm install -g pnpm@12.16.1`; Node 26 has no corepack).
@@ -672,14 +742,14 @@ Common to all three:
 - **In Novadeck,** paste the address into **My own**, with the secret beside it. Novadeck reads
   `<address>/version`: `single` means the address is the computer's slot origin. A wildcard relay's
   bare domain answers `404 not-a-slot`, so Novadeck reads `/version` on `<slot>.<domain>` instead,
-  which must say `wildcard`, and each computer uses its own slot's name.
+  which must say `wildcard`, and hosts sharing a slot use the same name.
 - **Changing the secret** closes the hosts admitted under the old one with `4003 secret` at their
   slot's next event (§1.11). Novadeck asks for the new secret. On Cloudflare a new secret reaches
   every running copy of the relay within about 15 s, and up to 5 minutes for a slot that's in use.
 - **Keep `Novadeck-Tunnel-Admit` and `Novadeck-Tunnel-Pair` out of any access log** you run: the first
   carries the secret.
 
-### A. Cloudflare, `workers.dev` (one relay per computer)
+### A. Cloudflare, `workers.dev` (one slot per relay)
 
 The repo's top-level `cloudflare/wrangler.jsonc` is this setup: owner mode, the single layout, on
 your account's `workers.dev` subdomain. New accounts have `workers.dev` on. It runs on Cloudflare's
@@ -695,8 +765,8 @@ npx wrangler secret put ADMIT_SECRET --env=""     # paste the secret
 ```
 
 Wait a minute after setting the secret, then paste the address `wrangler deploy` printed into
-Novadeck > **My own**, with the secret. For a second
-computer, deploy a second relay: `npx wrangler deploy --var "RELAY_POLICY:$RELAY_POLICY" --env="" --name novadeck-link-relay-2`, then
+Novadeck > **My own**, with the secret. For a separate
+slot, deploy a second relay: `npx wrangler deploy --var "RELAY_POLICY:$RELAY_POLICY" --env="" --name novadeck-link-relay-2`, then
 `npx wrangler secret put ADMIT_SECRET --env="" --name novadeck-link-relay-2`. Each name gets its own
 address and its own slot storage.
 
@@ -706,7 +776,7 @@ Object on your account. Setup B can add the rule.
 
 ### B. Cloudflare, your own domain (one relay for many computers)
 
-Owner mode with the wildcard layout: every computer gets its own `<slot>.<your domain>`. Use a
+In the wildcard layout each pool gets its own `<slot>.<your domain>`. Use a
 domain (a Cloudflare zone) that serves nothing else: the route `*.example.com/*` sends every proxied
 name in the zone to the relay, which answers `404 not-a-slot` for anything that isn't a slot, so a
 `www` or `api` there would stop working. Universal SSL covers one wildcard level, so
@@ -729,12 +799,12 @@ Then:
 
 1. In the zone's DNS, add `*` as an `AAAA` record to `100::`, proxied (orange cloud). The address
    is never reached: the route answers first. Cloudflare's Universal SSL covers `*.example.com`.
-2. `npx wrangler deploy --var "RELAY_POLICY:$RELAY_POLICY" --env mine`, then `npx wrangler secret put ADMIT_SECRET --env mine`.
-3. Optional, against abuse: a rate-limiting rule on the zone for `/r1/` per IP, since the per-IP
-   limit on Cloudflare is a rule, not code (§1.3).
+2. Before enabling r2, set one zone rule counting both `/r1/` and `/r2/` prefixes
+   against the same per-IP allowance (§1.3).
+3. `npx wrangler deploy --var "RELAY_POLICY:$RELAY_POLICY" --env mine`, then `npx wrangler secret put ADMIT_SECRET --env mine`.
 
 Paste `https://example.com` into Novadeck > **My own** (the domain, not a slot's), with the secret.
-Each computer then gets its own `https://<slot>.example.com`, the origin it signs (§1.2).
+Each slot then gets its own `https://<slot>.example.com`, the origin it signs (§1.2).
 
 ### C. Node
 
@@ -748,7 +818,7 @@ MODE=owner ADMIT_SECRET='…' STATE_DIR=./state node node/src/main.ts   # listen
 
 Put it behind a TLS proxy that passes WebSocket upgrades. Then pick a layout:
 
-- **Single layout** (one computer): one hostname, for example `relay.example.com`. Leave `DOMAIN`
+- **Single layout** (one slot): one hostname, for example `relay.example.com`. Leave `DOMAIN`
   unset, and set `ORIGIN=https://relay.example.com` if the proxy doesn't pass the original host.
   `STATE_DIR` keeps the binding across restarts.
 - **Wildcard layout** (any number): `DOMAIN=example.com`, with a wildcard DNS record and a
@@ -765,19 +835,18 @@ for the wildcard one. To try it on one machine without a proxy, run the wildcard
 MODE=owner ADMIT_SECRET='…' DOMAIN=localhost ORIGIN='http://{slot}.localhost:8787' STATE_DIR=./state node node/src/main.ts
 ```
 
-### After a suspected compromise: a new address (one-computer relays)
+### After a suspected compromise: a new address (shared origins)
 
-On a relay that serves one computer at a time (A, or C's single layout), every computer it has
-served shares one origin on a phone, and a page left open there by a hacked computer's build can
+Computers sharing a slot share a phone origin. In a single layout (A or C),
+even successive bindings share that origin, and a page left open there by a hacked computer's build can
 outlast the cleanup (`SECURITY.md`). Give the relay a new address, so the phone starts on a clean
-origin. A wildcard relay (B, or C's wildcard layout) needs none of this: each computer already has
-its own origin.
+origin. On a wildcard relay (B or C), a fresh slot gives the pool a fresh origin.
 
 1. **Set a new secret first** (§1.11). The hacked computer knows the old one, and with it could take
    the relay back.
 2. **Serve the relay at a new address, and stop serving the old one.** While the old address still
-   reaches the relay, a page left open there can still open guest sockets on it (`/r1/guest` checks
-   no origin).
+   reaches the relay, a page left open there can still open guest sockets on it (neither guest path
+   checks origin).
    - **Cloudflare (A), a new Worker** (no domain needed): `npx wrangler deploy --var "RELAY_POLICY:$RELAY_POLICY" --env="" --name
      <new name>`, then `npx wrangler secret put ADMIT_SECRET --env="" --name <new name>` (a secret
      belongs to one Worker; without it the new relay answers `503 unconfigured`), then remove the
@@ -897,7 +966,7 @@ message.
 ## 2.4 Mode
 
 The guest's **first frame** names the mode. Anything else first: `4006 protocol`.
-- **Host deadlines:** 10 s from dialing `/r1/data` to the relay's `ready`; 5 s from `ready` to
+- **Host deadlines:** 10 s from dialing the data path to the relay's `ready`; 5 s from `ready` to
   Noise and the mode; then 5 s to authenticate (a wire proof, or bootstrap's `hello` or successful
   `sign-in`). Missing any: `4008 timeout`. A real guest sends its offer, Noise, mode and proof back
   to back.

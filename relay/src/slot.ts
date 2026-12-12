@@ -476,7 +476,7 @@ export class Slot {
 
   /**
    * The front says the operator denied this slot (`DENY_SLOTS`, §1.12). It tells the object on each
-   * request to the slot under /r1/, so a quiet slot (pings the platform answers, a pair with no
+   * request to the slot under /r1/ or /r2/, so a quiet slot (pings the platform answers, a pair with no
    * traffic) and one with no control socket hear it too.
    */
   async deny(): Promise<void> {

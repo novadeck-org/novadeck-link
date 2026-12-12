@@ -72,10 +72,10 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const settings = await settingsOf(env);
     // A denied slot's object may still hold sockets from before the deny, and nothing else may wake
-    // it (the platform answers pings): each request to it under /r1/ tells it (§1.12, DENY_SLOTS).
+    // it (the platform answers pings): each request to it under either relay prefix tells it (§1.12, DENY_SLOTS).
     const url = new URL(request.url);
     const denied = deniedSlotOf(settings, url.host);
-    if (denied !== null && url.pathname.startsWith("/r1/")) {
+    if (denied !== null && (url.pathname.startsWith("/r1/") || url.pathname.startsWith("/r2/"))) {
       const headers = new Headers({ [INTERNAL]: JSON.stringify({ kind: "deny" } satisfies Internal) });
       ctx.waitUntil(env.SLOT.get(env.SLOT.idFromName(denied)).fetch(new Request(request.url, { headers })).then(() => {}, () => {}));
     }

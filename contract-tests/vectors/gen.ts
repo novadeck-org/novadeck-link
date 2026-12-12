@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Writes r1.json: fixed-seed vectors for contract 1 (slot, knock, admission headers).
+// Writes r1.json and r2.json: fixed-seed vectors for contract 1 (slot, knock, admission headers).
 import { writeFileSync } from "node:fs";
 import { admitHeader, ed25519FromSeed, knockOf, slotOf, b64u } from "../src/r1.ts";
 
@@ -23,8 +23,11 @@ const out: Record<string, unknown> = {
   hostPublicKey: hostPublicKey.toString("hex"),
   knock: knock.toString("hex"),
   knockMessage: "knock " + b64u(knock),
-  admissions: cases.map((c) => {
-    const { header, signed, bytes } = admitHeader({ ...common, ...c });
+  admissions: admissions(1),
+};
+function admissions(format: 1 | 2) {
+  return cases.map((c) => {
+    const { header, signed, bytes } = admitHeader({ ...common, ...c, format });
     return {
       name: c.name,
       origin: c.origin,
@@ -38,8 +41,8 @@ const out: Record<string, unknown> = {
       header,
       headerLength: header.length,
     };
-  }),
-};
+  });
+}
 // Refusals. Checked against a fresh open-mode wildcard relay on the vector slot's hostname: every
 // header here is from a fixed past minute, so one that parses gets `401 clock` (parsing and the slot
 // come first), and one that doesn't gets `400 malformed`.
@@ -67,4 +70,26 @@ out.refusals = [
   { name: "rebind to no binding (parses)", header: b64u(rebound("")), expect: "401 clock" },
 ];
 writeFileSync(new URL("./r1.json", import.meta.url), JSON.stringify(out, null, 2) + "\n");
+// Single-field mutations of the first r2 header. Use the vector minute as the
+// clock so an invalid signature cannot mask an earlier syntax, slot or clock refusal.
+const valid = admitHeader({ ...common, origin, format: 2 }).bytes;
+const wrongSlot = Buffer.from(valid);
+ed25519FromSeed(Buffer.alloc(32, 0x55)).publicKey.copy(wrongSlot, 2);
+const wrongMinute = Buffer.from(valid);
+wrongMinute.writeUInt32BE(common.minute + 2, 34);
+const wrongKnock = Buffer.from(valid);
+wrongKnock[70] ^= 1;
+const r2 = {
+  ...out,
+  note: "Contract 1 (r2) vectors. At the first admission's minute and wildcard origin. All byte strings hex unless named base64url.",
+  knockMessage: "open " + b64u(knock),
+  admissions: admissions(2),
+  refusals: [
+    { name: "wrong path", path: "/r1/host", header: b64u(valid), expect: "400 malformed" },
+    { name: "different slot key", path: "/r2/host", header: b64u(wrongSlot), expect: "400 slot" },
+    { name: "two minutes ahead", path: "/r2/host", header: b64u(wrongMinute), expect: "401 clock" },
+    { name: "changed knock", path: "/r2/host", header: b64u(wrongKnock), expect: "401 signature" },
+  ],
+};
+writeFileSync(new URL("./r2.json", import.meta.url), JSON.stringify(r2, null, 2) + "\n");
 console.log(slot);

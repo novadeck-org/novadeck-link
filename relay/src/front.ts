@@ -37,9 +37,9 @@ export type Route =
   | { kind: "accept-close"; code: number; reason: string }
   /** /version in the single layout: the slot object adds the binding. */
   | { kind: "version"; object: string }
-  | { kind: "host"; protocol?: Protocol; object: string; admission: Admission }
-  | { kind: "guest"; protocol?: Protocol; object: string }
-  | { kind: "data"; protocol?: Protocol; object: string; token: string | null };
+  | { kind: "host"; protocol: Protocol; object: string; admission: Admission }
+  | { kind: "guest"; protocol: Protocol; object: string }
+  | { kind: "data"; protocol: Protocol; object: string; token: string | null };
 
 /** The name of the single layout's one slot object. Not slot-shaped, so it can't collide. */
 export const SINGLE = "single";
@@ -92,7 +92,8 @@ export function versionBody(settings: Settings, loader: LoaderMeta, now: number,
     commit: settings.commit,
     loader: loader.commit,
     policy: loader.policy ?? null,
-    protocols: ["r1"],
+    protocols: ["r1", "r2"],
+    maxHosts: settings.maxHosts,
     channels: loader.channelVersions,
     mode: settings.mode,
     layout: settings.layout,
@@ -141,6 +142,10 @@ export function deniedSlotOf(settings: Settings, host: string): string | null {
 export async function route(req: FrontRequest, settings: Settings, loader: Loader, now: number): Promise<Route> {
   const answer = (a: Answer): Route => ({ kind: "answer", answer: a });
 
+  const path = req.pathname;
+  const protocol = path.startsWith("/r2/") ? "r2" : "r1";
+  const guest = path === `/${protocol}/guest`;
+  const data = path === `/${protocol}/data`;
   let slot: string | null = null;
   if (settings.layout === "wildcard") {
     const label = slotOfHost(settings, req.host);
@@ -148,13 +153,12 @@ export async function route(req: FrontRequest, settings: Settings, loader: Loade
     // Before anything else on it, the loader's page included: a denied slot serves nothing. A
     // guest's upgrade is accepted and closed, as under drain, so a phone hears why (§1.6).
     if (settings.deniedSlots.has(label)) {
-      if (req.pathname === "/r1/guest" && req.upgrade) return { kind: "accept-close", code: 4003, reason: "denied" };
+      if (guest && req.upgrade) return { kind: "accept-close", code: 4003, reason: "denied" };
       return answer(refusal(403, "denied", now));
     }
     slot = label;
   }
   const object = slot ?? SINGLE;
-  const path = req.pathname;
 
   if (path === "/version") {
     if (settings.layout === "single" && settings.configured) return { kind: "version", object };
@@ -164,20 +168,19 @@ export async function route(req: FrontRequest, settings: Settings, loader: Loade
     return answer(json({ commit: settings.commit, drained: settings.drained, configured: settings.configured, time: now }, now));
   }
 
-  const upgradePath = path === "/r1/host" || path === "/r1/guest" || path === "/r1/data";
-  if (upgradePath) {
+  if (guest || data || path === `/${protocol}/host`) {
     if (!req.upgrade) return answer(refusal(426, "upgrade", now));
     if (settings.drained) return { kind: "accept-close", code: 4007, reason: "drained" };
     if (!settings.configured) {
-      if (path === "/r1/guest") return { kind: "accept-close", code: 4003, reason: "unconfigured" };
+      if (guest) return { kind: "accept-close", code: 4003, reason: "unconfigured" };
       return answer(refusal(503, "unconfigured", now));
     }
-    if (path === "/r1/guest") return { kind: "guest", object };
-    if (path === "/r1/data") return { kind: "data", object, token: req.header("novadeck-tunnel-pair") };
+    if (guest) return { kind: "guest", protocol, object };
+    if (data) return { kind: "data", protocol, object, token: req.header("novadeck-tunnel-pair") };
     const origin = originOf(settings, req.host, slot);
-    const verdict = await verifyAdmit(req.header(ADMIT_HEADER), settings, origin, slot, now);
+    const verdict = await verifyAdmit(req.header(ADMIT_HEADER), settings, origin, slot, now, protocol);
     if (isRefusal(verdict)) return answer(refusal(verdict.status, verdict.reason, now));
-    return { kind: "host", object, admission: verdict };
+    return { kind: "host", protocol, object, admission: verdict };
   }
 
   if (req.method === "GET" || req.method === "HEAD") {
