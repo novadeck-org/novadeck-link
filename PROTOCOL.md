@@ -160,7 +160,7 @@ Size: the largest header (rebind with 26, a 256-byte secret) is 129 + 64 + 2 + 2
 | 5 | `|minute − relay minute| ≤ 1` | `401 clock` (the host reads `Novadeck-Tunnel-Time`, corrects its offset, retries once) |
 | 6 | the signature verifies | `401 signature` |
 | 7 | owner mode: the secret equals `ADMIT_SECRET`, byte for byte, in constant time | `401 secret` |
-| 8 | not a replay: the nonce hasn't been seen for this slot (remembered until its minute can no longer pass check 5, ≤ 3 minutes, in memory, so lost on hibernation or restart); **and**, against the current control socket's own admission for this knock (kept in its attachment, so it survives hibernation), a header from the **same instance** with the same nonce or an earlier minute is refused | `409 replay` |
+| 8 | not a replay: the nonce hasn't been seen for this slot (remembered until its minute can no longer pass check 5, ≤ 3 minutes, in memory, so lost on hibernation or restart); **and**, against the admission of each control this request replaces (kept in its attachment, so it survives hibernation), a header from the **same instance** with the same nonce or an earlier minute is refused | `409 replay` |
 | 9 | wildcard: the relay takes new slots, or this slot has had a host admitted before (`NO_NEW_SLOTS`, §1.11) | `503 new-slots` |
 | 10 | single layout: the binding (§1.9) admits this slot, applying the rebind if asked | `403 not-this-relay` / `409 conflict` / `409 replay` |
 
@@ -180,7 +180,10 @@ the slot as known (once per slot), check 10 the binding. Open mode
 ignores any secret sent. Wildcard layout ignores the rebind (there is no binding).
 
 **On pass** install one control per (slot, K) across both path versions. Serialize
-the decision through installation or abort. Only a predecessor for that same K is displaced.
+the decision through installation or abort. Displace the predecessor for that K.
+An r1 admission also replaces any previous r1 control on this slot, even if its knock
+differs. Check capacity after accounting for the displaced controls and any surviving
+pairs. Other r2 controls continue serving their own knocks.
 - **Same instance id** as the current control socket: the older one is closed with `1000
   superseded`.
 - **Different instance id:** the older one is closed with **`4004 replaced`** (that host backs off
@@ -218,7 +221,7 @@ additive messages). A message over 256 bytes closes the socket with `4006 size r
 **Liveness.** The relay keeps the time of the last `ping` (its admission time until the first).
 - **Live:** last ping ≤ 45 s ago. A guest arriving otherwise waits as if the host were offline.
 - **Dead:** last ping > 60 s ago (two intervals). The relay closes it with `4008 heartbeat` at its
-  next event or alarm.
+  next event or alarm. An r1 ping received before this sweep refreshes liveness.
 - A missed or refused dial never drops the control socket.
 - **On loss or replacement**, void only that control's reservations. Its named and r1
   `checked` or `pairing` guests return to `waiting` with a fresh deadline. Send `waiting`,
@@ -231,36 +234,17 @@ additive messages). A message over 256 bytes closes the socket with `4006 size r
   checked within 10 s of the host's first ping after it recovers; a queue drains at the `open` rate
   on its own.
 
-### Rolling out the shared slot reader
-
-The reader still advertises r1 alone. A current r1 control may query installation
-with `admit?`. The reader replies `admitted` only after successful installation,
-including a second check of the front's verified mode and secret hash against the
-slot's settings before replay or binding changes. A mismatch gives `401 secret`.
-Old hosts receive no unsolicited confirmation. A 101 or pong cannot confirm installation.
-
-Keep one r1 control per slot. A second r1 admission replaces the first even with a
-different knock. An r1 ping received before the next heartbeat sweep refreshes
-liveness. Keep r1's slot-wide 24 pending seats. Only a new r1 knock joining
-16 or more waiting guests evicts the oldest r1 waiter. Requeue all checked and
-pairing r1 guests without eviction on loss, replacement or wake. An r1 guest
-queued behind eight reservations waits for a free reservation before testing
-pair capacity.
-
-During a mixed deployment an r1 guest can match any live control by knock. Each
-knock's queue and limits count guests from both paths. Controls on different knocks
-can coexist when at least one uses r2. A new control always replaces the one for its
-own knock. On a shared slot count every distinct knock with a control or surviving
-pair toward `MAX_HOSTS` (1–65, default 16). Invalid settings disable upgrades. A new
-knock at capacity gives `503 slot-full`. Account for the control being displaced.
-
-Write v1 attachments for r1 with extra ownership fields that the previous build
-ignores. Until r2 is enabled this allows rollback with live sockets. Once r2 is
-enabled, the minimum rollback is this reader, which also understands v2 attachments.
-
 ## 1.5 Limits
 
-Defaults; a relay may set its own (§1.12) and publishes them (§1.10, and the host's `ready`).
+Each knock's limits count guests from both paths. Across all knocks, r1 also keeps
+its slot-wide limit of 24 pending guests, including unassigned guests. At that
+limit evict the oldest unchecked r1 guest, or close the newcomer with `4001 full`
+if all seats are checked or pairing. Only a new r1 knock joining 16 or more waiting
+r1 guests evicts the oldest existing r1 waiter. Returning r1 guests keep their seats
+after control loss, replacement or wake, even if all 24 guests return at once.
+
+An r1 guest behind eight reservations waits for a free reservation before
+checking pair capacity. The tables give defaults. See §1.12 for settings.
 
 | Limit | Default | Over it |
 | --- | --- | --- |
@@ -422,7 +406,7 @@ Each waits a random 0.5–3 s first. A socket that never opened follows normal b
 | 4001 | `busy` | `busy`, `timeout`, `pairs`, `full` | the computer or slot is at its limit; retry with backoff |
 | 4002 | `unknown-phone` | `unknown-phone` | r1 has live hosts but none matches this knock |
 | 4003 | `not-this-relay` | `not-this-relay`, `secret`, `unconfigured`, `rebound`, `denied` | the slot isn't admitted or bound here; `secret`: the owner's secret changed; `unconfigured`: the relay isn't set up; `rebound`: the binding moved to another slot; `denied`: the operator turned the slot away (§1.12) |
-| 4004 | `replaced` | `replaced` | another instance took this knock (control socket only) |
+| 4004 | `replaced` | `replaced` | another instance took this knock or, on r1, this slot's r1 control (control socket only) |
 | 4005 | `update` | (endpoints only: `update`, `relay-limits`) | `update`: versions don't overlap; `relay-limits`: the relay's `ready` limits are too tight |
 | 4006 | `limit` | `rate`, `backlog`, `ack`, `text`, `size`, `binary`, `knock`, `early`; the relay's always end with `retry=<s>` | a capacity or traffic limit was hit; an endpoint's 4006 without `retry` means 5 s |
 | 4007 | `drained` | `drained` | the operator is shedding traffic |
@@ -598,7 +582,8 @@ Data follows its existing control through changes. Only the channel handshake pi
    - **`1000 superseded` on its newest control socket** (one it didn't replace itself): readmit at
      once with a fresh nonce. That's how a replayed header loses the slot again. On an older socket
      it replaced itself: ignore it.
-   - **`4004 replaced`:** another instance holds this knock; back off an hour and say so.
+   - **`4004 replaced`:** another instance took this knock or, on r1, this slot's r1 control.
+     Back off an hour and say so.
    - **`503 slot-full`** at admission means the slot has no room for another host.
      Back off for an hour or until settings change.
    - **`503 new-slots`** at admission: the relay takes no new computers for now; back off an hour
@@ -648,11 +633,12 @@ checked against them.
 
 The admission format now binds the protocol. Controls, queues and pair limits are
 per knock on both paths. r2 adds explicit confirmation, named and ordered opens
-and an identified ready reply. The slot reads v1 attachments as r1, recovers a
-paired data socket's knock only from its reciprocal guest and rechecks old
-reservations with new tokens. Unknown formats and inconsistent pairs close
-`4008 lost`. Attachment v2 retains counters, ids, secret hashes and deadlines,
-and records the path, selected knock, pending request kind and owning control
+and an identified ready reply. The slot keeps writing v1 on r1 so a rollback before
+r2 activation preserves live r1 sockets. It recovers a legacy paired data socket's
+knock only from its reciprocal guest. A reservation missing its control id or
+version must be rechecked and issued a fresh token. Unknown formats and inconsistent pairs close
+`4008 lost`. Attachments (v1 with extra fields on r1, v2 on r2) keep counters, ids, secret hashes and deadlines,
+and record the path, selected knock, pending request kind and owning control
 id and version. On wake revalidate each reservation against that control.
 
 **Draft 4:**
