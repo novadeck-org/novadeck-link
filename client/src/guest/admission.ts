@@ -54,18 +54,18 @@ export class Admission {
         (runnerId !== undefined && runnerId !== this.#initial.add[0]!.runnerId)) return this.fail()
     if (!this.#vault.signingOut) {
       this.#source = { slot, origin, generation, hostKey, device: { id: row.id, publicKey: row.publicKey } }
-      await this.#flush(this.#initial, name)
+      await this.#flush(this.#initial, runnerId === undefined ? undefined : machineName(name) ? name : null)
     }
     this.#accepted = true
   }
 
-  async #flush(initial?: PinSet, name?: string) {
+  async #flush(initial?: PinSet, name?: string | null) {
     this.#writing = true
     try {
       const current = () => this.#channel.ended === null
       const source = this.#source!
       const attemptId = this.#proof!.attemptId
-      if (initial) await checked(commitPins({ ...source, ...(attemptId && { attemptId }), ...(machineName(name) && { name }) }, initial, current))
+      if (initial) await checked(commitPins({ ...source, ...(attemptId && { attemptId }), ...(name !== undefined && { name }) }, initial, current))
       while (this.#pending && current()) {
         const next = this.#pending
         this.#pending = undefined

@@ -98,7 +98,7 @@ an older store. Pair again with a fresh code.
   Reread on notification. Each live entry has a `hostId` (the 43-character
   base64url knock) and `runnerId` (canonical UUID, null until introduced).
   Entries are ordered by host id. Candidates and dropped keys stay private.
-  A live pin may also have a display-only `name` from its last named wire
+  A live pin may also have a display-only `name` from its most recent wire
   admission. Only that same key keeps the name through pin refreshes. Use
   generic wording when the target is ambiguous or has no name. Never infer
   a name from a link, a relay response or a runner id.
@@ -114,7 +114,9 @@ an older store. Pair again with a fresh code.
   deviceId: answer.deviceId, runnerId: answer.server.id, name: answer.server.name })`.
   Take both ids and the optional name from the accepted answer. Omit a
   missing name. Blank names, names longer than 64 UTF-16 code units and
-  those containing controls, bidi controls or line separators are ignored.
+  those containing controls, bidi controls or line separators count as
+  missing. A missing name clears that pin’s earlier label. Bootstrap
+  admissions and pin refreshes never change a label.
   Never call it on rejection. Close a rejected
   channel and check the device with a new bootstrap on that host. A duplicate
   call, wrong channel or mismatched identity fails with `protocol`. The first
@@ -155,8 +157,8 @@ the current active device, it reports `1 signedOut moved` or `1 signedOut revoke
 to this origin's live shell. This requires an authenticated 4002 close from
 the admitted host or, on bootstrap, an encrypted `revoked` refusal to this
 device's `hello` from a pinned host. A relay close, a connection failure, an
-unknown device, a pending key, an outstanding warning or an in-progress
-local sign-out cannot trigger the report. Pages never send it themselves.
+unknown device, another slot in this origin, a pending key, an outstanding
+warning or an in-progress local sign-out prevents the report. Pages never send it themselves.
 
 ```ts
 export const apiVersion: 2
@@ -359,7 +361,9 @@ What each `LinkError` kind means, and which calls throw it:
 `settle` throws none of these: it answers. A computer that can't be reached is its `pending` (with
 the Ending), and any other `LinkError` its `error`, with the kind.
 `signOut` advances the generation and captures both devices before contacting
-their issuers. Each named open waits up to ten seconds. It clears those keys locally even if the network fails. `told`
+their issuers. Each named open waits up to ten seconds. A caller’s
+abort signal also bounds the encrypted hello and sign-out requests. The
+guest clears those keys locally even if the network fails. `told`
 requires confirmation for every possibly enrolled key. Only the computer's
 `ok` or an authenticated sign-out or revocation counts. If interrupted, the
 next open completes local cleanup and preserves an uncertainty warning.

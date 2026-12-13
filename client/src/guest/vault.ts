@@ -5,7 +5,7 @@ import { b64u, equal, fromB64u, own, random } from "../bytes.ts"
 import { hostId, validHostKey } from "../pins.ts"
 import { LinkError } from "./error.ts"
 import {
-  confirmPin, invalidate, matches, onPinsChanged, PinError, provisional, read, save, transaction,
+  confirmPin, invalidate, matches, onPinsChanged, PinError, provisional, read, save, signOutState, transaction,
   type DeviceRow, type Identity, type SlotPins,
 } from "./pin-store.ts"
 import { request, type DeviceRecord } from "./store.ts"
@@ -245,7 +245,9 @@ export class Vault {
             (reason === "redemption" && current.retried)) return "unresolved"
       }
       await request(tx.objectStore("devices").delete(record.id))
-      return current.state === "active" && !state.pending && !state.pins.warnings?.length
+      // Retiring the native view removes the entire origin, including any
+      // earlier slot left by a rebind. Check after deletion under this lock.
+      return current.state === "active" && await signOutState(tx, this.slot) === "empty"
     })
     if (empty === "unresolved") throw new LinkError(empty)
     invalidate()

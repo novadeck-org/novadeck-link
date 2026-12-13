@@ -735,7 +735,12 @@ export class GuestImpl implements Guest {
       const limit = AbortSignal.timeout(10_000)
       const signal = options.signal ? AbortSignal.any([options.signal, limit]) : limit
       const session = await owner.#openSession(undefined, { ...options, signal })
+      // Opening has its own limit. The caller's deadline also covers both
+      // encrypted requests, including a host that only answers heartbeats.
+      const cancel = () => session.close()
+      options.signal?.addEventListener("abort", cancel, { once: true })
       try {
+        if (options.signal?.aborted) return false
         const signature = await sign(row.privateKey, bootstrapMessage(session.handshakeHash))
         const answer = await session.request({ op: "hello", device: row.id, signature: b64u(signature) }, row)
         if (answer.header["ok"] !== true) return answer.header["refused"] === "revoked"
@@ -745,7 +750,10 @@ export class GuestImpl implements Guest {
       } catch (error) {
         const ending = error instanceof LinkError ? error.ending : undefined
         return ending?.advice === "unpaired" && ["revoked", "signed-out"].includes(parseReason(ending.reason).word)
-      } finally { session.close() }
+      } finally {
+        options.signal?.removeEventListener("abort", cancel)
+        session.close()
+      }
     })
     return { told }
   }

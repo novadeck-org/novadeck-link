@@ -3,8 +3,9 @@ import "./node-page.ts"
 import assert from "node:assert/strict"
 import { afterEach, test } from "node:test"
 import { requestPair, requestUnpair } from "../src/guest/index.ts"
-import { beforeSignOut } from "../src/guest/pin-store.ts"
-import { drive, origin, pair, slot, wire, world } from "./fixture.ts"
+import { beforeSignOut, mergePins, read, save, transaction } from "../src/guest/pin-store.ts"
+import { generateHostKey } from "../src/host/index.ts"
+import { devices, drive, origin, pair, slot, wire, world } from "./fixture.ts"
 
 const messages: string[] = []
 function install(userAgent = "Test NovadeckApp/1", main = true, liveOrigin = origin) {
@@ -110,3 +111,122 @@ test("a pin gets a label from its successful wire answer and keeps it across a v
   const reopened = (await w.guest()).guest
   assert.deepEqual(await reopened.hosts(), [{ ...before, name: "Studio" }])
 })
+
+test("an encrypted revoked hello for the active key reports retirement on cold start", async () => {
+  install()
+  const w = world()
+  await pair(w, (await w.guest()).guest)
+  const { guest } = await w.guest()
+  w.runner.bootstrap.device = () => ({ refused: "revoked" })
+  await assert.rejects(drive(w.clock, guest.bootstrap()), { kind: "unpaired" })
+  assert.equal(await guest.device(), null)
+  assert.deepEqual(messages, ["1 signedOut revoked"])
+})
+
+test("revoking the active key during replacement preserves the pending key and its native store", async () => {
+  install()
+  const w = world()
+  const { guest } = await w.guest()
+  await pair(w, guest)
+  const { c } = await wire(w, guest)
+  w.runner.loseNextAnswer = true
+  await assert.rejects(pair(w, guest, "replacement"), { kind: "ended" })
+  const end = await drive(w.clock, c.ended)
+  assert.equal(end.reason, "revoked")
+  assert.deepEqual((await devices(origin)).map(row => row.state), ["pending"])
+  assert.deepEqual(messages, [])
+})
+
+test("an unacknowledged warning survives re-pairing and active revocation", async () => {
+  install()
+  const w = world()
+  const { guest } = await w.guest()
+  await pair(w, guest)
+  const device = w.runner.bootstrap.device
+  w.runner.bootstrap.device = () => ({ refused: "unknown" })
+  assert.deepEqual(await drive(w.clock, guest.signOut()), { told: false })
+  assert.equal(await beforeSignOut(slot), "uncertain")
+  w.runner.bootstrap.device = device
+  const next = (await w.guest()).guest
+  const active = await pair(w, next)
+  assert.ok(await next.warning())
+  const { c } = await wire(w, next)
+  w.host.closeDevice(active.id)
+  await drive(w.clock, c.ended)
+  assert.equal(await next.device(), null)
+  assert.equal(await beforeSignOut(slot), "uncertain")
+  assert.deepEqual(messages, [])
+})
+
+test("an unfinished sign-out fence with no keys is still uncertain", async () => {
+  const w = world()
+  const { guest } = await w.guest()
+  await pair(w, guest)
+  await drive(w.clock, guest.signOut())
+  assert.equal(await beforeSignOut(slot), "empty")
+  await transaction(async tx => {
+    const pins = (await read(tx, slot))!
+    await save(tx, { ...pins, signingOut: { generation: pins.generation } })
+  })
+  assert.equal(await beforeSignOut(slot), "uncertain")
+})
+
+test("another slot on the same origin prevents retirement even after this key is revoked", async () => {
+  install()
+  const w = world()
+  const { guest } = await w.guest()
+  const key = await pair(w, guest)
+  const { c } = await wire(w, guest)
+  await transaction(async tx => {
+    const pins = (await read(tx, slot))!
+    await save(tx, { ...pins, slot: "a".repeat(26), warnings: ["AAAAAAAAAAAAAAAAAAAAAA"] })
+  })
+  w.host.closeDevice(key.id)
+  await drive(w.clock, c.ended)
+  assert.equal(await guest.device(), null)
+  assert.equal(await beforeSignOut(slot), "uncertain")
+  assert.deepEqual(messages, [])
+})
+
+test("wire admission updates only its own name and clears a missing or invalid replacement", async () => {
+  const w = world()
+  const { guest } = await w.guest()
+  await pair(w, guest)
+  const self = { runnerId: w.runnerId, hostKey: w.hostPublicKey }
+  const peer = { runnerId: crypto.randomUUID(), hostKey: generateHostKey().publicKey }
+  await transaction(async tx => {
+    const pins = (await read(tx, slot))!
+    await save(tx, mergePins(pins, self.hostKey, { add: [self, peer], drop: [] }, 1))
+  })
+  for (const name of ["Studio", undefined, "Office", "  "]) {
+    const { c } = await wire(w, guest, name)
+    c.channel.close()
+    await drive(w.clock, c.ended)
+    const hosts = await guest.hosts()
+    assert.equal(hosts.length, 2)
+    assert.equal(hosts.find(host => host.runnerId === peer.runnerId)!.name, undefined)
+    assert.equal(hosts.find(host => host.runnerId === self.runnerId)!.name, name?.trim() || undefined)
+  }
+})
+
+for (const stage of ["hello", "sign-out"]) {
+  test("sign-out cancellation bounds the in-flight " + stage + " request", async () => {
+    const w = world()
+    const { guest } = await w.guest()
+    await pair(w, guest)
+    const controller = new AbortController()
+    const started = Promise.withResolvers<void>()
+    const stall = () => {
+      started.resolve()
+      return new Promise<never>(() => {})
+    }
+    if (stage === "hello") w.runner.bootstrap.device = stall
+    else w.runner.bootstrap.signOut = stall
+    const result = guest.signOut({ signal: controller.signal })
+    await drive(w.clock, started.promise)
+    controller.abort()
+    assert.deepEqual(await drive(w.clock, result, 2000), { told: false })
+    assert.deepEqual(await devices(origin), [])
+    assert.equal(await beforeSignOut(slot), "uncertain")
+  })
+}

@@ -24,7 +24,9 @@ export type SlotPins = {
 export type Identity = Pick<DeviceRecord, "id" | "publicKey">
 export type DeviceRow = DeviceRecord & { issuer?: string; attemptId?: string; predecessor?: Identity; sent?: boolean; retried?: boolean }
 export type PinSource = {
-  readonly name?: string
+  /** A wire admission supplies a validated name or null to clear a stale one.
+   * Bootstrap and later pin updates leave the field absent. */
+  readonly name?: string | null
   readonly slot: string
   readonly origin: string
   readonly generation: string
@@ -117,12 +119,14 @@ export const transaction = async <T>(body: (tx: IDBTransaction) => Promise<T>): 
 
 /** The dedicated native view can replace an unfinished pairing without
  * a warning only when the entire origin has nothing left to resolve. */
-export const beforeSignOut = (slot: string) => transaction(async tx => {
+export const signOutState = async (tx: IDBTransaction, slot: string) => {
   const count = await request(tx.objectStore("devices").count())
   const rows: SlotPins[] = await request(tx.objectStore("pins").getAll())
   if (rows.some(row => row.slot !== slot || validate(row, slot).warnings?.length || row.signingOut)) return "uncertain"
   return count ? "device" : "empty"
-})
+}
+
+export const beforeSignOut = (slot: string) => transaction(tx => signOutState(tx, slot))
 
 export const readSlot = (slot: string) => transaction((tx) => read(tx, slot))
 
@@ -209,7 +213,9 @@ export const commitPins = async (source: PinSource, view: PinSet, current = () =
     const pins = mergePins(old, hostKey, snapshot, Date.now())
     // The accepted wire's own server identity is the only source of this label.
     // A pin update alone can neither supply a name nor transfer it to a new key.
-    if (name !== undefined) pins.live.get(hostId(hostKey))!.name = name
+    const self = pins.live.get(hostId(hostKey))!
+    if (name === null) delete self.name
+    else if (name !== undefined) self.name = name
     for (const row of devices) {
       if (!row.issuer || (!old.live.has(row.issuer) && !old.dropped.has(row.issuer))) throw new PinError("storage")
     }
