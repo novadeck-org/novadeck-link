@@ -216,12 +216,11 @@ test("the computer's own refusal drops the key but keeps the pin", async ({ page
   await page.goto(`${stub.origin(slotA)}/`)
   await expect(screen(page)).toHaveAttribute("data-screen", "scan")
   expect(await clientRecords(page)).toEqual([`pin:${slotA}`])
-  // With no device, the user may explicitly forget the stale pin.
+  // The key was admitted before sign-out. No link can make it provisional again.
   await page.goto(linkFor(stub.origin(slotA), hostKeyB, stub.code()))
   await expect(screen(page)).toHaveAttribute("data-screen", "wrong-computer")
-  await page.getByRole("button", { name: /Forget this phone/ }).click()
-  await expect(screen(page)).toHaveAttribute("data-screen", "scan")
-  expect(await clientRecords(page)).toEqual([])
+  await expect(page.getByRole("button", { name: /Forget this phone/ })).toHaveCount(0)
+  expect(await clientRecords(page)).toEqual([`pin:${slotA}`])
 })
 
 test("a paired phone opens its cached build when the computer is away", async ({ page }) => {
