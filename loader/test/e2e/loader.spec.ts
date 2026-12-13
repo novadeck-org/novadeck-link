@@ -208,6 +208,32 @@ test("a new QR code starts from the relay's /version again, keeping the key and 
   expect(await clientRecords(page)).toEqual(expect.arrayContaining(["device", `pin:${slotA}`]))
 })
 
+// The stub reports the ending and leaves the device in place. The real client may
+// already have retired it. These tests check that the loader preserves what remains.
+test("after the computer's signed 4002, Try again reuses the stub's device and pin", async ({ page }) => {
+  await pairA(page)
+  const before = await clientRecords(page)
+  expect(before).toEqual(expect.arrayContaining(["device", `pin:${slotA}`]))
+  stub.state.close = { code: 4002, reason: "revoked", advice: "unpaired" }
+  await page.goto(`${stub.origin(slotA)}/`)
+  await expect(screen(page)).toHaveAttribute("data-screen", "unpaired")
+  expect(await clientRecords(page)).toEqual(before)
+  stub.state.close = undefined
+  await page.getByRole("button", { name: "Try again" }).click()
+  await expectApp(page)
+  expect(await clientRecords(page)).toEqual(before)
+})
+
+test("after the computer's signed 4002, opening the scanner keeps the stub's device and pin", async ({ page }) => {
+  await pairA(page)
+  stub.state.close = { code: 4002, reason: "signed-out", advice: "unpaired" }
+  await page.goto(`${stub.origin(slotA)}/`)
+  await expect(screen(page)).toHaveAttribute("data-screen", "unpaired")
+  await page.getByRole("button", { name: "Pair with a new QR code" }).click()
+  await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+  expect(await clientRecords(page)).toEqual(expect.arrayContaining(["device", `pin:${slotA}`]))
+})
+
 test("the computer's own refusal drops the key but keeps the pin", async ({ page }) => {
   await pairA(page)
   ;(stub.state.devices as Set<string>).clear()
@@ -567,7 +593,7 @@ test.describe("the address says what became of pairing", () => {
   test("a relay's own close while a pending key is asked about (4002) says nothing, and keeps the key", async ({ page }) => {
     await pairWithLostAnswer(page)
     // Any relay can close a socket this way: it isn't the computer's answer.
-    stub.state.close = { code: 4002, reason: "pending", advice: "unpaired" }
+    stub.state.close = { code: 4002, reason: "pending", advice: "reconnect" }
     const seen = addresses(page)
     await page.goto(`${stub.origin(slotA)}/`)
     await expect(screen(page)).toHaveAttribute("data-screen", "pending")

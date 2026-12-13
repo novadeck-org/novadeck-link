@@ -207,7 +207,7 @@ all those conditions under the write lock. Sign-out never makes a named pin
 provisional again.
 
 The pin is written by the library only after a Noise handshake with the candidate key succeeds
-against this slot and origin. A failed knock or handshake leaves the pin as it was.
+against this slot and origin. A failed `open` or handshake leaves the pin as it was.
 
 **The pin is on disk before a key is made or a code is spent.** `signIn` opens its connection
 first, which writes the pin, and the write answers only once it's durable (an IndexedDB `strict`
@@ -241,7 +241,8 @@ export interface Guest {
   /** This origin's device, if any. `pending` = a sign-in whose answer may have been lost. */
   device(): Promise<Device | null>
 
-  /** Discover the relay, knock, and wait for `ready`. Use `signal` to bound the whole wait.
+  /** Discover the relay, send `open` or `open any`, and wait for `ready host=K`.
+   *  Use `signal` to bound the whole wait.
    *  Its states drive the "waiting for your computer" screen. */
   prepare(options?: Target): Promise<Prepared>
 

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // A post-deploy smoke check of a live open-mode wildcard relay, on a fresh throwaway slot:
-// /version, /v1/state, the loader's `/`, a host's admission and `ping`, a guest's knock, a pair
-// with `ready` on both, 1 MiB each way with receipts, a close crossing, and how late each close
-// arrived. Prints one JSON report; exits 1 if any step fails.
+// /version, /v1/state, the loader's `/`, the host's `admitted` and `ping`, and a guest's `open K`.
+// The guest gets `ready host=K` and the data socket gets `ready` with limits. Check 1 MiB each
+// way with receipts, close propagation and close latency. Print one JSON report and exit 1
+// if any step fails.
 //
 //   node scripts/smoke.ts                                  # https://{slot}.novadeck.link
 //   node scripts/smoke.ts --origin 'https://{slot}.example.net'

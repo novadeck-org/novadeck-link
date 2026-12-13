@@ -73,6 +73,9 @@ stops with a notice. The token's scopes are the table below.
   to every artifact, including rollbacks. An artifact without a supported policy format is refused.
   GitHub's deployment record names main's head; the run's summary and `/version` name the commit
   deployed.
+- **Rolling back to a commit before v1** is expected to fail the smoke step even if the
+  rollback succeeded. Main's smoke check requires `protocols: ["v1"]` and uses `/v1/` paths.
+  Check the live `/version` by hand against the requested commit and its protocols.
 - **The owner's go is the environment's:** the `novadeck-link` environment takes deployments from
   `main` only and holds each run for its required reviewer, the owner. Keep the secrets there, not
   at the repository level, where every workflow would see them.

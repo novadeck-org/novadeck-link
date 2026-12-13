@@ -117,6 +117,9 @@ refuses the upgrade. A control socket is never held open undecided.
 
 ### Byte layout
 
+The signed `format` byte binds the header to the relay protocol. A future `/v2/` must
+use a new byte so an admission signed for one version cannot be used on the other.
+
 | Offset | Size | Field |
 | --- | --- | --- |
 | 0 | 1 | `format` = `0x01` |
@@ -888,7 +891,7 @@ zeros is refused. The **handshake hash** `h` (32 bytes) after message 2 is what 
 direction's transport cipher starts at nonce 0; nonces never repeat or skip.
 
 **The pin** (guest): a link's host key is a candidate until message 2 is read successfully for this
-slot and origin; only then is it pinned. A failed knock (`4002`) or handshake leaves pins unchanged.
+slot and origin; only then is it pinned. A failed `open` or handshake leaves pins unchanged.
 The pin is written, durably, before a sign-in's code is sent on that connection: if the write
 fails, the guest closes the connection instead, so a code is never spent for a device whose
 computer the guest couldn't find again.
