@@ -241,7 +241,8 @@ const pair = async (where: Where, client: GuestModule, worker: ServiceWorker, st
     const { kind } = linkErrorOf(error)
     if (kind === "update-relay") return relayUpdate()
     if (kind === "bad-link") return scan(where, client, worker, state, "This pairing link is invalid. Make a new QR code on your computer.")
-    if (kind === "pin-mismatch") return recover(ui => void ui.wrongPin(client, where.slot, retry, error => problem(linkErrorOf(error).kind, retry)))
+    if (kind === "pin-mismatch") return recover(ui => void ui.wrongPin(client, where.slot, retry,
+      error => problem(linkErrorOf(error).kind, retry), linkErrorOf(error).removed))
     if (kind === "unresolved") return problem(kind, retry)
     // A store that can't be read isn't a slot this phone doesn't know, nor one it does: nothing is
     // sent on a guess either way.

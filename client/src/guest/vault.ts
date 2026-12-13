@@ -94,6 +94,7 @@ export const selectPin = (state: Snapshot | undefined, candidate: Uint8Array | n
   }
   const id = candidate ? hostId(candidate) : pins.lastHostId ?? pins.live.keys().next().value!
   const pin = pins.live.get(id)
+  if (candidate && pins.dropped.has(id)) throw Object.assign(new LinkError("pin-mismatch"), { removed: true })
   if (!pin && candidate && provisional(pins) && !state?.active && !state?.pending) return own(candidate)
   if (!pin || (candidate && !equal(candidate, pin.hostKey))) throw new LinkError("pin-mismatch")
   return own(pin.hostKey)
@@ -280,8 +281,10 @@ export class Vault {
 
   async forget(onlyIfUnpaired = false): Promise<void> {
     if (this.#generation === undefined) return
-    await this.#with(async (tx, { active, pending }) => {
-      if (onlyIfUnpaired && (active || pending)) return stale()
+    await this.#with(async (tx, { pins, active, pending }) => {
+      // Sign-out removes devices, never the history of machines admitted or removed.
+      if (onlyIfUnpaired && (!provisional(pins) || pins.warnings?.length ||
+          await request(tx.objectStore("devices").count()))) return stale()
       for (const row of [active, pending]) if (row) await request(tx.objectStore("devices").delete(row.id))
       await request(tx.objectStore("pins").delete(this.slot))
     })

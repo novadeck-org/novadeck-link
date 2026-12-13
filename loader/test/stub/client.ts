@@ -118,6 +118,7 @@ export async function openGuest(options: { slot: string; origin?: string; hostKe
       return pin === hostKey
     },
     device,
+    async hosts() { return [{ runnerId: "stub" }] },
     async pendingAttempt() {
       const saved = await device()
       if (saved?.state !== "pending") return null

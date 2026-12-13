@@ -20,7 +20,7 @@ export const startHost = async ({ relay, originOf, build, signed, pool = true, p
   const ws = origin.replace(/^http/, "ws")
   // `loseAnswer`: the next sign-in is registered, and its answer never reaches the phone.
   // `dropHellos`: that many `hello`s end with their connection dropped, unanswered.
-  const state = { build, peers: [], codes: new Set(), devices: new Map(), events: [], fileRequests: [], here: false, loseAnswer: false, dropHellos: 0 }
+  const state = { build, peers: [], drop: [], codes: new Set(), devices: new Map(), events: [], fileRequests: [], here: false, loseAnswer: false, dropHellos: 0 }
   // The connection drops before the answer is sent (4008, as a lost one reads), and the answer
   // never comes.
   const dropped = () => {
@@ -34,7 +34,7 @@ export const startHost = async ({ relay, originOf, build, signed, pool = true, p
 
   const runnerId = randomUUID()
   const host = lib.createHost({
-    ...(pool && { pool: { runnerId, pins: () => ({ add: [{ runnerId, hostKey: hostKey.publicKey }, ...state.peers], drop: [] }) } }),
+    ...(pool && { pool: { runnerId, pins: () => ({ add: [{ runnerId, hostKey: hostKey.publicKey }, ...state.peers], drop: state.drop }) } }),
     hostKey,
     slot,
     origin,

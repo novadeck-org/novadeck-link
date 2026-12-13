@@ -65,6 +65,7 @@ export type Build = {
 
 export type PendingAttempt = { abandon(): Promise<"unconfirmed" | "changed"> }
 export type Guest = {
+  hosts(): Promise<readonly { runnerId: string | null }[]>
   pendingAttempt(): Promise<PendingAttempt | null>
   warning(): Promise<null | { acknowledge(): Promise<boolean> }>
   readonly slot: string
@@ -108,9 +109,10 @@ export const knownApiVersions: readonly number[] = [2]
 export const clientDatabases: readonly string[] = ["novadeck-link"]
 
 /** A `LinkError`'s kind and ending, read by shape so a second copy of the class still reads. */
-export const linkErrorOf = (error: unknown): { kind: LinkErrorKind; ending?: Ending } => {
+export const linkErrorOf = (error: unknown): { kind: LinkErrorKind; ending?: Ending; removed?: true } => {
   if (error && typeof error === "object" && typeof (error as { kind?: unknown }).kind === "string") {
-    const { kind, ending } = error as { kind: string; ending?: Ending }
+    const { kind, ending, removed } = error as { kind: string; ending?: Ending; removed?: boolean }
+    if (kind === "pin-mismatch" && removed === true) return { kind, removed }
     return ending ? { kind, ending } : { kind }
   }
   if (error instanceof DOMException && error.name === "AbortError") return { kind: "aborted" }

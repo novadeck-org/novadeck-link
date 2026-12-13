@@ -3,7 +3,8 @@ import "fake-indexeddb/auto"
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { deleteStorage, openGuest } from "../src/guest/index.ts"
-import { drive, pair, world } from "./fixture.ts"
+import { drive, pair, world, type World } from "./fixture.ts"
+import { hostId } from "../src/pins.ts"
 import { trackStorage } from "./idb-clock.ts"
 import { snapshot } from "../src/guest/vault.ts"
 import { pool } from "./browser/pool.ts"
@@ -60,9 +61,44 @@ test("an expired first QR can be replaced only while the pin is still provisiona
   await drive(b.clock, next.signOut())
   await assert.rejects(openGuest(link(a)), { kind: "pin-mismatch" })
   const saved = await openGuest(link(b))
-  await saved.forget({ onlyIfUnpaired: true })
-  assert.equal(saved.pinned, false)
-  assert.equal((await openGuest(link(a))).pinned, false)
+  await assert.rejects(saved.forget({ onlyIfUnpaired: true }), { kind: "pin-mismatch" })
+  await assert.rejects(openGuest(link(a)), { kind: "pin-mismatch" })
+})
+
+test("guarded Forget clears an expired first contact", async () => {
+  await deleteStorage()
+  const w = world()
+  const guest = await openGuest(link(w))
+  await drive(w.clock, guest.signIn({ code: "expired", name: "phone" }))
+  await guest.forget({ onlyIfUnpaired: true })
+  assert.equal(guest.pinned, false)
+  assert.equal(await snapshot(guest.slot, guest.origin), undefined)
+})
+
+test("Forget on a signed-out phone cannot erase a drop and pair the removed machine", async () => {
+  await deleteStorage()
+  const c = world()
+  const runnerId = crypto.randomUUID()
+  let a!: World
+  a = world({ clock: c.clock, pool: { runnerId, pins: () => ({
+    add: [{ runnerId, hostKey: a.hostPublicKey }], drop: [c.hostPublicKey],
+  }) } })
+  const guest = await openGuest(link(a))
+  await pair(a, guest)
+  const read = async () => (await snapshot(guest.slot, guest.origin))!.pins
+  const pins = await read()
+  assert.ok(pins.dropped.has(hostId(c.hostPublicKey)))
+  assert.equal(pins.live.get(hostId(a.hostPublicKey))?.runnerId, runnerId)
+  assert.deepEqual(await drive(a.clock, guest.signOut()), { told: true })
+  const removed = { kind: "pin-mismatch", removed: true }
+  await assert.rejects(openGuest(link(c)), removed)
+  const held = await openGuest({ slot: guest.slot, origin: guest.origin })
+  assert.equal(await held.device(), null)
+  assert.equal(await held.warning(), null)
+  await assert.rejects(held.forget({ onlyIfUnpaired: true }), { kind: "pin-mismatch" })
+  assert.deepEqual((await read()).dropped, pins.dropped)
+  await assert.rejects(openGuest(link(c)), removed)
+  assert.equal(c.relay.pairs.length, 0)
 })
 
 test("a fresh QR cannot overwrite a pending key reserved after opening the link", async () => {

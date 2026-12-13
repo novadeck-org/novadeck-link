@@ -182,8 +182,11 @@ live pins before dialing. A dropped machine cannot be selected again.
 After an expired first code, the provisional key may be replaced by a new link.
 The new candidate is unpinned and needs a fresh tap. The transaction verifies
 the same generation and absence of any device, then advances the generation.
-An admitted key instead requires explicit `forget({ onlyIfUnpaired: true })`
-for this recovery. A racing device reservation stops that operation.
+A mismatch involving a dropped key sets `LinkError.removed` to true.
+The loader offers Forget only for a provisional pin without a device,
+drops or an outstanding warning. `forget({ onlyIfUnpaired: true })` checks
+all those conditions under the write lock. Sign-out never makes a named pin
+provisional again.
 
 The pin is written by the library only after a Noise handshake with the candidate key succeeds
 against this slot and origin. A failed knock or handshake leaves the pin as it was.
@@ -276,7 +279,11 @@ export type Waits = {
 }
 export type PrepareState = "connecting" | "waiting" | "ready"
 
-export class LinkError extends Error { readonly kind: LinkErrorKind; readonly ending: Ending | undefined }
+export class LinkError extends Error {
+  readonly removed?: true
+  readonly kind: LinkErrorKind
+  readonly ending: Ending | undefined
+}
 export type LinkErrorKind = "pin-mismatch" | "unpaired" | "storage" | "aborted" | "ended" | "handshake" | "bad-link" | "protocol" | "retired" | "unresolved" | "host-refused" | "discovery" | "update-relay"
 
 export type Device = {

@@ -200,12 +200,15 @@ export const retryProblem = (kind: string, retry: Action) => {
 }
 
 export const wrongPin = async (client: import("./client-api.ts").GuestModule, slot: string,
-  retry: Action, failed: (error: unknown) => void) => {
+  retry: Action, failed: (error: unknown) => void, removed = false) => {
+  if (removed) return show({ id: "wrong-computer", title: "This computer was removed from your Novadeck",
+    lines: ["Make a new QR code on a computer that’s still in your Novadeck."] })
   try {
     const guest = await client.openGuest({ slot })
     const held = await guest.device()
     const actions: Action[] = [retry]
-    if (!held && !await guest.warning()) actions.push({
+    const hosts = held ? [] : await guest.hosts()
+    if (hosts.length === 1 && hosts[0]?.runnerId === null && !await guest.warning()) actions.push({
       label: "Forget this phone’s pairing",
       run: () => { void guest.forget({ onlyIfUnpaired: true }).then(() => location.replace("/"), failed) },
     })

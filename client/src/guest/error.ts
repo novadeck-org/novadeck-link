@@ -6,6 +6,8 @@ export type LinkErrorKind = "pin-mismatch" | "unpaired" | "storage" | "aborted" 
 export class LinkError extends Error {
   override name = "LinkError"
   readonly kind: LinkErrorKind
+  /** The link names a machine this phone has seen removed. */
+  declare readonly removed?: true
   readonly ending: Ending | undefined
   constructor(kind: LinkErrorKind, ending?: Ending) {
     super(ending ? `${kind}: ${ending.code} ${ending.reason}` : kind)

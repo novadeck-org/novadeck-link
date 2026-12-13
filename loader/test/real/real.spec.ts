@@ -344,7 +344,7 @@ test("an old pin and a QR for the same slot with another host key: refused, pin 
   await expectApp(page)
 })
 
-test("a second tab can retry after sign-out, then forget a leftover pin on mismatch", async ({ page, context }) => {
+test("a second tab can retry after sign-out but cannot forget an admitted pin on mismatch", async ({ page, context }) => {
   await follow(page, host.invite().link)
   await expectApp(page)
   // Hold discovery after the guest has written its sign-out fence and taken the lock.
@@ -374,9 +374,28 @@ test("a second tab can retry after sign-out, then forget a leftover pin on misma
   await expect(screen(other)).toHaveAttribute("data-screen", "scan")
   await other.goto(`${host.origin}/#t1.${b64u(generateHostKey().publicKey)}.${host.invite().code}`)
   await expect(screen(other)).toHaveAttribute("data-screen", "wrong-computer")
-  await other.getByRole("button", { name: "Forget this phone’s pairing" }).click()
-  await expect(screen(other)).toHaveAttribute("data-screen", "scan")
-  expect(await kept(other)).toEqual({ devices: [], pins: 0 })
+  await expect(other.getByRole("button", { name: "Forget this phone’s pairing" })).toHaveCount(0)
+  expect(await kept(other)).toEqual({ devices: [], pins: 1 })
+})
+
+test("a removed machine’s QR cannot reset the signed-out phone", async ({ page }) => {
+  const dropped = generateHostKey().publicKey
+  const issuer = await startHost({ relay: `http://localhost:${relay.port}`, pool: true,
+    originOf: (slot: string) => `http://${slot}.localhost:${relay.port}`, build: appBuild("pooled") })
+  try {
+    issuer.state.drop = [dropped]
+    await follow(page, issuer.invite().link)
+    await expectApp(page, "pooled")
+    expect(await page.evaluate(async (slot: string) => {
+      const path = "/client.js"
+      const guest = await (await import(path)).openGuest({ slot })
+      return guest.signOut()
+    }, issuer.slot)).toEqual({ told: true })
+    await page.goto(`${issuer.origin}/#t1.${b64u(dropped)}.${issuer.invite().code}`)
+    await expect(screen(page)).toContainText("This computer was removed from your Novadeck")
+    await expect(page.getByRole("button", { name: "Forget this phone’s pairing" })).toHaveCount(0)
+    expect(await kept(page)).toEqual({ devices: [], pins: 1 })
+  } finally { await issuer.stop() }
 })
 
 test("a noncanonical host key never reaches the relay or the storage recovery screen", async ({ page }) => {
