@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The host against a hand-driven guest that breaks the rules on purpose.
+import "./node-page.ts"
 import assert from "node:assert/strict"
 import { test } from "node:test"
 

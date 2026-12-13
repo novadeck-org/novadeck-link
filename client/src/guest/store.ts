@@ -6,8 +6,6 @@ export const databaseName = "novadeck-link"
 /** The schema version of client.js's own database. */
 export const schemaVersion = 2
 
-export type PinRecord = { readonly slot: string; readonly hostKey: Uint8Array; readonly pinnedAt: number }
-
 export type DeviceRecord = {
   readonly id: string
   readonly origin: string
@@ -19,15 +17,6 @@ export type DeviceRecord = {
   readonly privateKey: CryptoKey
   /** SHA-256 of the code a pending key was made for (so a retry of the same code reuses it). */
   readonly codeHash?: Uint8Array
-}
-
-export interface GuestStorage {
-  getPin(slot: string): Promise<PinRecord | undefined>
-  setPin(record: PinRecord): Promise<void>
-  deletePin(slot: string): Promise<void>
-  devices(origin: string): Promise<DeviceRecord[]>
-  putDevice(record: DeviceRecord): Promise<void>
-  deleteDevice(id: string): Promise<void>
 }
 
 export const request = <T>(req: IDBRequest<T>): Promise<T> =>
@@ -91,20 +80,6 @@ export const run = async <T>(
     }
   } finally {
     db.close()
-  }
-}
-
-/** In-memory store for protocol simulations only. */
-export const memoryStorage = (): GuestStorage => {
-  const pins = new Map<string, PinRecord>()
-  const devices = new Map<string, DeviceRecord>()
-  return {
-    getPin: async (slot) => pins.get(slot),
-    setPin: async (record) => void pins.set(record.slot, record),
-    deletePin: async (slot) => void pins.delete(slot),
-    devices: async (origin) => [...devices.values()].filter((d) => d.origin === origin),
-    putDevice: async (record) => void devices.set(record.id, record),
-    deleteDevice: async (id) => void devices.delete(id),
   }
 }
 

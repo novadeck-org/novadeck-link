@@ -231,7 +231,7 @@ export class Vault {
     }
   }
 
-  async remove(record: DeviceRow, reason: "revoked" | "unknown" | "refused" | "redemption" = "revoked"): Promise<void> {
+  async remove(record: DeviceRow, reason: "revoked" | "unknown" | "redemption" = "revoked"): Promise<void> {
     if (this.#signingOut) return
     const failure = await this.#with(async (tx, state) => {
       const current = state[record.state]
@@ -243,7 +243,6 @@ export class Vault {
         if ((reason === "unknown" && current.sent !== false) ||
             (reason === "redemption" && current.retried)) return "unresolved"
       }
-      if (reason === "refused") return "host-refused"
       await request(tx.objectStore("devices").delete(record.id))
       return null
     })

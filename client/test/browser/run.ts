@@ -62,6 +62,11 @@ try {
   const key = { isCryptoKey: true, type: "private", extractable: false, algorithm: "P-256", usages: ["sign"], exported: "refused", verifies: true }
 
   await run("clearOlderStore")
+  const signed = await run("signed") as { checked: boolean; fileBeforeHook: boolean; files: number; id: string }
+  assert.deepEqual({ ...signed, id: undefined }, { checked: true, fileBeforeHook: false, files: 2, id: undefined })
+  assert.match(signed.id, /^[0-9a-f]{64}$/)
+  console.log("ok signed: exact envelope bytes, awaited preflight and statement-derived build id")
+
   const paired = (await run("pair")) as { device: string; stored: string }
   assert.deepEqual(paired, { device: paired.device, wire: { ok: true }, pinned: true, stored: paired.device, state: "active", key })
   console.log("ok pair: device key non-extractable in IndexedDB, signs a proof the host verifies, pin written")
@@ -69,11 +74,6 @@ try {
   const reloaded = (await run("afterReload")) as Record<string, unknown>
   assert.deepEqual(reloaded, { ids: [paired.device], key, pinned: true, version: 2, expectedVersion: 2 })
   console.log("ok reload: the same key survives a reload and still signs")
-
-  const signed = await run("signed") as { checked: boolean; fileBeforeHook: boolean; files: number; id: string }
-  assert.deepEqual({ ...signed, id: undefined }, { checked: true, fileBeforeHook: false, files: 2, id: undefined })
-  assert.match(signed.id, /^[0-9a-f]{64}$/)
-  console.log("ok signed: exact envelope bytes, awaited preflight and statement-derived build id")
 
   const attemptId = await run("singletonWarning")
   const warning = { warnings: [attemptId], id: paired.device, state: "active" }

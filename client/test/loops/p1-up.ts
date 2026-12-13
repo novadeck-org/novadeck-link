@@ -8,7 +8,8 @@ import { createServer } from "node:net"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 
-import { memoryStorage, openTestGuest as openGuest } from "../../src/guest/engine.ts"
+import "../node-page.ts"
+import { openGuest } from "../../src/guest/index.ts"
 import { admissionHeader, createHost, generateHostKey, generateSlotKey, slotOf } from "../../src/host/index.ts"
 import { StubRunner } from "../fixture.ts"
 
@@ -40,15 +41,21 @@ try {
   const control = new WebSocket(`ws://${slot}.localhost:${port}/r1/host`, { headers: { "Novadeck-Tunnel-Admit": header } } as never)
   control.addEventListener("message", (e) => String(e.data).startsWith("open ") && host.open(String(e.data).slice(5)))
   await new Promise((r) => control.addEventListener("open", r, { once: true }))
-  const guest = await openGuest({ slot, origin, hostKey: hostKey.publicKey, storage: memoryStorage() })
+  const guest = await openGuest({ slot, origin, hostKey: hostKey.publicKey })
   runner.codes.add("c")
   await guest.signIn({ code: "c", name: "p1" })
   const w = await guest.connect()
   let got = 0
   let ended: unknown = null
   void w.ended.then((e) => (ended = e))
-  w.channel.listen((d) => typeof d === "string" && d.startsWith('{"got"') && got++)
+  const answer = Promise.withResolvers<void>()
+  w.channel.listen((d) => {
+    if (d === '{"ok":true}') answer.resolve()
+    else if (typeof d === "string" && d.startsWith('{"got"')) got++
+  })
   w.channel.send(JSON.stringify({ token: w.token }))
+  await answer.promise
+  await w.acceptWire({ channel: w.channel, deviceId: w.deviceId, runnerId })
   const start = performance.now()
   for (let i = 0; i < 640; i++) w.channel.send(new Uint8Array(192 * 1024))
   const marks: string[] = []

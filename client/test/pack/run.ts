@@ -156,7 +156,6 @@ const processes = new Set(redirects.map((line) => line.split(" ")[0])).size
 const targets = new Set(redirects.map((line) => line.split(" ")[1]))
 // The tests import host and guest (no test file imports the shared entry; steps 3 and 4 cover it).
 assert.deepEqual([...targets].sort(), [
-  "./node_modules/@novadeck/link-client/dist/guest/engine.js",
   "@novadeck/link-client/guest", "@novadeck/link-client/host",
 ], "host and guest were taken from the package")
 assert.ok(processes > 1, "the test files' own processes took the hook")

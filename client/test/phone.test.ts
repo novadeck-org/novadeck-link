@@ -59,7 +59,9 @@ test("an expired first QR can be replaced only while the pin is still provisiona
   await assert.rejects(next.forget({ onlyIfUnpaired: true }), { kind: "pin-mismatch" })
   await drive(b.clock, next.signOut())
   await assert.rejects(openGuest(link(a)), { kind: "pin-mismatch" })
-  await (await openGuest(link(b))).forget({ onlyIfUnpaired: true })
+  const saved = await openGuest(link(b))
+  await saved.forget({ onlyIfUnpaired: true })
+  assert.equal(saved.pinned, false)
   assert.equal((await openGuest(link(a))).pinned, false)
 })
 

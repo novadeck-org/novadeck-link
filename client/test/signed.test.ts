@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import "./node-page.ts"
 import assert from "node:assert/strict"
 import { readFile } from "node:fs/promises"
 import { test } from "node:test"
@@ -6,7 +7,7 @@ import { sha256 } from "@noble/hashes/sha2.js"
 import { hex, utf8 } from "../src/bytes.ts"
 import { decodeSigned, encodeSigned } from "../src/signed.ts"
 import { apiVersion } from "../src/guest/index.ts"
-import { LinkError } from "../src/guest/engine.ts"
+import { LinkError } from "../src/guest/index.ts"
 import { drive, pair, world } from "./fixture.ts"
 
 const vector = async () => {

@@ -101,6 +101,7 @@ const phases = {
       if (!checked) fileBeforeHook = true
       return w.runner.files.get(path)
     }
+    await deleteStorage()
     const { guest } = await w.guest()
     await pair(w, guest)
     const build = await drive(w.clock, guest.fetchBuild({ onManifest: async envelope => {

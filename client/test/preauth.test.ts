@@ -2,6 +2,7 @@
 // What a guest that hasn't authenticated can make the host do (security review 12-09, finding 1):
 // anyone with the host key gets this far, so each connection gets one attempt, a few places, and
 // short deadlines.
+import "./node-page.ts"
 import assert from "node:assert/strict"
 import { test } from "node:test"
 

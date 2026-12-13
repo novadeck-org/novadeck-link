@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Memory a peer can make an end spend before its checks run (security review 12-09, finding 6).
+import "./node-page.ts"
 import assert from "node:assert/strict"
 import { test } from "node:test"
 

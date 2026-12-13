@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import "./node-page.ts"
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { x25519 } from "@noble/curves/ed25519.js"
