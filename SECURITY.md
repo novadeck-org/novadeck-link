@@ -47,6 +47,13 @@ from the relay.
 
 One origin serves the machines in a pool. See `PRIVACY.md` for what the relay sees.
 
+The phone shell trusts the pool's live main frame to report a move or
+revocation. The guest sends that report only after the pinned host
+authenticates it and the active device key has been removed. The shell
+cannot independently verify what a modified page claims. A page can ask
+native to show Unpair. Only native confirmation opens the dedicated view
+that authorizes the loader's sign-out flow. See [the phone messages](loader/README.md#pair-and-unpair-in-the-phone-app).
+
 ## Running your own relay
 
 - **Keep two headers out of every log:** `Novadeck-Tunnel-Admit` carries the owner-mode secret, and

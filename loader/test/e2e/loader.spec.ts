@@ -126,6 +126,26 @@ test("clears the fragment at once", async ({ page }) => {
   await expectApp(page)
 })
 
+test("waiting for a build without a cache names the sole pinned machine as text", async ({ page }) => {
+  await pairA(page)
+  await page.evaluate(async () => {
+    for (const name of await caches.keys()) await caches.delete(name)
+  })
+  stub.state.hostHere = false
+  await page.goto(stub.origin(slotA) + "/?name=Impostor")
+  await expect(screen(page)).toHaveAttribute("data-screen", "waiting")
+  await expect(screen(page)).toContainText("Open Novadeck on Studio <em>Mac</em> to reach it.")
+  await expect(screen(page).locator("em")).toHaveCount(0)
+  await expect(screen(page)).not.toContainText("Impostor")
+  stub.state.close = { code: 4000, reason: "offline", advice: "offline" }
+  await expect(screen(page)).toHaveAttribute("data-screen", "computer-offline")
+  await expect(screen(page)).toContainText("Open Novadeck on Studio <em>Mac</em> to reach it.")
+  stub.state.hostHere = true
+  stub.state.close = undefined
+  await page.getByRole("button", { name: "Try again" }).click()
+  await expectApp(page)
+})
+
 test("a spent code asks for a new one", async ({ page }) => {
   await follow(page, linkFor(stub.origin(slotA), hostKeyA, "SPENTCODE0000000"))
   await expect(screen(page)).toHaveAttribute("data-screen", "scan")
@@ -290,7 +310,7 @@ test("a build that lost a kept file isn't offered with the computer away: the lo
   stub.state.hostHere = false
   await page.goto(`${stub.origin(slotA)}/`)
   await page.waitForTimeout(9000)
-  await expect(screen(page)).toHaveAttribute("data-screen", "loading")
+  await expect(screen(page)).toHaveAttribute("data-screen", "waiting")
   stub.state.hostHere = true
   await expectApp(page, "build-1")
 })
@@ -329,7 +349,7 @@ test("with the computer away, a changed build isn't opened: the loader waits for
   await page.waitForURL(`${stub.origin(slotA)}/`)
   // Past the 8 s a cached build is waited for: there's none to fall back on any more.
   await page.waitForTimeout(9000)
-  await expect(screen(page)).toHaveAttribute("data-screen", "loading")
+  await expect(screen(page)).toHaveAttribute("data-screen", "waiting")
   stub.state.hostHere = true
   await expectApp(page, "build-1")
 })
@@ -1258,7 +1278,7 @@ test.describe("single origin", () => {
     stub.state.requests = []
     await page.goto(`${stub.origin(null)}/`)
     await page.waitForTimeout(9000)
-    await expect(screen(page)).toHaveAttribute("data-screen", "loading")
+    await expect(screen(page)).toHaveAttribute("data-screen", "waiting")
     expect(stub.state.requests.filter((path) => path === "/").length).toBeLessThan(3)
   })
 

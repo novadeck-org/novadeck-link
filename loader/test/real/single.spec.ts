@@ -56,3 +56,31 @@ test("pairs with the bound computer, and is cleared when the relay is rebound", 
     await second.stop()
   }
 })
+
+test.describe("native shell on a single-origin relay", () => {
+  test.use({ userAgent: "NovadeckApp/1" })
+  test("authorized sign-out uses the bound slot", async ({ page }) => {
+    const single = await startRelay({ layout: "single", secret })
+    const url = "http://localhost:" + single.port
+    const host = await startHost({ relay: url, originOf: () => url, build: appBuild("single"), secret })
+    try {
+      await page.addInitScript(() => {
+        Object.assign(window, { novadeck: {
+          onmessage: null as null | ((event: MessageEvent) => void),
+          postMessage(text: string) {
+            document.documentElement.setAttribute("data-request", text)
+            this.onmessage?.(new MessageEvent("message", { data: text === "1 signOut" ? "1 authorized" : "1 ok" }))
+          },
+        } })
+      })
+      await follow(page, host.invite().link)
+      await expectApp(page, "single")
+      await page.goto(url + "/?signOut")
+      await expect(page.locator("html")).toHaveAttribute("data-request", "1 told")
+      expect([...host.state.devices.values()][0]).toMatchObject({ revoked: true })
+    } finally {
+      await host.stop()
+      await single.stop()
+    }
+  })
+})

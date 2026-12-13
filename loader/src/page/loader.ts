@@ -5,6 +5,7 @@
 // the app at `/app/`. It's also where the app comes back to for recovery and cleanup.
 import { readLink, readFragment, slotOfHost, type Pairing } from "../shared/link.ts"
 import { readVersion, type RelayVersion } from "../shared/version.ts"
+import { handler, inApp as isApp, requestPair } from "../../../client/src/guest/phone.ts"
 import { relayRoute } from "../../../client/src/discovery.ts"
 import type { WorkerState } from "../shared/worker-messages.ts"
 import { linkErrorOf, loadClient, type Ending, type Guest, type GuestModule } from "./client-api.ts"
@@ -28,7 +29,8 @@ type Where = {
 
 // Inside the Novadeck app, which says so in its user agent: the page is already where it should
 // be, so there's no browser to send the person to and no home screen to install to.
-const inApp = /(?:^|[\s;(])NovadeckApp\/1(?![\d])/.test(navigator.userAgent)
+const inApp = isApp()
+const signingOut = handler() && location.href === location.origin + "/?signOut"
 
 const triedKey = "nd-tried-app"
 const loadedKey = "nd-loaded"
@@ -72,7 +74,7 @@ const visit = (() => {
   // that one link, on that first load, in the app, isn't asked about twice. Any later navigation
   // carrying `?add` is asked, as is anything outside the app.
   const added = pairing !== undefined && query.has("add") && inApp && first
-  if (location.hash || location.search) history.replaceState(null, "", "/")
+  if (!signingOut && (location.hash || location.search)) history.replaceState(null, "", "/")
   return { from, pairing, added, resume }
 })()
 // Used once: the waiver is the first try's, not the page's.
@@ -82,7 +84,7 @@ const relayUpdate = () => show({ id: "relay-update", title: "This relay needs an
 const again = (label = "Try again"): Action => ({ label, run: () => void start(), primary: true })
 // Scanning starts over from the relay's `/version`, so a single-origin relay that now serves
 // another computer is seen (and cleaned up after) before the new QR code is read.
-const scanAnew: Action = { label: "Pair with a new QR code", run: () => void start({ scan: true }) }
+const scanAnew: Action = { label: "Pair with a new QR code", run: handler() ? requestPair : () => void start({ scan: true }) }
 
 const deviceName = (): string => {
   const agent = navigator.userAgent
@@ -134,6 +136,7 @@ const notChecked = () => recover(ui => ui.notChecked(again(), scanAnew))
 const showEnding = (where: Where, end: Ending | undefined, retry: Action, more: Action[] = []) =>
   recover(ui => ui.showEnding(where, end, retry, more))
 const showScanner = (where: Where, inApp: boolean, pair: (value: Pairing) => void, note?: string): void => {
+  if (handler()) return show({ id: "scan", title: "Pair this phone", lines: note ? [note] : [] })
   const pasted = element("textarea", { className: "paste" })
   pasted.placeholder = "Paste the pairing link here"
   pasted.rows = 3
@@ -332,13 +335,15 @@ const refresh = async (where: Where, client: GuestModule, guest: Guest, worker: 
   let away = false
   // With a build to fall back on, a computer that's away doesn't hold the app back: the app says
   // so itself, and this build is the one it runs.
+  let waiting = 0
   const leave = () => {
     if (fresh || !state.current || !fits(where, state)) return
     away = true
     aborter.abort()
   }
   const patience = setTimeout(leave, 8000)
-  show({ id: "loading", title: "Loading Novadeck…", busy: true })
+  const loading = () => show({ id: "loading", title: "Loading Novadeck…", busy: true })
+  loading()
   try {
     await install(
       worker,
@@ -355,7 +360,11 @@ const refresh = async (where: Where, client: GuestModule, guest: Guest, worker: 
             return have(file)
           },
           onState: (step) => {
-            if (step === "waiting") leave()
+            const token = ++waiting
+            if (step === "waiting") {
+              leave()
+              if (!away) recover(ui => void ui.waitForHost(guest, () => waiting === token))
+            } else if (step === "ready") loading()
           },
           onProgress: (done, total) => {
             clearTimeout(patience)
@@ -365,6 +374,7 @@ const refresh = async (where: Where, client: GuestModule, guest: Guest, worker: 
       { mode: where.mode, boundSlot: where.mode === "single" ? where.slot : null },
     )
   } catch (error) {
+    ++waiting
     clearTimeout(patience)
     // A worker update during the download can withdraw the previous build. Ask the
     // current worker before offering it or automatically opening it on a network failure.
@@ -388,7 +398,8 @@ const refresh = async (where: Where, client: GuestModule, guest: Guest, worker: 
     // Relay closes and local host refusals cannot clear a pool's keys.
     if (kind === "storage") return storageTrouble(kind, again())
     if (kind === "update-relay") return relayUpdate()
-    if (kind === "unpaired") return start()
+    // Keep the address stable while the native view handles the terminal report.
+    if (kind === "unpaired") return handler() ? scan(where, client, worker, state) : start()
     if (ending?.advice === "unpaired" || ending?.advice === "moved")
       return showEnding(where, ending, again(), [scanAnew])
     // The handshake with the key this phone pinned for the slot didn't check out: a relay changed
@@ -398,8 +409,10 @@ const refresh = async (where: Where, client: GuestModule, guest: Guest, worker: 
     if ((away || kind === "aborted" || kind === "network" || kind === "discovery" || ["offline", "reconnect", "backoff", "paused"].includes(ending?.advice ?? "")) && await canOpenLast())
       return goApp()
     if (["pin-mismatch", "host-refused", "unresolved", "protocol", "discovery"].includes(kind)) return problem(kind, again())
+    if (ending?.advice === "offline") return recover(ui => void ui.offline(guest, again(), where, ending))
     return showEnding(where, ending, again())
   }
+  ++waiting
   clearTimeout(patience)
   goApp()
 }
@@ -555,4 +568,10 @@ addEventListener("hashchange", () => {
   if (readFragment(location.hash)) location.reload()
 })
 
-void start()
+if (signingOut) {
+  show({ id: "sign-out", title: "Signing out…", busy: true })
+  const path = "/loader/sign-out.js"
+  void import(path).then(module => module.signOut()).catch(() => {
+    show({ id: "sign-out-failed", title: "Couldn’t confirm sign-out", actions: [{ label: "Back to Novadeck", href: "/" }] })
+  })
+} else void start()

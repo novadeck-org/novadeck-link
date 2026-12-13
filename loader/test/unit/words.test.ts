@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, it } from "vitest"
+import { reach } from "../../src/page/recovery.ts"
 import { buildWords, cameraWords, closeDetail, rejectedWords, signInWords, storageTitle, storageWords, wordsAreFixed } from "../../src/page/words.ts"
 
 describe("whose words a refusal shows", () => {
@@ -74,4 +75,15 @@ describe("the small print under an ending", () => {
   it("shows the reason as it came only where the relay opens any build", () => {
     expect(closeDetail({ code: 4008, reason: "call 555-0100 now" }, false)).toBe("4008 call 555-0100 now")
   })
+})
+
+it("never guesses a machine name for an ambiguous, missing or unreadable target", async () => {
+  const named = { name: "Studio", runnerId: "runner" }
+  const unknown = { runnerId: null }
+  const generic = "Open Novadeck on one of your machines to reach it."
+  for (const hosts of [[], [unknown], [named, unknown], [named, { ...named, runnerId: "other" }]]) {
+    expect(await reach({ hosts: async () => hosts })).toBe(generic)
+  }
+  expect(await reach({ hosts: async () => { throw new Error("storage") } })).toBe(generic)
+  expect(await reach({ hosts: async () => [named] })).toBe("Open Novadeck on Studio to reach it.")
 })

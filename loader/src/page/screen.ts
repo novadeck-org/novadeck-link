@@ -3,6 +3,8 @@
 // only, so nothing from a link or the computer is ever read as markup. They're drawn as the
 // Novadeck app's own sign-in screen is (loader.css): a busy screen runs its line under the words.
 
+import { handler, requestPair, requestUnpair } from "../../../client/src/guest/phone.ts"
+
 export type Action =
   | { readonly label: string; readonly run: () => void; readonly primary?: boolean }
   | { readonly label: string; readonly href: string; readonly primary?: boolean }
@@ -41,6 +43,11 @@ export const show = (screen: Screen): void => {
     wait.setAttribute("role", "progressbar")
     wait.setAttribute("aria-label", screen.title)
   }
+  const actions = [...(screen.actions ?? [])]
+  if ((!screen.busy || screen.id === "waiting") && handler() && location.search !== "?signOut") {
+    if (!actions.some(action => "run" in action && action.run === requestPair)) actions.push({ label: "Pair", run: requestPair })
+    actions.push({ label: "Unpair", run: requestUnpair })
+  }
   main.replaceChildren(
     element("h1", { textContent: screen.title }),
     ...(screen.lines ?? []).map((line) => element("p", { textContent: line })),
@@ -49,7 +56,7 @@ export const show = (screen: Screen): void => {
     element(
       "div",
       { className: "actions" },
-      (screen.actions ?? []).map((action) => {
+      actions.map((action) => {
         if ("href" in action) {
           const link = element("a", { className: action.primary ? "button primary" : "button", textContent: action.label })
           link.href = action.href

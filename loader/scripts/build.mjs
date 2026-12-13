@@ -170,7 +170,10 @@ const main = async () => {
     "permissions-policy": "camera=(self), microphone=(), geolocation=()",
     ...fresh,
   })
-  put("/loader/loader.css", named(await readFile(join(root, "static/loader.css")), fonts), { "content-type": types.css, ...fresh })
+  const css = await esbuild.transform(await readFile(join(root, "static/loader.css"), "utf8"), {
+    loader: "css", minifyWhitespace: true, legalComments: "inline",
+  })
+  put("/loader/loader.css", named(Buffer.from(css.code), fonts), { "content-type": types.css, ...fresh })
   for (const { path, bytes } of fonts.values())
     put(`/loader/fonts/${path}`, bytes, { "content-type": types.woff2, "cache-control": "public, max-age=31536000, immutable" })
   put("/loader/icon.svg", await readFile(join(root, "static/icon.svg")), { "content-type": types.svg, ...fresh })
@@ -179,6 +182,7 @@ const main = async () => {
   put("/loader/scheme.js", await bundle(join(root, "src/page/scheme-boot.ts"), { format: "iife" }), { "content-type": types.js, ...fresh })
   put("/loader/qr.js", await bundle(join(root, "src/page/qr.ts")), { "content-type": types.js, ...fresh })
   put("/loader/recovery.js", await bundle(join(root, "src/page/recovery.ts")), { "content-type": types.js, ...fresh })
+  put("/loader/sign-out.js", await bundle(join(root, "src/page/sign-out.ts")), { "content-type": types.js, ...fresh })
   put("/loader/rebind.js", await bundle(join(root, "src/page/rebind.ts")), { "content-type": types.js, ...fresh })
   const lazy = {
     name: "guest-failover",
