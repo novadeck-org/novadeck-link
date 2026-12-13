@@ -3,6 +3,7 @@
 // relay's counters on any relay close. `node test/loops/m5.ts <runs> <dump file>`.
 import { appendFileSync } from "node:fs"
 
+import { resetPhone } from "../node-page.ts"
 import { pair, wire, world } from "../fixture.ts"
 import { kbit } from "../sim.ts"
 
@@ -10,6 +11,7 @@ const runs = Number(process.argv[2] ?? 50)
 const dump = process.argv[3] ?? "m5-dump.jsonl"
 let failures = 0
 for (let run = 0; run < runs; run++) {
+  resetPhone()
   const w = world({ uplink: kbit(1000), downlink: kbit(1000) })
   const { guest } = await w.guest()
   await pair(w, guest)

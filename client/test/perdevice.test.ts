@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // One device can't hold every pair with bootstrap connections (security review 12-09, finding 7).
+import { newPhone } from "./node-page.ts"
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
@@ -9,10 +10,11 @@ test("a device's fifth bound bootstrap connection closes its oldest; its wire co
   const w = world()
   const { guest } = await w.guest()
   await pair(w, guest)
-  const { guest: other } = await w.guest()
-  await pair(w, other)
+  const phone = newPhone()
+  const { guest: other } = await phone(() => w.guest())
+  await phone(() => pair(w, other))
   const { c } = await wire(w, guest)
-  const theirs = await drive(w.clock, other.bootstrap())
+  const theirs = await drive(w.clock, phone(() => other.bootstrap()))
   const sessions = []
   for (let i = 0; i < 5; i++) sessions.push(await drive(w.clock, guest.bootstrap()))
   await w.clock.advance(500)

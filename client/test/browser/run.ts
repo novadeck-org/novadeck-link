@@ -35,7 +35,7 @@ const script = bundle.outputFiles[0]!.text
 if (project !== null) {
   assert.ok(redirected > 0, "no import of a public entry was redirected to the package")
   const inputs = Object.keys(bundle.metafile.inputs)
-  const sources = inputs.filter((i) => /(^|\/)src\/(index|host\/index|guest\/index)\.ts$/.test(i))
+  const sources = inputs.filter((i) => /(^|\/)src\/(index|host\/index|guest\/(index|engine))\.ts$/.test(i))
   assert.deepEqual(sources, [], "the bundle still holds a public entry's source")
   assert.ok(inputs.some((i) => i.includes("node_modules/@novadeck/link-client/dist/guest/index.js")), "the bundle has the packed guest")
   console.log(`ok bundle: ${redirected} imports of the public entries come from ${project}`)
@@ -61,38 +61,50 @@ try {
   }
   const key = { isCryptoKey: true, type: "private", extractable: false, algorithm: "P-256", usages: ["sign"], exported: "refused", verifies: true }
 
-  const paired = (await run("pair")) as { device: string; stored: string }
-  assert.deepEqual(paired, { device: paired.device, wire: { ok: true }, pinned: true, stored: paired.device, state: "active", key })
-  console.log("ok pair: device key non-extractable in IndexedDB, signs a proof the host verifies, pin written")
-
-  const reloaded = (await run("afterReload")) as Record<string, unknown>
-  assert.deepEqual(reloaded, { ids: [paired.device], key, pinned: true, version: 1, expectedVersion: 1 })
-  console.log("ok reload: the same key survives a reload and still signs")
-
+  await run("clearOlderStore")
   const signed = await run("signed") as { checked: boolean; fileBeforeHook: boolean; files: number; id: string }
   assert.deepEqual({ ...signed, id: undefined }, { checked: true, fileBeforeHook: false, files: 2, id: undefined })
   assert.match(signed.id, /^[0-9a-f]{64}$/)
   console.log("ok signed: exact envelope bytes, awaited preflight and statement-derived build id")
 
+  const paired = (await run("pair")) as { device: string; stored: string }
+  assert.deepEqual(paired, { device: paired.device, wire: { ok: true }, pinned: true, stored: paired.device, state: "active", key })
+  console.log("ok pair: device key non-extractable in IndexedDB, signs a proof the host verifies, pin written")
+
+  const reloaded = (await run("afterReload")) as Record<string, unknown>
+  assert.deepEqual(reloaded, { ids: [paired.device], key, pinned: true, version: 2, expectedVersion: 2 })
+  console.log("ok reload: the same key survives a reload and still signs")
+
   const attemptId = await run("singletonWarning")
-  const warning = { lastAttempt: { attemptId, outcome: "unconfirmed" }, id: paired.device, state: "active" }
-  assert.deepEqual(await run("warningAfterReload"), { version: 1, ...warning })
+  const warning = { warnings: [attemptId], id: paired.device, state: "active" }
+  assert.deepEqual(await run("warningAfterReload"), { version: 2, ...warning })
   const observer = await context.newPage()
   await observer.goto(page)
   await observer.evaluate(() => (globalThis as unknown as { linkCheck: (p: string) => void }).linkCheck("observe"))
   await tab.bringToFront()
-  const migration = await run("migratePins") as { version: number; issuer: string }
-  assert.equal(migration.version, 2)
-  assert.equal(migration.issuer, paired.device)
+  const update = await run("updatePins") as { version: number; issuer: string }
+  assert.equal(update.version, 2)
+  assert.equal(update.issuer, paired.device)
   await observer.waitForFunction(() => document.title === "observed 2")
   await observer.close()
   assert.deepEqual(await run("warningAfterReload"), { version: 2, ...warning })
   assert.equal(await run("dismissWarning"), true)
-  assert.deepEqual(await run("warningAfterReload"), { version: 2, ...warning, lastAttempt: undefined })
+  assert.deepEqual(await run("warningAfterReload"), { version: 2, ...warning, warnings: [] })
   console.log("ok pairing warning: preserved through singleton and multi-host reloads until explicit acknowledgement")
   assert.deepEqual(await run("reloadPins"), { id: paired.device, key, dropped: 2 })
   console.log("ok pins: blocked upgrade, competing transactions, removal, reload, atomic device promotion and corrupt row")
 
+  await run("startReader")
+  const second = await context.newPage()
+  await second.goto(page)
+  await second.evaluate(() => (globalThis as unknown as { linkCheck: (p: string) => Promise<void> }).linkCheck("dropFirst"))
+  await tab.evaluate(() => (globalThis as unknown as { linkCheck: (p: string) => Promise<void> }).linkCheck("finishReader"))
+  await second.close()
+  console.log("ok pool invalidation: another tab removed a live and prepared host, survivor retained")
+  await run("attempts")
+  console.log("ok attempts: replacement, interruption, two sign-out generations, crash cleanup")
+  await run("pool")
+  console.log("ok pool: r2 selection, r1 fallback, wire acceptance, refresh and moved")
   assert.deepEqual(await run("wipe"), { left: [] })
   console.log("ok wipe: deleteStorage removes the database")
   assert.deepEqual(errors, [])

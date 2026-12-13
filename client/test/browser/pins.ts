@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { b64u, random } from "../../src/bytes.ts"
 import { acknowledgeAttempt, commitPins, confirmPin, PinError, readSlot, type PinSource } from "../../src/guest/pin-store.ts"
-import { databaseName, indexedDbStorage, request, run, type DeviceRecord } from "../../src/guest/store.ts"
+import { databaseName, request, run, type DeviceRecord } from "../../src/guest/store.ts"
 import { generateHostKey } from "../../src/host/index.ts"
 import { hostId } from "../../src/pins.ts"
 import { origin, slot } from "../fixture.ts"
@@ -22,27 +22,27 @@ const version = async () => (await indexedDB.databases()).find((d) => d.name ===
 const attemptId = b64u(new Uint8Array(16).fill(42))
 
 export const singletonWarning = async () => {
-  const storage = indexedDbStorage()
-  const [device] = await storage.devices(origin)
-  const old = (await storage.getPin(slot))!
-  const seed = (lastAttempt: unknown) => run(["pins"], "readwrite", tx =>
-    request(tx.objectStore("pins").put({ ...old, lastAttempt })))
-  for (const bad of [null, { attemptId, outcome: "unknown" }, { attemptId: "short", outcome: "denied" }, { attemptId, outcome: "denied", extra: true }]) {
+  const [device] = await rows()
+  const old = (await readSlot(slot))!
+  const firstPin = old.live.values().next().value!
+  const seed = (warnings: unknown) => run(["pins"], "readwrite", tx =>
+    request(tx.objectStore("pins").put({ ...old, warnings })))
+  for (const bad of [null, {}, ["short"], [attemptId, attemptId]]) {
     await seed(bad)
     await rejected(readSlot(slot), "storage")
   }
-  await seed({ attemptId, outcome: "unconfirmed" })
+  await seed([attemptId])
   const initialized = (await readSlot(slot))!
-  if ((await readSlot(slot))?.lastAttempt?.attemptId !== attemptId) throw new Error("lost warning on generation initialization")
-  const self = { hostKey: old.hostKey, runnerId: uuid(1) }
-  await commitPins({ slot, origin, generation: initialized.generation, hostKey: old.hostKey, device: device! }, { add: [self], drop: [] })
+  if ((await readSlot(slot))?.warnings?.[0] !== attemptId) throw new Error("lost warning on generation initialization")
+  const self = { hostKey: firstPin.hostKey, runnerId: firstPin.runnerId! }
+  await commitPins({ slot, origin, generation: initialized.generation, hostKey: firstPin.hostKey, device: device! }, { add: [self], drop: [] })
   return attemptId
 }
 
 export const warningAfterReload = async () => {
   const pins = (await readSlot(slot))!
   const [device] = await rows()
-  return { version: await version(), lastAttempt: pins.lastAttempt, id: device?.id, state: device?.state }
+  return { version: await version(), warnings: pins.warnings, id: device?.id, state: device?.state }
 }
 
 export const dismissWarning = async () => {
@@ -52,11 +52,11 @@ export const dismissWarning = async () => {
   return acknowledgeAttempt(slot, generation, attemptId)
 }
 
-export const migratePins = async () => {
-  const storage = indexedDbStorage()
-  const [device] = await storage.devices(origin)
-  const old = (await storage.getPin(slot))!
-  const a = { hostKey: old.hostKey, runnerId: uuid(1) }
+export const updatePins = async () => {
+  const [device] = await rows()
+  const old = (await readSlot(slot))!
+  const firstPin = old.live.values().next().value!
+  const a = { hostKey: firstPin.hostKey, runnerId: firstPin.runnerId! }
   const b = { hostKey: generateHostKey().publicKey, runnerId: uuid(2) }
   const c = { hostKey: generateHostKey().publicKey, runnerId: uuid(3) }
   const [first, second] = await Promise.all([readSlot(slot), readSlot(slot)])
@@ -71,19 +71,10 @@ export const migratePins = async () => {
     throw new PinError("storage")
   }), "storage")
   await commitPins(source, { add: [a], drop: [] })
-  if (await version() !== 1) throw new Error("singleton upgraded")
-  const held = await request(indexedDB.open(databaseName, 1))
-  try {
-    await rejected(commitPins(source, { add: [a, b], drop: [] }), "storage")
-  } finally {
-    held.close()
-  }
-  if ((await readSlot(slot))?.live.size !== 1 || await version() !== 1) throw new Error("late upgrade")
-  // The competing upgrade must reread the sender and include both views.
+  // Concurrent updates must reread the sender and include both views.
   await Promise.all([b, c].map(peer => commitPins(source, { add: [a, peer], drop: [] })))
   const all = (await readSlot(slot))!
   if (all.live.size !== 3 || all.generation !== source.generation) throw new Error("lost update")
-  if (await storage.getPin(slot).then(() => true, () => false)) throw new Error("legacy reader opened v2")
   await rejected(commitPins({ ...source, generation: b64u(random(16)) }, { add: [a], drop: [c.hostKey] }), "stale")
   await rejected(commitPins({ ...source, device: { ...device!, publicKey: new Uint8Array(65) } }, { add: [a], drop: [] }), "stale")
   await commitPins({ ...source, hostKey: b.hostKey }, { add: [b], drop: [a.hostKey] })
@@ -92,8 +83,8 @@ export const migratePins = async () => {
   return { version: await version(), issuer: device!.id }
 }
 
-const rows = async (): Promise<(DeviceRecord & { issuer: string })[]> =>
-  run(["devices"], "readonly", tx => request(tx.objectStore("devices").getAll()), {})
+export const rows = async (): Promise<(DeviceRecord & { issuer: string })[]> =>
+  run(["devices"], "readonly", tx => request(tx.objectStore("devices").getAll()))
 
 export const reloadPins = async () => {
   const after = (await readSlot(slot))!
@@ -106,7 +97,7 @@ export const reloadPins = async () => {
     ...device, attemptId, state: "pending", name: "replacement", origin, createdAt: Date.now(),
     issuer: hostId(self.hostKey), predecessor: { id: active.id, publicKey: active.publicKey },
   }
-  await run(["devices"], "readwrite", tx => request(tx.objectStore("devices").put(pending)), {})
+  await run(["devices"], "readwrite", tx => request(tx.objectStore("devices").put(pending)))
   const source = { slot, origin, generation: after.generation, hostKey: self.hostKey, device, attemptId }
   const view = { add: [{ ...self, runnerId: self.runnerId! }], drop: [generateHostKey().publicKey] }
   await rejected(commitPins({ ...source, attemptId: "superseded" }, view), "stale")
@@ -120,7 +111,23 @@ export const reloadPins = async () => {
   const corrupt = structuredClone(pins)
   corrupt.live.delete(hostId(self.hostKey))
   corrupt.live.set(active.issuer, self)
-  await run(["pins"], "readwrite", tx => request(tx.objectStore("pins").put(corrupt)), {})
+  await run(["pins"], "readwrite", tx => request(tx.objectStore("pins").put(corrupt)))
   await rejected(readSlot(slot), "storage")
   return { id: active.id, key: active, dropped: pins.dropped.size }
+}
+
+// A blocked upgrade must not clear a database after the phone has already
+// reported failure. A successful open discards both old stores atomically.
+export const clearOlderStore = async () => {
+  const opening = indexedDB.open(databaseName, 1)
+  opening.onupgradeneeded = () => {
+    opening.result.createObjectStore("pins").put("old pin", slot)
+    opening.result.createObjectStore("devices").put("old device", "phone")
+  }
+  const old = await request(opening)
+  try {
+    await rejected(readSlot(slot), "storage")
+    if (await request(old.transaction("pins").objectStore("pins").get(slot)) !== "old pin") throw new Error("cleared early")
+  } finally { old.close() }
+  if (await readSlot(slot) || (await rows()).length || await version() !== 2) throw new Error("retained old trust")
 }

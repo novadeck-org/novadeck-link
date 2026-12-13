@@ -7,7 +7,7 @@
 //  4. TypeScript resolves each entry's types, under `nodenext` and under `bundler`, with lib checks on.
 //  5. The client suite runs with the public entries taken from the installed package (hooks.ts).
 //  6. The browser check runs the same way, in Chromium: host and guest bundled from the package.
-//     Its IndexedDB store is still src's (entry.ts passes it in; the store isn't a public entry).
+//     The installed guest uses its own IndexedDB store. Fixtures inspect rows through src/.
 // Opens no port. The scratch folder is removed unless a step fails. With LINK_PACK_OUT set to a
 // folder, the tested tarball is copied there (the publish workflow attaches that file to the release).
 import assert from "node:assert/strict"
@@ -81,7 +81,7 @@ console.log("ok install: npm installed the tarball and its dependencies in a pro
 const expected = {
   "@novadeck/link-client": ["Close", "adviseClose", "b64u", "channelVersions", "deviceIdOf", "fromB64u", "oldestSafeVersion", "parseReason"],
   "@novadeck/link-client/host": ["Close", "admissionHeader", "adviseClose", "b64u", "bootstrapOps", "channelVersions", "createHost", "generateHostKey", "generateSlotKey", "knockOf", "oldestSafeVersion", "parseKeyToken", "slotOf", "wsDial"],
-  "@novadeck/link-client/guest": ["Close", "LinkError", "adviseClose", "apiVersion", "channelVersions", "deleteStorage", "memoryStorage", "openGuest", "stored"],
+  "@novadeck/link-client/guest": ["Close", "LinkError", "adviseClose", "apiVersion", "channelVersions", "deleteStorage", "openGuest", "stored"],
 }
 writeFileSync(join(project, "imports.mjs"), `
 import assert from "node:assert/strict"
@@ -103,13 +103,12 @@ console.log("ok node: each entry imports by name with exactly its exports; deep 
 writeFileSync(join(project, "consumer.ts"), `
 import { Close, adviseClose, b64u, type Ending } from "@novadeck/link-client"
 import { admissionHeader, bootstrapOps, createHost, generateHostKey, wsDial, type AdmissionOptions, type Host, type HostEvent, type HostOptions, type PinSet, type SignedBuild, type WsClass } from "@novadeck/link-client/host"
-import { LinkError, memoryStorage, openGuest, type Guest, type GuestOptions, type GuestStorage, type SignedEnvelope, type WebSocketLike, type WireConnection } from "@novadeck/link-client/guest"
+import { LinkError, openGuest, type Guest, type GuestOptions, type SignedEnvelope, type WebSocketLike, type WireConnection } from "@novadeck/link-client/guest"
 // @ts-expect-error: only the three entries are exported
 import "@novadeck/link-client/dist/noise.js"
 
 export const ending: Ending = adviseClose(Close.lost, "heartbeat", true)
 export const text: string = b64u(generateHostKey().publicKey)
-export const storage: GuestStorage = memoryStorage()
 export const supportsSigned: boolean = bootstrapOps.includes("page.signed")
 export const made = (options: HostOptions): Host => createHost(options)
 export const pooled = (options: HostOptions, runnerId: string, pins: (id: string) => PinSet) => {
@@ -121,6 +120,14 @@ export const pooled = (options: HostOptions, runnerId: string, pins: (id: string
 export const admit = (options: AdmissionOptions) => admissionHeader({ ...options, protocol: "r2" })
 export const dial = (ws: WsClass) => wsDial(ws)
 export const open = (options: GuestOptions): Promise<Guest> => openGuest(options)
+// The consumer surface omits simulator hooks on both the named type and the function.
+type PublicKeys = keyof GuestOptions | keyof Parameters<typeof openGuest>[0]
+type Simulation = "clock" | "webSocket" | "pace"
+export const publicOnly: Extract<PublicKeys, Simulation> extends never ? true : false = true
+export const accepted = async (guest: Guest, runnerId: string) => {
+  const { channel, deviceId, acceptWire } = await guest.connect()
+  await acceptWire({ channel, deviceId, runnerId })
+}
 export const signedBytes: SignedBuild = { statement: new Uint8Array(), manifest: new Uint8Array() }
 export const signedEnvelope: SignedEnvelope = { statement: "", manifest: "" }
 export const signedHandler: NonNullable<HostOptions["bootstrap"]["signed"]> = () => signedBytes
@@ -152,7 +159,9 @@ const redirects = readFileSync(join(project, "redirects.log"), "utf8").trim().sp
 const processes = new Set(redirects.map((line) => line.split(" ")[0])).size
 const targets = new Set(redirects.map((line) => line.split(" ")[1]))
 // The tests import host and guest (no test file imports the shared entry; steps 3 and 4 cover it).
-assert.deepEqual([...targets].sort(), ["@novadeck/link-client/guest", "@novadeck/link-client/host"], "host and guest were taken from the package")
+assert.deepEqual([...targets].sort(), [
+  "@novadeck/link-client/guest", "@novadeck/link-client/host",
+], "host and guest were taken from the package")
 assert.ok(processes > 1, "the test files' own processes took the hook")
 const testFiles = readdirSync(join(client, "test"), { recursive: true }).filter((f) => String(f).endsWith(".test.ts"))
 console.log(`ok suite: the client tests pass with the entries from the package (${processes} processes of ${testFiles.length} test files redirected)`)

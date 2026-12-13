@@ -3,13 +3,14 @@
 // fragment and clears it, checks the relay, registers the service worker for `/app/`, pairs this
 // browser through `/client.js`, fetches the computer's build into the worker's cache, and opens
 // the app at `/app/`. It's also where the app comes back to for recovery and cleanup.
-import { readFragment, readLink, slotOfHost, type Pairing } from "../shared/link.ts"
+import { readLink, readFragment, slotOfHost, type Pairing } from "../shared/link.ts"
 import { readVersion, type RelayVersion } from "../shared/version.ts"
+import { relayRoute } from "../../../client/src/discovery.ts"
 import type { WorkerState } from "../shared/worker-messages.ts"
-import { linkErrorOf, loadClient, settle, type Ending, type Guest, type GuestModule } from "./client-api.ts"
+import { linkErrorOf, loadClient, type Ending, type Guest, type GuestModule } from "./client-api.ts"
+import { holdsData } from "./storage.ts"
 import { element, progress, show, type Action } from "./screen.ts"
-import { deleteEverything, holdsData } from "./storage.ts"
-import { buildWords, cameraWords, closeDetail, rejectedWords, signInWords, storageTitle, storageWords, wordsAreFixed } from "./words.ts"
+import { cameraWords, wordsAreFixed } from "./words.ts"
 import { ask, BuildRefused, UpdateTimeout, ensureWorker, install, resumeTarget, statusOf } from "./worker.ts"
 
 // The address the phone shows, under the intro, as the app's sign-in screen names it.
@@ -77,6 +78,7 @@ const visit = (() => {
 // Used once: the waiver is the first try's, not the page's.
 let addWaiver = visit.added
 
+const relayUpdate = () => show({ id: "relay-update", title: "This relay needs an update" })
 const again = (label = "Try again"): Action => ({ label, run: () => void start(), primary: true })
 // Scanning starts over from the relay's `/version`, so a single-origin relay that now serves
 // another computer is seen (and cleaned up after) before the new QR code is read.
@@ -92,9 +94,6 @@ const deviceName = (): string => {
   const system = /Windows/.test(agent) ? "Windows" : /Mac OS X/.test(agent) ? "Mac" : /Linux/.test(agent) ? "Linux" : "a computer"
   return `${browser} on ${system}`
 }
-
-const linkFor = (pairing: Pairing | undefined): string =>
-  `${location.origin}/${pairing ? `#t1.${pairing.hostKey}.${pairing.code}` : ""}`
 
 const goApp = (): void => {
   try {
@@ -118,96 +117,23 @@ const workerDidntTakeOver = (): boolean => {
   }
 }
 
-const openInBrowser = (pairing: Pairing | undefined): void => {
-  // In the app there's no other browser to go to: its own view is the one that should have worked.
-  if (inApp)
-    return show({
-      id: "app-view",
-      title: "Novadeck can't open here",
-      lines: ["The app's view on this phone can't keep Novadeck's pages. Update the Novadeck app and this phone's system software, then try again."],
-      actions: [again()],
-    })
-  const link = linkFor(pairing)
-  const actions: Action[] = []
-  if (/Android/.test(navigator.userAgent)) {
-    const url = new URL(link)
-    actions.push({
-      label: "Open in Chrome",
-      href: `intent://${url.host}${url.pathname}${url.hash}#Intent;scheme=https;package=com.android.chrome;end`,
-      primary: true,
-    })
-  }
-  const box = element("input", { className: "link" })
-  box.readOnly = true
-  box.value = link
-  actions.push({
-    label: "Copy link",
-    run: () => {
-      box.select()
-      void navigator.clipboard?.writeText(link).catch(() => document.execCommand("copy"))
-    },
-    primary: actions.length === 0,
-  })
-  show({
-    id: "open-in-browser",
-    title: "Open this in your browser",
-    lines: [
-      "This app's built-in browser can't keep Novadeck on this phone.",
-      "Open the link in Chrome, Safari or another browser instead.",
-    ],
-    extra: box,
-    actions,
+const recover = (action: (ui: typeof import("./recovery.ts")) => void) => {
+  const run = started
+  const path = "/loader/recovery.js"
+  void import(path).then(ui => {
+    if (run === started) action(ui)
+  }, () => {
+    if (run === started) show({ id: "offline", title: "Can't reach the relay", actions: [again()] })
   })
 }
-
-const showEndingScreen = (ending: Ending | undefined, retry: Action, more: readonly Action[]): void => {
-  // The computer (signed, inside the channel) or the relay (refusing the knock) doesn't know this
-  // phone. Neither deletes anything here, and a new QR code is the way on.
-  const unknownPhone = (): void =>
-    show({
-      id: "unknown-phone",
-      title: "Your computer doesn't know this phone",
-      lines: ["Make a new QR code on your computer and scan it. Nothing was deleted on this phone."],
-      actions: [retry, ...more],
-    })
-  switch (ending?.advice) {
-    case "offline":
-      return show({ id: "computer-offline", title: "Your computer isn't connected", lines: ["Make sure Novadeck is running on it and it's awake."], actions: [retry] })
-    case "unpaired":
-      return unknownPhone()
-    case "paused":
-      return show({ id: "paused", title: "The relay is paused", lines: ["Try again in a few minutes."], actions: [retry] })
-    case "update-page":
-      return show({ id: "relay-update", title: "This relay needs an update", lines: ["Your computer's Novadeck is newer than this relay's page."] })
-    case "update-host":
-      return show({ id: "host-update", title: "Update Novadeck on your computer", lines: ["This relay's page is newer than the Novadeck on your computer."] })
-    case "too-many-tabs":
-      return show({ id: "too-many-tabs", title: "Too many Novadeck tabs are open on this phone", lines: ["Close one, then try again."], actions: [retry] })
-    case "not-this-relay":
-      // The relay refused this link's knock (`4002 unknown-phone`): its computer doesn't hold this
-      // key. That's the relay's word, not the computer's, so it isn't `unpaired` (client #29).
-      if (ending.reason.startsWith("unknown-phone")) return unknownPhone()
-      return ending.reason.startsWith("unconfigured")
-        ? show({ id: "unconfigured", title: "This relay isn't set up yet", lines: ["Finish setting it up, then try again."], actions: [retry] })
-        : show({ id: "not-this-relay", title: "This relay doesn't serve your computer", lines: ["Make a new QR code on your computer."], actions: [retry, ...more] })
-    case "retry-after": {
-      const asked = Math.ceil((ending.retryAfterMs ?? 10_000) / 1000)
-      const seconds = Number.isFinite(asked) ? Math.min(3600, Math.max(1, asked)) : 10
-      return show({ id: "limit", title: "Too much at once", lines: [`Try again in ${seconds} s.`], actions: [retry] })
-    }
-    default:
-      return show({ id: "lost", title: "The connection dropped", lines: ["Check this phone's internet connection."], actions: [retry] })
-  }
-}
-
-// The words, then the close code and reason in small print: on a phone, with no console, it's what
-// a person can read back to whoever helps them.
-const showEnding = (where: Where, ending: Ending | undefined, retry: Action, more: readonly Action[] = []): void => {
-  showEndingScreen(ending, retry, more)
-  if (ending) document.getElementById("main")?.append(element("p", { className: "detail", textContent: closeDetail(ending, where.fixedWords) }))
-}
-
-const scan = (where: Where, client: GuestModule, worker: ServiceWorker, state: WorkerState, note?: string): void => {
+const openInBrowser = (pairing?: Pairing) => recover(ui => ui.openInBrowser(pairing, inApp, again()))
+const problem = (kind: string, retry: Action) =>
+  kind === "storage" ? storageTrouble(kind, retry) : recover(ui => ui.retryProblem(kind, retry))
+const storageTrouble = (kind: string, retry?: Action) => recover(ui => ui.storageTrouble(inApp, kind, retry))
+const notChecked = () => recover(ui => ui.notChecked(again(), scanAnew))
+const showEnding = (where: Where, end: Ending | undefined, retry: Action, more: Action[] = []) =>
+  recover(ui => ui.showEnding(where, end, retry, more))
+const showScanner = (where: Where, inApp: boolean, pair: (value: Pairing) => void, note?: string): void => {
   const pasted = element("textarea", { className: "paste" })
   pasted.placeholder = "Paste the pairing link here"
   pasted.rows = 3
@@ -219,7 +145,7 @@ const scan = (where: Where, client: GuestModule, worker: ServiceWorker, state: W
     const read = readLink(text, location.origin)
     if (read.kind === "pairing") {
       scanning?.abort()
-      return void pair(where, client, worker, state, read.pairing)
+      return void pair(read.pairing)
     }
     message.textContent =
       read.kind === "elsewhere"
@@ -267,6 +193,28 @@ const scan = (where: Where, client: GuestModule, worker: ServiceWorker, state: W
   })
 }
 
+const scan = (where: Where, client: GuestModule, worker: ServiceWorker, state: WorkerState, note?: string) =>
+  showScanner(where, inApp, link => void pair(where, client, worker, state, link), note)
+
+const interrupted = async (guest: Guest, settleNow = true, scanning = false) => {
+  const failed = (error?: unknown) => problem(error ? linkErrorOf(error).kind : "storage", again())
+  try {
+    const warning = await guest.warning()
+    if (warning) {
+      recover(ui => ui.uncertain(warning.acknowledge, () => void start({ scan: scanning }), failed))
+      return true
+    }
+    const attempt = await guest.pendingAttempt()
+    if (!attempt) return false
+    const controller = settling = new AbortController()
+    recover(ui => void ui.resolveAttempt(guest, attempt, controller, (scan, denied) => {
+      if (scan || settleNow) visit.pairing = undefined
+      void start({ scan, denied })
+    }, failed, settleNow))
+    return true
+  } catch (error) { failed(error); return true }
+}
+
 /** An action that runs once, however often its button is tapped before the screen changes. */
 const once = (run: () => void): (() => void) => {
   let ran = false
@@ -291,12 +239,11 @@ const pair = async (where: Where, client: GuestModule, worker: ServiceWorker, st
     guest = await client.openGuest({ slot: where.slot, origin: location.origin, hostKey: pairing.hostKey })
   } catch (error) {
     const { kind } = linkErrorOf(error)
-    if (kind === "pin-mismatch")
-      return show({
-        id: "wrong-computer",
-        title: "This link is for a different computer",
-        lines: ["This phone is already paired with another computer at this address, so the link was refused. Nothing was changed."],
-      })
+    if (kind === "update-relay") return relayUpdate()
+    if (kind === "bad-link") return scan(where, client, worker, state, "This pairing link is invalid. Make a new QR code on your computer.")
+    if (kind === "pin-mismatch") return recover(ui => void ui.wrongPin(client, where.slot, retry,
+      error => problem(linkErrorOf(error).kind, retry), linkErrorOf(error).removed))
+    if (kind === "unresolved") return problem(kind, retry)
     // A store that can't be read isn't a slot this phone doesn't know, nor one it does: nothing is
     // sent on a guess either way.
     return storageTrouble(kind, retry)
@@ -317,6 +264,7 @@ const pair = async (where: Where, client: GuestModule, worker: ServiceWorker, st
       // the same code and a second key.
       actions: [{ label: "Connect", primary: true, run: once(() => void pair(where, client, worker, state, pairing, true)) }],
     })
+  if (await interrupted(guest)) return
   const aborter = new AbortController()
   const cancel: Action = { label: "Cancel", run: () => aborter.abort() }
   show({ id: "pairing", title: "Pairing…", busy: true, actions: [cancel] })
@@ -331,38 +279,19 @@ const pair = async (where: Where, client: GuestModule, worker: ServiceWorker, st
       })
     else if (step === "ready") show({ id: "pairing", title: "Pairing…", busy: true, actions: [cancel] })
   }
-  // A key from an earlier try that was never answered for: the computer may hold it, and a
-  // sign-in with a new code drops it unasked. So it's asked about first. Known, the phone is
-  // paired with no code spent. Not answered for, the try goes on, but whatever comes of it can't
-  // say this phone holds nothing the computer took.
-  let unsettled = false
-  let earlier
-  try {
-    earlier = await guest.device()
-  } catch {
-    return storageTrouble("storage", retry)
-  }
-  if (earlier?.state === "pending") {
-    const settled = await settle(guest, { signal: aborter.signal, onState })
-    if (aborter.signal.aborted) return scan(where, client, worker, state)
-    if (settled.outcome === "paired") {
-      mark("paired")
-      void navigator.storage?.persist?.().catch(() => false)
-      return refresh(where, client, guest, worker, state, true)
-    }
-    unsettled = settled.outcome !== "rejected"
-    show({ id: "pairing", title: "Pairing…", busy: true, actions: [cancel] })
-  }
   let result
   try {
     result = await guest.signIn({ code: pairing.code, name: deviceName(), signal: aborter.signal, onState })
   } catch (error) {
     const { kind, ending } = linkErrorOf(error)
+    if (kind === "update-relay") return relayUpdate()
     if (kind === "aborted") return scan(where, client, worker, state)
     if (kind === "pin-mismatch") return show({ id: "wrong-computer", title: "This link is for a different computer", lines: ["Nothing was changed."] })
     // The browser wouldn't keep what pairing needs. The client stops before the code is sent when
     // the computer's key can't be written, so the same link is still good.
     if (kind === "storage") return storageTrouble(kind, retry)
+    if (await interrupted(guest, false)) return
+    if (["discovery", "protocol", "host-refused", "unresolved"].includes(kind)) return problem(kind, retry)
     // The handshake with the link's key didn't check out, or the relay refused the link's knock
     // (`not-this-relay`, `unknown-phone`: the key isn't its computer's), or the computer refused
     // it: most likely a QR code from an earlier setup of the computer. Nothing was deleted; a pin
@@ -378,12 +307,11 @@ const pair = async (where: Where, client: GuestModule, worker: ServiceWorker, st
     // `known-key` isn't said to be the end: the computer said it holds the key, then that it
     // doesn't. Nor is a try that began with a key the computer never answered for.
     const kept = await guest.device().catch(() => undefined)
-    if (kept === null && !unsettled && result.reason !== "known-key") mark("unpaired")
+    if (kept === null && result.reason !== "known-key") mark("unpaired")
     else if (kept?.state === "active") mark("paired")
     // The computer's own words only where the relay's policy opens any build; else the loader's,
     // by the reason.
-    const words = result.reason === "refused" && !where.fixedWords && result.words ? result.words : signInWords(result.reason)
-    return scan(where, client, worker, state, `${words} Make a new QR code on your computer.`)
+    return recover(ui => ui.denied(where, result, note => scan(where, client, worker, state, note)))
   }
   mark("paired")
   // Asked once paired: browsers that grant it keep the device key through storage pressure.
@@ -453,53 +381,39 @@ const refresh = async (where: Where, client: GuestModule, guest: Guest, worker: 
     }
     if (error instanceof BuildRefused) {
       const last = await canOpenLast()
-      const words = where.fixedWords ? buildWords(error.code) : error.message
-      return show({
-        id: "build-refused",
-        title: "This build can't be opened",
-        lines: [words, ...(last ? ["The version you used last still works."] : [])],
-        actions: [...(last ? [{ label: "Open the last version", primary: true, run: goApp }] : []), { ...again(), primary: !last }],
-      })
+      return recover(ui => ui.buildRefused(where, error, last, again(), goApp))
     }
     const { kind, ending } = linkErrorOf(error)
-    // Nothing here deletes the device key or the pin, which can't be made again. A relay can end a
-    // connection with any code, so an ending isn't the computer's word; Try again asks the computer
-    // itself. Its refusal inside the channel (hello: `unknown` or `refused`) is, and the guest drops
-    // the key on that one, then says `unpaired`. The pin stays even then: a new host key always
-    // comes with a new slot, so this slot's key never changes.
+    // Only the guest can forget a device after an authenticated refusal.
+    // Relay closes and local host refusals cannot clear a pool's keys.
+    if (kind === "storage") return storageTrouble(kind, again())
+    if (kind === "update-relay") return relayUpdate()
     if (kind === "unpaired") return start()
-    if (ending?.advice === "unpaired")
+    if (ending?.advice === "unpaired" || ending?.advice === "moved")
       return showEnding(where, ending, again(), [scanAnew])
     // The handshake with the key this phone pinned for the slot didn't check out: a relay changed
     // a byte, or the computer couldn't read it. A computer set up again, or another one, has
     // another slot, so this is never a reason to drop the pin: nothing changes.
     if (kind === "handshake") return notChecked()
-    if ((away || kind === "aborted" || kind === "network" || ["offline", "reconnect", "backoff", "paused"].includes(ending?.advice ?? "")) && await canOpenLast())
+    if ((away || kind === "aborted" || kind === "network" || kind === "discovery" || ["offline", "reconnect", "backoff", "paused"].includes(ending?.advice ?? "")) && await canOpenLast())
       return goApp()
+    if (["pin-mismatch", "host-refused", "unresolved", "protocol", "discovery"].includes(kind)) return problem(kind, again())
     return showEnding(where, ending, again())
   }
   clearTimeout(patience)
   goApp()
 }
 
-const notChecked = (): void =>
-  show({
-    id: "not-checked",
-    title: "Couldn't check the connection to your computer",
-    lines: [
-      "Nothing was opened, and nothing on this phone was changed.",
-      "If it keeps happening, the relay may be faulty or changing what it passes along. You can also make a new QR code on your computer.",
-    ],
-    actions: [again(), scanAnew],
-  })
-
-const storageTrouble = (kind: string, retry?: Action): void =>
-  show({
-    id: "storage",
-    title: storageTitle(inApp),
-    lines: [storageWords(kind, inApp), ...(inApp ? [] : ["Open the link in a normal browser window."])],
-    ...(retry ? { actions: [retry] } : {}),
-  })
+// Whether it's certain this browser holds nothing for `slot`: no pin and no device key. Only a
+// store that was read says so; one that can't be read, or a client that can't say, doesn't.
+const holdsNothing = async (client: GuestModule, slot: string): Promise<boolean> => {
+  try {
+    const held = await client.stored({ slot, origin: location.origin })
+    return held !== undefined && !held.pinned && held.device === null
+  } catch {
+    return false
+  }
+}
 
 // Whether this phone holds a pin for `slot`: a guest opens without a link's key only then. A
 // storage that can't be read counts as pinned, so it's never wiped on a guess; the guest says so.
@@ -512,22 +426,11 @@ const pinned = async (client: GuestModule, slot: string): Promise<boolean> => {
   }
 }
 
-// Whether it's certain this browser holds nothing for `slot`: no pin and no device key. Only a
-// store that was read says so; one that can't be read, or a client that can't say, doesn't.
-const holdsNothing = async (client: GuestModule, slot: string): Promise<boolean> => {
-  try {
-    const held = await client.stored?.({ slot, origin: location.origin })
-    return held !== undefined && !held.pinned && held.device === null
-  } catch {
-    return false
-  }
-}
-
 let started = 0
 // The wait of a run that's settling a pending key: a newer run lets go of it.
 let settling: AbortController | undefined
 
-export const start = async (options: { readonly scan?: boolean } = {}): Promise<void> => {
+export const start = async (options: { readonly scan?: boolean; denied?: string } = {}): Promise<void> => {
   const run = ++started
   settling?.abort()
   settling = undefined
@@ -536,15 +439,18 @@ export const start = async (options: { readonly scan?: boolean } = {}): Promise<
   show({ id: "checking", title: "Connecting to the relay…", busy: true })
   let version: RelayVersion | undefined
   try {
-    const answer = await fetch("/version", { cache: "no-store" })
-    version = answer.ok ? readVersion(await answer.json()) : undefined
+    const answer = await fetch("/version", { cache: "no-store", mode: "same-origin", redirect: "error" })
+    const facts = await answer.json()
+    const route = relayRoute(answer.status, facts)
+    if (route && "error" in route && run === started) return relayUpdate()
+    version = route ? readVersion(facts) : undefined
   } catch {
     version = undefined
   }
   if (run !== started) return
   if (!version) {
     addEventListener("online", () => void start(), { once: true })
-    return show({ id: "offline", title: "Can't reach the relay", lines: ["Check this phone's internet connection."], actions: [again()] })
+    return show({ id: "offline", title: "Couldn’t verify this relay’s settings", lines: ["Check the relay address and this phone’s internet connection."], actions: [again()] })
   }
   if (!version.configured) return show({ id: "unconfigured", title: "This relay isn't set up yet", lines: ["Finish setting it up, then try again."], actions: [again()] })
   if (version.drained) return show({ id: "paused", title: "The relay is paused", lines: ["Try again in a few minutes."], actions: [again()] })
@@ -593,15 +499,15 @@ export const start = async (options: { readonly scan?: boolean } = {}): Promise<
   // Never keyed on a marker kept on the origin, which the old computer's build can rewrite; a pin
   // for the new slot needs the new computer's key, from its QR code.
   let cleared = false
-  if (mode === "single" && (await holdsData(state.current)) && !(await pinned(client, slot))) {
-    cleared = true
-    // Said only when it takes a while: an origin left with an empty database (an earlier visit
-    // that didn't pair) clears at once.
-    const saying = setTimeout(() => show({ id: "clearing", title: "Clearing the old computer's data…", busy: true }), 400)
-    await deleteEverything(() =>
-      show({ id: "close-tabs", title: "Close other Novadeck tabs", busy: true, lines: ["This relay now serves another computer. Close Novadeck's other tabs on this phone so this one can clear the old computer's data."] }),
-    )
-    clearTimeout(saying)
+  if (mode === "single" && await holdsData(state.current) && !await pinned(client, slot)) {
+    const path = "/loader/rebind.js"
+    try {
+      const module: typeof import("./rebind.ts") = await import(path)
+      await module.rebind()
+      cleared = true
+    } catch { return storageTrouble("storage", again()) }
+  }
+  if (cleared) {
     await ask(worker, { type: "forget" }, 10_000).catch(() => undefined)
     state = await statusOf(worker)
   }
@@ -616,6 +522,7 @@ export const start = async (options: { readonly scan?: boolean } = {}): Promise<
     guest = await client.openGuest({ slot, origin: location.origin })
   } catch (error) {
     const { kind } = linkErrorOf(error)
+    if (kind === "update-relay") return relayUpdate()
     if (kind === "unpaired") {
       // Opened with no link, and nothing here to go by: no invite ever reached a computer. Not
       // when this visit just cleared the origin on the relay's word that it serves another
@@ -625,64 +532,20 @@ export const start = async (options: { readonly scan?: boolean } = {}): Promise<
       if (nothing) mark("unpaired")
       return scan(where, client, worker, state)
     }
-    return storageTrouble(kind, again())
+    return kind === "unresolved" ? problem(kind, again()) : storageTrouble(kind, again())
   }
+  if (await interrupted(guest, true, !!options.scan)) return
   let device
   try {
     device = await guest.device()
-  } catch {
-    return storageTrouble("storage", again())
+  } catch (error) {
+    return problem(linkErrorOf(error).kind, again())
   }
-  // A sign-in whose answer never came (a closed page, a dropped connection): the computer says
-  // whether it holds this key, with no second code. Not when the person asked to pair anew.
-  if (device?.state === "pending" && !options.scan) {
-    // The relay holds a knock for a computer that's away, for minutes: the page says so, and
-    // pairing anew is one tap away, which lets go of the wait.
-    const aborter = new AbortController()
-    settling = aborter
-    const settled = await settle(guest, {
-      signal: aborter.signal,
-      onState: (step) => {
-        if (step === "waiting" && run === started && !aborter.signal.aborted)
-          show({
-            id: "waiting",
-            title: "Waiting for your computer",
-            busy: true,
-            lines: ["It isn't connected to the relay right now. Make sure Novadeck is running on it and it's awake.", "This page keeps waiting."],
-            actions: [{ label: scanAnew.label, run: () => (aborter.abort(), void start({ scan: true })) }],
-          })
-      },
-    })
-    if (aborter.signal.aborted || run !== started) return
-    switch (settled.outcome) {
-      case "paired":
-        device = settled.device
-        break
-      case "rejected": {
-        // The computer's own answer: it doesn't take this key, which is dropped. `unpaired` only
-        // if that leaves nothing: a key from before a pairing again is still the phone's.
-        const kept = await guest.device().catch(() => undefined)
-        if (kept?.state === "active") {
-          device = kept
-          break
-        }
-        if (kept === null) mark("unpaired")
-        return scan(where, client, worker, state, `${rejectedWords(settled.reason)} Make a new QR code on your computer.`)
-      }
-      case "pending":
-        // Not reached: the key is kept, and Try again, or the next visit, asks once more.
-        return showEnding(where, settled.ending, again(), [scanAnew])
-      case "error":
-        if (settled.kind === "storage") return storageTrouble("storage", again())
-        if (settled.kind === "handshake") return notChecked()
-        if (settled.kind === "unpaired") {
-          device = null
-          break
-        }
-        return showEnding(where, settled.ending, again(), [scanAnew])
-    }
+  if (!device && options.denied) {
+    mark("unpaired")
+    return scan(where, client, worker, state, options.denied)
   }
-  if (device?.state === "active") mark("paired")
+  if (device?.state === "active" && !options.scan) mark("paired")
   if (device?.state !== "active" || options.scan) return scan(where, client, worker, state)
   return refresh(where, client, guest, worker, state, false)
 }

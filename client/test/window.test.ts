@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Design §8, "the heartbeat and the window": the window half, and the link tests (§2).
+import "./node-page.ts"
 import assert from "node:assert/strict"
 import { test } from "node:test"
 

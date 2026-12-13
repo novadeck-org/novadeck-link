@@ -131,13 +131,22 @@ export const install = async (
   // A file is reused only when the current build's cache holds it with the hash the computer's
   // manifest gives; any other is fetched again, so a changed file can't carry into a new build.
   const old = state.current ? await caches.open(buildCache(state.current)) : undefined
-  let proof: { id: string | null; signed: SignedEnvelope | null } | undefined
-  const build = await fetchBuild((file) => holds(old, file), async signed => {
-    const reply = await ask(worker, { type: "preflight", signed })
+  let proof: { id: string | null; signed: SignedEnvelope | null; registration: ServiceWorkerRegistration; active: ServiceWorker } | undefined
+  const build = await fetchBuild(async file => {
+    const kept = await holds(old, file)
+    if (!proof || proof.registration.active !== proof.active) throw new BuildRefused("The worker changed.")
+    return kept
+  }, async signed => {
+    proof = undefined
+    const registration = await navigator.serviceWorker.getRegistration("/app/")
+    const active = registration?.active
+    if (!active || active.scriptURL !== worker.scriptURL) throw new BuildRefused("The worker is unavailable.")
+    const reply = await ask(active, { type: "preflight", signed })
+    if (registration.active !== active) throw new BuildRefused("The worker changed.")
     if (reply.type !== "ok" || (signed === null ? reply.id !== null : !reply.id)) {
       throw new BuildRefused("The worker refused this build.", reply.type === "refused" && reply.reason === "policy" ? "policy" : "invalid")
     }
-    proof = { id: reply.id, signed }
+    proof = { id: reply.id, signed, registration, active }
   })
   if (!proof) throw new BuildRefused("The client skipped the build check.")
   const manifest = readManifest(build.manifest)
@@ -169,8 +178,8 @@ export const install = async (
   }
   const registration = await navigator.serviceWorker.getRegistration("/app/")
   const active = registration?.active
-  if (!active) throw new BuildRefused("The worker is unavailable.")
+  if (!active || active.scriptURL !== worker.scriptURL) throw new BuildRefused("The worker is unavailable.")
   const reply = await ask(active, { type: "activate", id, manifest: build.manifest, ...(proof.signed && { signed: proof.signed }), ...where })
-  if (reply.type !== "activated" || reply.id !== id) throw new BuildRefused("The service worker refused it.", reply.type === "refused" && reply.reason === "policy" ? "policy" : "invalid")
+  if (registration.active !== active || reply.type !== "activated" || reply.id !== id) throw new BuildRefused("The service worker refused it.", reply.type === "refused" && reply.reason === "policy" ? "policy" : "invalid")
   return id
 }

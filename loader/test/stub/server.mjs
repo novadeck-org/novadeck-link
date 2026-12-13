@@ -130,7 +130,7 @@ export const startStub = async () => {
         return
       }
       return json(res, 200, {
-        relay: "stub",
+        relay: "novadeck-link",
         commit: "stub",
         protocols: ["r1"],
         channels: state.channels ?? loader.channelVersions,

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import "./node-page.ts"
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { x25519 } from "@noble/curves/ed25519.js"
@@ -86,20 +87,20 @@ const poolWorld = () => {
   return { w, self, calls, pool, set: (next: PinSet) => { view = next } }
 }
 
-test("the shipped guest offers only channel 1 and pairs with a pool host without requesting pins", async () => {
+test("the guest offers only channel 2 and receives the initial pins", async () => {
   const { w, calls } = poolWorld()
   const { guest } = await w.guest()
   const device = await pair(w, guest)
   const offer = w.relay.pairs[0]!.guest.sentLog.find((message) => message instanceof Uint8Array)
   assert.ok(offer)
-  assert.deepEqual(decodeOffer(offer), [1])
+  assert.deepEqual(decodeOffer(offer), [2])
   assert.equal(device.state, "active")
   assert.ok(w.runner.devices.has(device.id))
-  assert.deepEqual(calls, [])
+  assert.deepEqual(calls, [device.id])
 })
 
 test("channel 2 is opt-in at both ends, and no guest can send pins", async () => {
-  assert.equal((await provenRawGuest(world(), { versions })).version, 1)
+  assert.equal((await provenRawGuest(world({ pool: false }), { versions })).version, 1)
   const { w, calls } = poolWorld()
   const old = await provenRawGuest(w)
   w.host.refreshPins()

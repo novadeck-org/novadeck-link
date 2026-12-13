@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Design §8, "the heartbeat and the window": the heartbeat half.
+import "./node-page.ts"
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { Bytes } from "../src/bytes.ts"
 import { encodeMode, type Frame } from "../src/frames.ts"
-import { memoryStorage } from "../src/guest/index.ts"
 import { drive, pair, wire, world } from "./fixture.ts"
 import { newKey, provenRawGuest, rawGuest, type RawGuest } from "./raw.ts"
 import { ClockView, flush, type VirtualClock } from "./sim.ts"
@@ -134,9 +134,9 @@ test("a nonce answered two ticks after it was sent is kept", async () => {
 
 test("two healthy tabs sharing a key, across ticks; four tabs plus a fifth refused with device-limit", async () => {
   const w = world()
-  const storage = memoryStorage()
-  const tabs = await Promise.all([1, 2, 3, 4, 5].map(() => w.guest({ storage })))
-  await pair(w, tabs[0]!.guest)
+  const first = await w.guest()
+  await pair(w, first.guest)
+  const tabs = [first, ...await Promise.all([2, 3, 4, 5].map(() => w.guest()))]
   const a = await wire(w, tabs[0]!.guest)
   const b = await wire(w, tabs[1]!.guest)
   await w.clock.advance(5 * 60_000)
@@ -276,9 +276,9 @@ test("a bootstrap session held open beats like a wire connection: nonces answere
 
 test("bootstrap connections don't count toward a device's four: with four tabs wired, a fifth still fetches the build", async () => {
   const w = world()
-  const storage = memoryStorage()
-  const tabs = await Promise.all([1, 2, 3, 4, 5].map(() => w.guest({ storage })))
-  await pair(w, tabs[0]!.guest)
+  const first = await w.guest()
+  await pair(w, first.guest)
+  const tabs = [first, ...await Promise.all([2, 3, 4, 5].map(() => w.guest()))]
   for (const t of tabs.slice(0, 4)) await wire(w, t.guest)
   assert.equal(w.host.count.wire, 4)
   const build = await drive(w.clock, tabs[4]!.guest.fetchBuild())

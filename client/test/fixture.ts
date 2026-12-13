@@ -4,7 +4,10 @@
 import { sha256 } from "@noble/hashes/sha2.js"
 
 import { b64u, hex, utf8 } from "../src/bytes.ts"
-import { openGuest, memoryStorage, type Guest, type GuestOptions, type GuestStorage } from "../src/guest/index.ts"
+import { openGuest, type Guest } from "../src/guest/index.ts"
+import type { GuestOptions } from "../src/guest/engine.ts"
+import { request, run, type DeviceRecord } from "../src/guest/store.ts"
+import { encodeOffer } from "../src/negotiate.ts"
 import {
   createHost,
   generateHostKey,
@@ -152,7 +155,11 @@ export class StubRunner {
   }
 }
 
+export const devices = (origin: string): Promise<DeviceRecord[]> =>
+  run(["devices"], "readonly", tx => request(tx.objectStore("devices").index("origin").getAll(origin)))
+
 export type World = {
+  readonly runnerId: string
   readonly clock: VirtualClock
   readonly relay: SimRelay
   readonly host: Host
@@ -160,11 +167,11 @@ export type World = {
   readonly runner: StubRunner
   readonly hostPublicKey: Uint8Array
   readonly events: HostEvent[]
-  guest(options?: Partial<GuestOptions> & { storage?: GuestStorage; view?: ClockView }): Promise<{ guest: Guest; view: ClockView; storage: GuestStorage }>
+  guest(options?: Partial<GuestOptions> & { versions?: number[]; view?: ClockView }): Promise<{ guest: Guest; view: ClockView }>
 }
 
-export const world = (options: { pool?: HostOptions["pool"]; uplink?: LinkSpec; downlink?: LinkSpec; limits?: Partial<RelayLimits>; maxSend?: number; aggregateBudget?: number; hostOrigin?: string } = {}): World => {
-  const clock = new VirtualClock()
+export const world = (options: { clock?: VirtualClock; pool?: HostOptions["pool"] | false; uplink?: LinkSpec; downlink?: LinkSpec; limits?: Partial<RelayLimits>; maxSend?: number; aggregateBudget?: number; hostOrigin?: string } = {}): World => {
+  const clock = options.clock ?? new VirtualClock()
   const relay = new SimRelay(clock, options.limits)
   if (options.uplink) relay.uplink = options.uplink
   if (options.downlink) relay.downlink = options.downlink
@@ -173,9 +180,10 @@ export const world = (options: { pool?: HostOptions["pool"]; uplink?: LinkSpec; 
   const runner = new StubRunner()
   const hostClock = new ClockView(clock)
   const events: HostEvent[] = []
+  const runnerId = crypto.randomUUID()
   const host = createHost({
     hostKey,
-    ...(options.pool && { pool: options.pool }),
+    ...(options.pool !== false && { pool: options.pool ?? { runnerId, pins: () => ({ add: [{ runnerId, hostKey: hostKey.publicKey }], drop: [] }) } }),
     slot,
     origin: options.hostOrigin ?? origin,
     dataUrl: `wss://${slot}.novadeck.link/r1/data`,
@@ -200,31 +208,44 @@ export const world = (options: { pool?: HostOptions["pool"]; uplink?: LinkSpec; 
     hostClock,
     runner,
     hostPublicKey: hostKey.publicKey,
+    runnerId,
     events,
     guest: async (o = {}) => {
-      const storage = o.storage ?? memoryStorage()
+      globalThis.fetch = async () => Response.json({
+        relay: "novadeck-link", configured: true, drained: false, layout: "wildcard",
+        channels: [2], protocols: ["r1"], ...relay.limits,
+      })
       const view = o.view ?? new ClockView(clock)
-      const guest = await openGuest({
+      const options: GuestOptions = {
         slot,
         origin,
         hostKey: hostKey.publicKey,
-        storage,
         clock: view,
         pace: { rate: relay.limits.rate, burst: relay.limits.burst },
         webSocket: (url) => {
           const socket = relay.guestSocket(url)
           socket.view = view
+          if (o.versions) {
+            // Simulate an incompatible offer at the wire, without a test
+            // bypass for the guest's channel floor.
+            const send = socket.send.bind(socket)
+            socket.send = data => {
+              if (typeof data === "string") return send(data)
+              socket.send = send
+              send(encodeOffer(o.versions!))
+            }
+          }
           return socket
         },
         ...o,
-      })
-      return { guest, view, storage }
+      }
+      return { guest: await openGuest(options), view }
     },
   }
 }
 
 /** Sign a guest in with a fresh code. */
-export const pair = async (w: World, guest: Guest, code = `code-${Math.random()}`) => {
+export const pair = async (w: World, guest: Pick<Guest, "signIn">, code = `code-${Math.random()}`) => {
   w.runner.codes.add(code)
   const result = await drive(w.clock, guest.signIn({ code, name: "phone" }))
   if (!result.ok) throw new Error(`sign-in failed: ${JSON.stringify(result)}`)
@@ -232,11 +253,13 @@ export const pair = async (w: World, guest: Guest, code = `code-${Math.random()}
 }
 
 /** Connect in wire mode and pass the stub runner's handshake. */
-export const wire = async (w: World, guest: Guest) => {
+export const wire = async (w: World, guest: Pick<Guest, "connect">) => {
   const c = await drive(w.clock, guest.connect())
   const received: unknown[] = []
-  c.channel.listen((d) => received.push(d))
+  const answer = Promise.withResolvers<unknown>()
+  c.channel.listen((d) => { received.push(d); answer.resolve(d) })
   c.channel.send(JSON.stringify({ token: c.token }))
-  await w.clock.advance(200)
+  const reply = await drive(w.clock, Promise.race([answer.promise, c.ended]))
+  if (reply === '{"ok":true}') await c.acceptWire({ channel: c.channel, deviceId: c.deviceId, runnerId: w.runnerId })
   return { c, received }
 }

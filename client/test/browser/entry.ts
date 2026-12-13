@@ -2,12 +2,18 @@
 // Runs in Chromium (bundled by run.ts): the device key in real IndexedDB and WebCrypto, with the
 // simulated relay and host inside the page.
 import { p256 } from "@noble/curves/nist.js"
+import { trackStorage } from "../idb-clock.ts"
 
 import { utf8 } from "../../src/bytes.ts"
-import { deleteStorage, indexedDbStorage, databaseName, schemaVersion } from "../../src/guest/store.ts"
-import { drive, origin, pair, slot, wire, world } from "../fixture.ts"
-import { dismissWarning, migratePins, reloadPins, singletonWarning, warningAfterReload } from "./pins.ts"
+import { deleteStorage, databaseName, schemaVersion } from "../../src/guest/store.ts"
+import { drive, pair, slot, world } from "../fixture.ts"
+import { dismissWarning, updatePins, reloadPins, singletonWarning, warningAfterReload, rows, clearOlderStore } from "./pins.ts"
+import { openGuest } from "../../src/guest/index.ts"
 import { onPinsChanged, readSlot } from "../../src/guest/pin-store.ts"
+import { attempts, dropFirst, finishReader, startReader, link } from "./reader.ts"
+import { pool } from "./pool.ts"
+
+trackStorage()
 
 const describeKey = async (record: { privateKey: CryptoKey; publicKey: Uint8Array }) => {
   const k = record.privateKey
@@ -30,6 +36,8 @@ const describeKey = async (record: { privateKey: CryptoKey; publicKey: Uint8Arra
 }
 
 const phases = {
+  pool,
+  attempts, startReader, dropFirst, finishReader,
   singletonWarning,
   warningAfterReload,
   dismissWarning,
@@ -43,7 +51,7 @@ const phases = {
       })
     })
   },
-  migratePins,
+  updatePins, clearOlderStore,
   async reloadPins() {
     const result = await reloadPins()
     return { ...result, key: await describeKey(result.key) }
@@ -51,30 +59,33 @@ const phases = {
   async pair() {
     await deleteStorage()
     const w = world()
-    const storage = indexedDbStorage()
-    const { guest } = await w.guest({ storage })
+    const guest = await openGuest(link(w))
     const device = await pair(w, guest)
-    // A second guest on the same database, as a reload would make: it proves with the stored key.
-    const again = await w.guest({ storage })
-    const { received } = await wire(w, again.guest)
-    const [record] = await storage.devices(origin)
+    const again = await openGuest(link(w))
+    const connection = await drive(w.clock, again.connect())
+    const reply = new Promise(resolve => connection.channel.listen(resolve))
+    connection.channel.send(JSON.stringify({ token: connection.token }))
+    const answer = JSON.parse(await drive(w.clock, reply) as string)
+    const runnerId = (await again.hosts())[0]!.runnerId!
+    await connection.acceptWire({ channel: connection.channel, deviceId: device.id, runnerId })
+    connection.channel.close()
+    const [record] = await rows()
     return {
       device: device.id,
-      wire: JSON.parse(received[0] as string),
-      pinned: (await storage.getPin(slot)) !== undefined,
+      wire: answer,
+      pinned: (await readSlot(slot)) !== undefined,
       stored: record?.id,
       state: record?.state,
       key: record ? await describeKey(record) : null,
     }
   },
   async afterReload() {
-    const storage = indexedDbStorage()
-    const records = await storage.devices(origin)
+    const records = await rows()
     const databases = await indexedDB.databases()
     return {
       ids: records.map((r) => r.id),
       key: records[0] ? await describeKey(records[0]) : null,
-      pinned: (await storage.getPin(slot)) !== undefined,
+      pinned: (await readSlot(slot)) !== undefined,
       version: databases.find((d) => d.name === databaseName)?.version,
       expectedVersion: schemaVersion,
     }
@@ -90,6 +101,7 @@ const phases = {
       if (!checked) fileBeforeHook = true
       return w.runner.files.get(path)
     }
+    await deleteStorage()
     const { guest } = await w.guest()
     await pair(w, guest)
     const build = await drive(w.clock, guest.fetchBuild({ onManifest: async envelope => {

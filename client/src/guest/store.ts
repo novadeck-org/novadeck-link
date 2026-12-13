@@ -4,9 +4,7 @@
 
 export const databaseName = "novadeck-link"
 /** The schema version of client.js's own database. */
-export const schemaVersion = 1
-
-export type PinRecord = { readonly slot: string; readonly hostKey: Uint8Array; readonly pinnedAt: number }
+export const schemaVersion = 2
 
 export type DeviceRecord = {
   readonly id: string
@@ -21,37 +19,25 @@ export type DeviceRecord = {
   readonly codeHash?: Uint8Array
 }
 
-export interface GuestStorage {
-  getPin(slot: string): Promise<PinRecord | undefined>
-  setPin(record: PinRecord): Promise<void>
-  deletePin(slot: string): Promise<void>
-  devices(origin: string): Promise<DeviceRecord[]>
-  putDevice(record: DeviceRecord): Promise<void>
-  deleteDevice(id: string): Promise<void>
-}
-
 export const request = <T>(req: IDBRequest<T>): Promise<T> =>
   new Promise((resolve, reject) => {
     req.onsuccess = () => resolve(req.result)
     req.onerror = () => reject(req.error)
   })
 
-type Schema = { version?: number; upgrade?: (tx: IDBTransaction) => void }
-
-const open = (schema: Schema): Promise<IDBDatabase> =>
+const open = (): Promise<IDBDatabase> =>
   new Promise((resolve, reject) => {
-    const req = schema.version === undefined ? indexedDB.open(databaseName) : indexedDB.open(databaseName, schema.version)
+    const req = indexedDB.open(databaseName, schemaVersion)
     let blocked = false
-    req.onupgradeneeded = (event) => {
-      // A blocked request cannot be cancelled. Prevent a late upgrade after the caller failed.
-      if (blocked || (schema.upgrade && event.oldVersion !== 1)) return req.transaction!.abort()
+    req.onupgradeneeded = () => {
+      // The first open atomically discards any pre-pool phone store.
+      // Abort a previously blocked request even if it is unblocked later.
+      if (blocked) return req.transaction!.abort()
       const db = req.result
-      if (event.oldVersion < 1) {
-        db.createObjectStore("pins", { keyPath: "slot" })
-        const devices = db.createObjectStore("devices", { keyPath: "id" })
-        devices.createIndex("origin", "origin")
-      }
-      schema.upgrade?.(req.transaction!)
+      for (const name of Array.from(db.objectStoreNames)) db.deleteObjectStore(name)
+      db.createObjectStore("pins", { keyPath: "slot" })
+      const devices = db.createObjectStore("devices", { keyPath: "id" })
+      devices.createIndex("origin", "origin")
     }
     req.onsuccess = () => {
       const db = req.result
@@ -71,9 +57,8 @@ export const run = async <T>(
   stores: string[],
   mode: IDBTransactionMode,
   body: (tx: IDBTransaction) => Promise<T>,
-  schema: Schema = { version: schemaVersion },
 ): Promise<T> => {
-  const db = await open(schema)
+  const db = await open()
   try {
     // A write answers only once it's on disk ("strict"), not merely handed to the system, which is
     // all some engines promise by default: the pin and a pending key are written before a pairing
@@ -95,30 +80,6 @@ export const run = async <T>(
     }
   } finally {
     db.close()
-  }
-}
-
-export const indexedDbStorage = (): GuestStorage => ({
-  getPin: (slot) => run(["pins"], "readonly", (tx) => request(tx.objectStore("pins").get(slot)) as Promise<PinRecord | undefined>),
-  setPin: (record) => run(["pins"], "readwrite", async (tx) => void (await request(tx.objectStore("pins").put(record)))),
-  deletePin: (slot) => run(["pins"], "readwrite", async (tx) => void (await request(tx.objectStore("pins").delete(slot)))),
-  devices: (origin) =>
-    run(["devices"], "readonly", (tx) => request(tx.objectStore("devices").index("origin").getAll(origin)) as Promise<DeviceRecord[]>),
-  putDevice: (record) => run(["devices"], "readwrite", async (tx) => void (await request(tx.objectStore("devices").put(record)))),
-  deleteDevice: (id) => run(["devices"], "readwrite", async (tx) => void (await request(tx.objectStore("devices").delete(id)))),
-})
-
-/** For tests and pages without IndexedDB: nothing persists. */
-export const memoryStorage = (): GuestStorage => {
-  const pins = new Map<string, PinRecord>()
-  const devices = new Map<string, DeviceRecord>()
-  return {
-    getPin: async (slot) => pins.get(slot),
-    setPin: async (record) => void pins.set(record.slot, record),
-    deletePin: async (slot) => void pins.delete(slot),
-    devices: async (origin) => [...devices.values()].filter((d) => d.origin === origin),
-    putDevice: async (record) => void devices.set(record.id, record),
-    deleteDevice: async (id) => void devices.delete(id),
   }
 }
 

@@ -47,6 +47,7 @@
   "devDependencies": {
     "@types/node": "26.6.11",
     "esbuild": "0.28.2",
+    "fake-indexeddb": "6.2.9",
     "playwright": "1.65.0",
     "typescript": "7.0.2"
   }

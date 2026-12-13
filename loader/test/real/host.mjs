@@ -3,14 +3,14 @@
 // `backend/runner/src/tunnel/`, cut to the parts a pairing and a build fetch need. It keeps the
 // control socket to the relay (admission, ping, `open` → dial or `busy`), and answers bootstrap
 // with the channel library's host role: sign-in codes, devices, and a small app build.
-import { randomBytes } from "node:crypto"
+import { randomBytes, randomUUID } from "node:crypto"
 import { pathToFileURL } from "node:url"
 
 /**
  * Starts a host on the relay at `relay` (its http base, e.g. http://localhost:8787), for the
  * origin `originOf(slot)` gives. `build` is `{ manifest, files }` as test/stub/server.mjs makes.
  */
-export const startHost = async ({ relay, originOf, build, signed, secret, rebind, hostKey: givenHostKey, slotKey: givenSlotKey }) => {
+export const startHost = async ({ relay, originOf, build, signed, pool = true, protocol = "r1", secret, rebind, hostKey: givenHostKey, slotKey: givenSlotKey }) => {
   // LINK_CLIENT_HOST names the host role's entry when the package isn't in this workspace yet.
   const lib = await import(process.env.LINK_CLIENT_HOST ? pathToFileURL(process.env.LINK_CLIENT_HOST).href : "@novadeck/link-client/host")
   const slotKey = givenSlotKey ?? lib.generateSlotKey()
@@ -20,7 +20,7 @@ export const startHost = async ({ relay, originOf, build, signed, secret, rebind
   const ws = origin.replace(/^http/, "ws")
   // `loseAnswer`: the next sign-in is registered, and its answer never reaches the phone.
   // `dropHellos`: that many `hello`s end with their connection dropped, unanswered.
-  const state = { build, codes: new Set(), devices: new Map(), events: [], fileRequests: [], here: false, loseAnswer: false, dropHellos: 0 }
+  const state = { build, peers: [], drop: [], codes: new Set(), devices: new Map(), events: [], fileRequests: [], here: false, loseAnswer: false, dropHellos: 0 }
   // The connection drops before the answer is sent (4008, as a lost one reads), and the answer
   // never comes.
   const dropped = () => {
@@ -32,11 +32,13 @@ export const startHost = async ({ relay, originOf, build, signed, secret, rebind
   const version = await (await fetch(`${origin}/version`)).json()
   const offset = version.time - Date.now()
 
+  const runnerId = randomUUID()
   const host = lib.createHost({
+    ...(pool && { pool: { runnerId, pins: () => ({ add: [{ runnerId, hostKey: hostKey.publicKey }, ...state.peers], drop: state.drop }) } }),
     hostKey,
     slot,
     origin,
-    dataUrl: `${ws}/r1/data`,
+    dataUrl: `${ws}/${protocol}/data`,
     maxSend: 40 * 1024 * 1024,
     wire: (connection) => connection.close(1000, "no wire in the loader's tests"),
     onEvent: (event) => state.events.push(event),
@@ -48,7 +50,7 @@ export const startHost = async ({ relay, originOf, build, signed, secret, rebind
         }
         const device = state.devices.get(id)
         if (!device) return { refused: "unknown" }
-        if (device.revoked) return { refused: "refused", words: "This phone was removed." }
+        if (device.revoked) return pool ? { refused: "revoked" } : { refused: "refused", words: "This phone was removed." }
         return { publicKey: device.publicKey }
       },
       signIn: (request) => {
@@ -81,6 +83,7 @@ export const startHost = async ({ relay, originOf, build, signed, secret, rebind
   const connect = () =>
     new Promise((resolve, reject) => {
       const header = lib.admissionHeader({
+        protocol,
         slotKey,
         hostPublicKey: hostKey.publicKey,
         origin,
@@ -89,19 +92,21 @@ export const startHost = async ({ relay, originOf, build, signed, secret, rebind
         ...(secret ? { secret } : {}),
         ...(rebind ? { rebind } : {}),
       })
-      const socket = new WebSocket(`${ws}/r1/host`, { headers: { "Novadeck-Tunnel-Admit": header } })
+      const socket = new WebSocket(`${ws}/${protocol}/host`, { headers: { "Novadeck-Tunnel-Admit": header } })
       socket.addEventListener("open", () => {
         state.here = true
         pinger = setInterval(() => socket.send("ping"), 30_000)
-        resolve(socket)
+        if (protocol === "r1") resolve(socket)
       })
       socket.addEventListener("message", (event) => {
         if (typeof event.data !== "string") return
         const [word, token] = event.data.split(" ")
+        if (word === "admitted") resolve(socket)
         if (word === "open" && token && host.open(token) === "busy") socket.send(`busy ${token}`)
       })
       socket.addEventListener("error", () => reject(new Error("the relay refused the host")))
       socket.addEventListener("close", () => {
+        reject(new Error("the relay closed before admission"))
         state.here = false
         clearInterval(pinger)
       })
@@ -113,6 +118,7 @@ export const startHost = async ({ relay, originOf, build, signed, secret, rebind
     slot,
     origin,
     state,
+    runnerId, knock: lib.b64u(lib.knockOf(hostKey.publicKey)),
     hostKey: Buffer.from(hostKey.publicKey).toString("base64url"),
     keys: { slotKey, hostKey },
     /** A fresh sign-in code, and the link a QR code would carry. */

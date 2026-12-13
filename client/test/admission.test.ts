@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The admission header, slot and knock against contract 1's vectors (contract-tests/vectors/r1.json,
-// copied from the relay branch).
+// Check the client against both relay admission formats.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
@@ -18,10 +17,14 @@ test("slot and knock", () => {
   assert.equal(`knock ${b64u(knockOf(fromHex(v.hostPublicKey)))}`, v.knockMessage)
 })
 
-test("admission headers", () => {
+for (const protocol of ["r1", "r2"] as const) test(protocol + " admission headers", () => {
+  const v = JSON.parse(readFileSync(new URL(`../../contract-tests/vectors/${protocol}.json`, import.meta.url), "utf8"))
+  const verb = protocol === "r1" ? "knock" : "open"
+  assert.equal(verb + " " + b64u(knockOf(fromHex(v.hostPublicKey))), v.knockMessage)
   assert.ok(v.admissions.length >= 4)
   for (const a of v.admissions) {
     const header = admissionHeader({
+      protocol,
       slotKey: fromHex(v.slotKeySeed),
       hostPublicKey: fromHex(v.hostPublicKey),
       origin: a.origin,

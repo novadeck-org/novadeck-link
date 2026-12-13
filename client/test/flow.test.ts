@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import "./node-page.ts"
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import { b64u } from "../src/bytes.ts"
 import { generateHostKey, knockOf } from "../src/host/index.ts"
-import { drive, pair, wire, world } from "./fixture.ts"
+import { devices, drive, pair, wire, world } from "./fixture.ts"
 
 test("pair, connect in wire mode, talk, fetch the build, sign out", async () => {
   const w = world()
-  const { guest, storage } = await w.guest()
+  const { guest } = await w.guest()
   assert.equal(guest.pinned, false)
   const device = await pair(w, guest)
   assert.equal(device.state, "active")
@@ -31,10 +32,9 @@ test("pair, connect in wire mode, talk, fetch the build, sign out", async () => 
   const out = await drive(w.clock, guest.signOut())
   assert.equal(out.told, true)
   assert.deepEqual(w.runner.signOuts, [device.id])
-  assert.equal((await storage.devices(guest.origin)).length, 0)
+  assert.equal((await devices(guest.origin)).length, 0)
   const ending = await drive(w.clock, c.ended)
-  assert.equal(ending.code, 4002)
-  assert.equal(ending.advice, "unpaired")
+  assert.deepEqual([ending.code, ending.reason], [1000, "removed"])
 })
 
 test("signOut is told only once the computer signed the device out: its answer waits for it", async () => {
@@ -62,8 +62,8 @@ test("signOut is told only once the computer signed the device out: its answer w
   await drive(w.clock, out)
   assert.equal(told, true)
   assert.deepEqual(w.runner.signOuts, [device.id])
-  // The revocation closed the device's other connection, not the one that answered.
-  assert.equal((await drive(w.clock, c.ended)).code, 4002)
+  // The local generation fence closed the old wire before the network reply.
+  assert.equal((await drive(w.clock, c.ended)).reason, "removed")
 })
 
 test("signOut the computer failed to commit says it wasn't told, and the device stays", async () => {
@@ -114,14 +114,14 @@ test("a sign-out that failed after the device was revoked ends its connection al
 
 test("signOut against a computer rebound to a new key says it wasn't told (4002 at the knock isn't a sign-out)", async () => {
   const w = world()
-  const { guest, storage } = await w.guest()
+  const { guest } = await w.guest()
   const device = await pair(w, guest)
   w.relay.knock = b64u(knockOf(generateHostKey().publicKey))
   const out = await drive(w.clock, guest.signOut())
   assert.deepEqual(out, { told: false })
   assert.deepEqual(w.runner.signOuts, [], "the computer never heard it")
   assert.ok(w.runner.devices.has(device.id))
-  assert.equal((await storage.devices(guest.origin)).length, 0, "deleted here all the same")
+  assert.equal((await devices(guest.origin)).length, 0, "deleted here all the same")
 })
 
 test("signOut that meets the computer revoking the device: the 4002 revoked close says told", async () => {

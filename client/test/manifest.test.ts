@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Contract 2 §2.10 (draft 2): page.manifest's answer carries the manifest as its body, up to 4 MiB;
 // a real build's manifest is far over the 64 KiB a header may be.
+import "./node-page.ts"
 import assert from "node:assert/strict"
 import { test } from "node:test"
 

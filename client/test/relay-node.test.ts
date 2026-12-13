@@ -2,6 +2,7 @@
 // The endpoint relay side against the real Node relay (../node), in real time: the host role's
 // admission, `open`, data dial and `ready` parsing; the guest's knock; receipts and credit through
 // a real splice. The relay runs as a child process on a free port on ::1, stopped after.
+import "./node-page.ts"
 import assert from "node:assert/strict"
 import { spawn, type ChildProcess } from "node:child_process"
 import { existsSync, mkdtempSync } from "node:fs"
@@ -11,7 +12,7 @@ import { join } from "node:path"
 import { after, before, test } from "node:test"
 import { fileURLToPath } from "node:url"
 
-import { memoryStorage, openGuest, type Guest } from "../src/guest/index.ts"
+import { openGuest, type Guest } from "../src/guest/index.ts"
 import { admissionHeader, createHost, generateHostKey, generateSlotKey, slotOf, wsDial, type Host, type HostEvent, type WsClass } from "../src/host/index.ts"
 import { StubRunner } from "./fixture.ts"
 
@@ -83,7 +84,9 @@ const computer = async (options: { dial?: "ws" } = {}) => {
   const origin = `http://${slot}.localhost:${port}`
   const runner = new StubRunner()
   const events: HostEvent[] = []
+  const runnerId = crypto.randomUUID()
   const host: Host = createHost({
+    pool: { runnerId, pins: () => ({ add: [{ runnerId, hostKey: hostKey.publicKey }], drop: [] }) },
     hostKey,
     slot,
     origin,
@@ -116,8 +119,9 @@ const computer = async (options: { dial?: "ws" } = {}) => {
     control.addEventListener("open", () => resolve(), { once: true })
     control.addEventListener("close", (e) => reject(new Error(`control closed ${e.code} ${e.reason}`)), { once: true })
   })
-  const guest = (): Promise<Guest> => openGuest({ slot, origin, hostKey: hostKey.publicKey, storage: memoryStorage() })
+  const guest = (): Promise<Guest> => openGuest({ slot, origin, hostKey: hostKey.publicKey })
   return {
+    runnerId,
     slot,
     runner,
     host,
@@ -149,17 +153,20 @@ test("against the Node relay: sign in, wire, an 8 MiB download at the 2.5 MiB ca
     let bytes = 0
     let done!: () => void
     const all = new Promise<void>((resolve) => (done = resolve))
+    const accepted = Promise.withResolvers<void>()
     w.channel.listen((d) => {
-      if (typeof d === "string") got.push(JSON.parse(d))
+      if (typeof d === "string") { got.push(JSON.parse(d)); accepted.resolve() }
       else {
         bytes += (d as ArrayBuffer).byteLength
         if (bytes >= 8 * 1024 * 1024) done()
       }
     })
     w.channel.send(JSON.stringify({ token: w.token }))
+    await Promise.race([accepted.promise, w.ended])
+    assert.deepEqual(got[0], { ok: true })
+    await w.acceptWire({ channel: w.channel, deviceId: w.deviceId, runnerId: c.runnerId })
     w.channel.send("download 8388608")
     await Promise.race([all, new Promise((_, reject) => setTimeout(() => reject(new Error(`stuck at ${bytes}`)), 20_000))])
-    assert.deepEqual(got[0], { ok: true })
     assert.equal(bytes, 8 * 1024 * 1024)
     // Upload past several receipt boundaries: the guest's acks and the host's credit through the splice.
     for (let i = 0; i < 8; i++) w.channel.send(new Uint8Array(200 * 1024))
@@ -180,13 +187,35 @@ test("against the Node relay: sign in, wire, an 8 MiB download at the 2.5 MiB ca
   }
 })
 
-test("against the Node relay: a wrong host key in the link is refused at the knock (4002)", opts, async () => {
+test("against the Node relay: a wrong key is refused on r1 and waits only for that key on r2", opts, async (t) => {
   const c = await computer()
   try {
-    const wrong = await openGuest({ slot: c.slot, origin: `http://${c.slot}.localhost:${port}`, hostKey: generateHostKey().publicKey, storage: memoryStorage() })
-    const r = await wrong.signIn({ code: "x", name: "n" }).catch((e: unknown) => e)
-    assert.equal((r as { ending?: { code: number } }).ending?.code, 4002)
+    const options = { slot: c.slot, origin: `http://${c.slot}.localhost:${port}`, hostKey: generateHostKey().publicKey }
+    // Use real sockets for both routes. Override only discovery for the first dial.
+    const real = fetch
+    const discovery = t.mock.method(globalThis, "fetch", async (...args: Parameters<typeof fetch>) => {
+      const version = await (await real(...args)).json()
+      delete version.maxHosts
+      return Response.json({ ...version, protocols: ["r1"] })
+    })
+    const legacy = await openGuest(options)
+    await assert.rejects(legacy.signIn({ code: "x", name: "n", signal: AbortSignal.timeout(5000) }),
+      { kind: "ended", ending: { code: 4002, reason: "unknown-phone", advice: "not-this-relay" } })
+    assert.equal(legacy.pinned, false)
+    discovery.mock.restore()
+    const wrong = await openGuest(options)
+    const stopped = new AbortController()
+    const states: string[] = []
+    await assert.rejects(wrong.signIn({
+      code: "x", name: "n", signal: AbortSignal.any([stopped.signal, AbortSignal.timeout(5000)]),
+      onState(state) {
+        states.push(state)
+        if (state === "waiting") stopped.abort()
+      },
+    }), { kind: "aborted" })
+    assert.deepEqual(states, ["connecting", "waiting"])
     assert.equal(wrong.pinned, false)
+    assert.deepEqual(c.runner.spent, [])
   } finally {
     c.close()
   }

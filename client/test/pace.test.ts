@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Pacing against the relay's pair rate (contract 1 §1.5): one pacer for both roles. Short bursts
 // go at full speed; sustained transfer never trips `4006 rate`.
+import "./node-page.ts"
 import assert from "node:assert/strict"
 import { test } from "node:test"
 

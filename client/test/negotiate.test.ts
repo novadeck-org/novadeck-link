@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Contract 2 §2.1–2.2: negotiation, the prologue, and the known-answer vectors, checked here and
 // by an independent Noise implementation (test/interop/noise_vectors.py).
+import "./node-page.ts"
 import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
@@ -78,12 +79,12 @@ test("selection: the highest common version at or above the host's oldest safe o
 
 test("no overlap: the host closes 4005 before Noise and says which side needs the update", async () => {
   const w = world()
-  const old = await w.guest({ versions: [0], oldestSafe: 0 })
+  const old = await w.guest({ versions: [0] })
   const tooOld = await drive(w.clock, old.guest.connect().catch((e: unknown) => e))
   assert.equal((tooOld as { kind: string }).kind, "unpaired") // nothing to connect with yet
   const signIn = await drive(w.clock, old.guest.signIn({ code: "x", name: "n" }).catch((e: unknown) => e))
   assert.equal((signIn as { ending?: { advice: string } }).ending?.advice, "update-page")
-  const ahead = await w.guest({ versions: [9], oldestSafe: 9 })
+  const ahead = await w.guest({ versions: [9] })
   const r = await drive(w.clock, ahead.guest.signIn({ code: "x", name: "n" }).catch((e: unknown) => e))
   assert.equal((r as { ending?: { advice: string } }).ending?.advice, "update-host")
   assert.equal(old.guest.pinned, false, "no pin from a failed negotiation")
@@ -93,16 +94,16 @@ test("no overlap: the host closes 4005 before Noise and says which side needs th
 test("no overlap closes 4005 before any code is spent: the same code signs in once the versions meet", async () => {
   const w = world()
   w.runner.codes.add("c1")
-  const old = await w.guest({ versions: [0], oldestSafe: 0 })
+  const old = await w.guest({ versions: [0] })
   const tooOld = await drive(w.clock, old.guest.signIn({ code: "c1", name: "n" }).catch((e: unknown) => e))
   assert.equal((tooOld as { ending?: { advice: string } }).ending?.advice, "update-page")
-  const ahead = await w.guest({ versions: [9], oldestSafe: 9 })
+  const ahead = await w.guest({ versions: [9] })
   const tooNew = await drive(w.clock, ahead.guest.signIn({ code: "c1", name: "n" }).catch((e: unknown) => e))
   assert.equal((tooNew as { ending?: { advice: string } }).ending?.advice, "update-host")
   assert.deepEqual(w.runner.spent, [], "neither refusal reached the runner's sign-in")
   assert.ok(w.runner.codes.has("c1"))
   // The page updated (same storage, current versions): the code still works, once.
-  const updated = await w.guest({ storage: old.storage })
+  const updated = await w.guest()
   const result = await drive(w.clock, updated.guest.signIn({ code: "c1", name: "n" }))
   assert.equal(result.ok, true)
   assert.deepEqual(w.runner.spent, ["c1"])

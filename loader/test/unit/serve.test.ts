@@ -39,7 +39,7 @@ describe.skipIf(!built)("serveLoader", async () => {
     expect(configured.loader.policy.keys).toEqual([id])
   })
   it("answers the loader's paths with their headers", () => {
-    for (const path of ["/", "/index.html", "/client.js", "/sw.js", "/loader/loader.js", "/loader/qr.js"]) {
+    for (const path of ["/", "/index.html", "/client.js", "/sw.js", "/loader/loader.js", "/loader/qr.js", "/loader/rebind.js", "/loader/recovery.js", "/loader/failover.js"]) {
       const answer = serveLoader("GET", path)
       expect(answer?.status, path).toBe(200)
       expect(answer.headers["x-content-type-options"]).toBe("nosniff")
