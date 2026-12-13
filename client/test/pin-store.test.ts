@@ -43,10 +43,12 @@ test("A introduces B, B drops A, a late frame from A cannot reintroduce it", () 
 
 test("a fresh key may take a runner id only after a drop, including in the same frame", () => {
   const old = bind(initial, 0)
+  old.live.get(hostId(a.hostKey))!.name = "Studio"
   const replacement = { ...a, hostKey: c.hostKey }
   assert.throws(() => mergePins(old, b.hostKey, { add: [b, replacement], drop: [] }, 3), { kind: "protocol" })
   const next = mergePins(old, b.hostKey, { add: [b, replacement], drop: [a.hostKey] }, 3)
   assert.equal(next.live.get(hostId(c.hostKey))!.runnerId, a.runnerId)
+  assert.equal(next.live.get(hostId(c.hostKey))!.name, undefined)
   assert.throws(() => mergePins(next, b.hostKey, { add: [{ ...b, runnerId: c.runnerId }], drop: [] }, 4), { kind: "protocol" })
   assert.throws(() => mergePins(next, b.hostKey, { add: [c], drop: [] }, 4), { kind: "protocol" })
   assert.equal(old.dropped.size, 0)

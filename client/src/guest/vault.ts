@@ -5,7 +5,7 @@ import { b64u, equal, fromB64u, own, random } from "../bytes.ts"
 import { hostId, validHostKey } from "../pins.ts"
 import { LinkError } from "./error.ts"
 import {
-  confirmPin, invalidate, matches, onPinsChanged, PinError, provisional, read, save, transaction,
+  confirmPin, invalidate, matches, onPinsChanged, PinError, provisional, read, save, signOutState, transaction,
   type DeviceRow, type Identity, type SlotPins,
 } from "./pin-store.ts"
 import { request, type DeviceRecord } from "./store.ts"
@@ -232,9 +232,9 @@ export class Vault {
     }
   }
 
-  async remove(record: DeviceRow, reason: "revoked" | "unknown" | "redemption" = "revoked"): Promise<void> {
-    if (this.#signingOut) return
-    const failure = await this.#with(async (tx, state) => {
+  async remove(record: DeviceRow, reason: "revoked" | "unknown" | "redemption" = "revoked"): Promise<boolean> {
+    if (this.#signingOut) return false
+    const empty = await this.#with(async (tx, state) => {
       const current = state[record.state]
       if (!current || !same(current, record)) return stale()
       if (current.state === "pending") {
@@ -245,10 +245,13 @@ export class Vault {
             (reason === "redemption" && current.retried)) return "unresolved"
       }
       await request(tx.objectStore("devices").delete(record.id))
-      return null
+      // Retiring the native view removes the entire origin, including any
+      // earlier slot left by a rebind. Check after deletion under this lock.
+      return current.state === "active" && await signOutState(tx, this.slot) === "empty"
     })
-    if (failure) throw new LinkError(failure)
+    if (empty === "unresolved") throw new LinkError(empty)
     invalidate()
+    return empty
   }
 
   async signOut(revoke: (vault: Vault, row: DeviceRow) => Promise<boolean>): Promise<boolean> {

@@ -292,6 +292,112 @@ test("a computer this phone has pinned isn't asked about again", async ({ page }
 test.describe("in the Novadeck app", () => {
   test.use({ userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/140.0 Mobile Safari/537.36 NovadeckApp/1" })
 
+  const installBridge = (page: Page, style: "android" | "ios", answer = "1 authorized") =>
+    page.addInitScript(({ style, answer }) => {
+      const messages: string[] = []
+      const bridge = {
+        onmessage: null as null | ((event: MessageEvent) => void),
+        postMessage(message: string) {
+          messages.push(message)
+          document.documentElement.setAttribute("data-messages", JSON.stringify(messages))
+          const reply = message === "1 signOut" ? answer : "1 ok"
+          if (style === "ios") return Promise.resolve(reply)
+          this.onmessage?.(new MessageEvent("message", { data: reply }))
+        },
+      }
+      if (style === "android") Object.assign(window, { novadeck: bridge })
+      else Object.defineProperty(window, "webkit", { value: { messageHandlers: { novadeck: bridge } } })
+    }, { style, answer })
+  const messages = (page: Page, ...expected: string[]) =>
+    expect(page.locator("html")).toHaveAttribute("data-messages", JSON.stringify(expected))
+  const pairInApp = async (page: Page) => {
+    await page.goto(host.origin + "/?add#t1." + host.hostKey + "." + host.invite().code)
+    await expectApp(page)
+    return (await kept(page)).devices[0]!.id
+  }
+
+  test("native shell receives Pair and Unpair without the page deleting anything", async ({ page }) => {
+    await installBridge(page, "android")
+    await page.goto(host.origin)
+    await page.getByRole("button", { name: "Pair", exact: true }).click()
+    await page.getByRole("button", { name: "Unpair", exact: true }).click()
+    await messages(page, "1 pair", "1 unpair")
+    await expect(page.locator("textarea")).toHaveCount(0)
+  })
+
+  test("native shell gets a cold-start revocation from the pinned host", async ({ page }) => {
+    await installBridge(page, "ios")
+    const id = await pairInApp(page)
+    host.revoke(id)
+    await page.goto(host.origin)
+    await messages(page, "1 signedOut revoked")
+    await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+    expect((await kept(page)).devices).toEqual([])
+    await page.getByRole("button", { name: "Pair", exact: true }).click()
+    await messages(page, "1 signedOut revoked", "1 pair")
+  })
+
+  for (const style of ["android", "ios"] as const) {
+    test("native shell authorizes sign-out once via " + style, async ({ page }) => {
+      await installBridge(page, style)
+      const id = await pairInApp(page)
+      expect(await page.evaluate(async () => {
+        const path = "/client.js"
+        const client = await import(path)
+        return [client.requestPair(), client.requestUnpair()]
+      })).toEqual([true, true])
+      await messages(page, "1 pair", "1 unpair")
+      expect((await kept(page)).devices[0]?.id).toBe(id)
+      await page.goto(host.origin + "/?signOut")
+      await messages(page, "1 signOut", "1 told")
+      expect(address(page)).toBe("/?signOut")
+      expect(host.state.devices.get(id)).toMatchObject({ revoked: true })
+      expect((await kept(page)).devices).toEqual([])
+    })
+  }
+
+  test("native shell refusal keeps the key and never imports the guest", async ({ page }) => {
+    await installBridge(page, "android", "1 ok")
+    const id = await pairInApp(page)
+    const paths: string[] = []
+    page.on("request", request => paths.push(new URL(request.url()).pathname))
+    await page.goto(host.origin + "/?signOut")
+    await expect(screen(page)).toHaveAttribute("data-screen", "sign-out-failed")
+    await messages(page, "1 signOut")
+    expect(paths).not.toContain("/client.js")
+    expect((await kept(page)).devices[0]?.id).toBe(id)
+    await page.getByRole("link", { name: "Back to Novadeck" }).click()
+    await expectApp(page)
+  })
+
+  test("native shell gets empty only when the authorized view has no key or warning", async ({ page }) => {
+    await installBridge(page, "ios")
+    await page.goto(host.origin + "/?signOut")
+    await messages(page, "1 signOut", "1 empty")
+  })
+
+  test("native shell keeps the warning for an unresolved attempt without a key", async ({ page }) => {
+    await installBridge(page, "ios")
+    await pairInApp(page)
+    await page.evaluate(async () => {
+      await new Promise<void>((resolve, reject) => {
+        const request = indexedDB.open("novadeck-link")
+        request.onsuccess = () => {
+          const db = request.result
+          const tx = db.transaction(["pins", "devices"], "readwrite")
+          tx.objectStore("devices").clear()
+          const pin = tx.objectStore("pins").openCursor()
+          pin.onsuccess = () => pin.result!.update({ ...pin.result!.value, warnings: ["AAAAAAAAAAAAAAAAAAAAAA"] })
+          tx.oncomplete = () => { db.close(); resolve() }
+          tx.onabort = () => reject(tx.error)
+        }
+        request.onerror = () => reject(request.error)
+      })
+    })
+    await page.goto(host.origin + "/?signOut")
+    await messages(page, "1 signOut", "1 unconfirmed")
+  })
+
   test("the app's own Add (`?add`, on the view's first load) pairs with no tap", async ({ page }) => {
     const before = new Set(host.state.devices.keys())
     await page.goto(`${host.origin}/?add#t1.${host.hostKey}.${host.invite().code}`)

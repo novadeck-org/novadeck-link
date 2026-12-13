@@ -65,7 +65,8 @@ export type Build = {
 
 export type PendingAttempt = { abandon(): Promise<"unconfirmed" | "changed"> }
 export type Guest = {
-  hosts(): Promise<readonly { runnerId: string | null }[]>
+  hosts(): Promise<readonly { runnerId: string | null; name?: string }[]>
+  signOut(options?: { readonly signal?: AbortSignal }): Promise<{ readonly told: boolean }>
   pendingAttempt(): Promise<PendingAttempt | null>
   warning(): Promise<null | { acknowledge(): Promise<boolean> }>
   readonly slot: string
@@ -129,7 +130,7 @@ export const loadClient = async (): Promise<GuestModule | undefined> => {
         typeof client.stored !== "function" || typeof client.deleteStorage !== "function") return undefined
     return { ...client, async openGuest(options) {
       const guest = await client.openGuest(options)
-      const methods = ["signIn", "device", "settle", "fetchBuild", "pendingAttempt", "warning"] as const
+      const methods = ["hosts", "signIn", "device", "settle", "fetchBuild", "pendingAttempt", "warning"] as const
       if (methods.some(name => typeof guest?.[name] !== "function")) throw { kind: "update-relay" }
       return guest
     } }

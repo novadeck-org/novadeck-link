@@ -253,13 +253,13 @@ export const pair = async (w: World, guest: Pick<Guest, "signIn">, code = `code-
 }
 
 /** Connect in wire mode and pass the stub runner's handshake. */
-export const wire = async (w: World, guest: Pick<Guest, "connect">) => {
+export const wire = async (w: World, guest: Pick<Guest, "connect">, name?: string) => {
   const c = await drive(w.clock, guest.connect())
   const received: unknown[] = []
   const answer = Promise.withResolvers<unknown>()
   c.channel.listen((d) => { received.push(d); answer.resolve(d) })
   c.channel.send(JSON.stringify({ token: c.token }))
   const reply = await drive(w.clock, Promise.race([answer.promise, c.ended]))
-  if (reply === '{"ok":true}') await c.acceptWire({ channel: c.channel, deviceId: c.deviceId, runnerId: w.runnerId })
+  if (reply === '{"ok":true}') await c.acceptWire({ channel: c.channel, deviceId: c.deviceId, runnerId: w.runnerId, ...(name && { name }) })
   return { c, received }
 }

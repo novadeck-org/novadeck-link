@@ -51,7 +51,24 @@ export const openInBrowser = (pairing: Pairing | undefined, inApp: boolean, retr
   })
 }
 
-const showEndingScreen = (ending: Ending | undefined, retry: Action, more: readonly Action[]): void => {
+// An untargeted build can come from any live host. Only a sole known
+// machine is unambiguous. Neither a link nor the relay supplies a name.
+export const reach = async (guest: Pick<Guest, "hosts">) => {
+  const hosts = await guest.hosts().catch(() => [])
+  const name = hosts.length === 1 && hosts[0]?.name
+  return name ? "Open Novadeck on " + name + " to reach it." : "Open Novadeck on one of your machines to reach it."
+}
+
+export async function waitForHost(guest: Guest, current: () => boolean) {
+  const line = await reach(guest)
+  if (current()) show({ id: "waiting", title: "Waiting for Novadeck", busy: true, lines: [line] })
+}
+
+export async function offline(guest: Guest, retry: Action, where: Where, ending: Ending) {
+  showEnding(where, ending, retry, [], await reach(guest))
+}
+
+const showEndingScreen = (ending: Ending | undefined, retry: Action, more: readonly Action[], hint?: string): void => {
   // The computer (signed, inside the channel) or the relay (refusing the knock) doesn't know this
   // phone. Neither deletes anything here, and a new QR code is the way on.
   const unknownPhone = (): void =>
@@ -65,7 +82,7 @@ const showEndingScreen = (ending: Ending | undefined, retry: Action, more: reado
     case "moved":
       return show({ id: "moved", title: "This computer is now part of your Novadeck.", lines: ["Pair this phone again from any of your machines."], actions: more })
     case "offline":
-      return show({ id: "computer-offline", title: "Your computer isn't connected", lines: ["Make sure Novadeck is running on it and it's awake."], actions: [retry] })
+      return show({ id: "computer-offline", title: "Your computer isn't connected", lines: [hint ?? "Make sure Novadeck is running on it and it's awake."], actions: [retry] })
     case "unpaired":
       return unknownPhone()
     case "paused":
@@ -95,8 +112,8 @@ const showEndingScreen = (ending: Ending | undefined, retry: Action, more: reado
 
 // The words, then the close code and reason in small print: on a phone, with no console, it's what
 // a person can read back to whoever helps them.
-export const showEnding = (where: Where, ending: Ending | undefined, retry: Action, more: readonly Action[] = []): void => {
-  showEndingScreen(ending, retry, more)
+export const showEnding = (where: Where, ending: Ending | undefined, retry: Action, more: readonly Action[] = [], hint?: string): void => {
+  showEndingScreen(ending, retry, more, hint)
   if (ending) document.getElementById("main")?.append(element("p", { className: "detail", textContent: closeDetail(ending, where.fixedWords) }))
 }
 

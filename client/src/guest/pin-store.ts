@@ -6,7 +6,11 @@ import { hostId, isRunnerId, maxDropped, maxLive, validHostKey, validPins, type 
 import { deviceIdOf } from "../proofs.ts"
 import { request, run, type DeviceRecord } from "./store.ts"
 
-type Live = { hostKey: Uint8Array; runnerId: string | null; pinnedAt: number }
+// Display only. Never let a label affect admission or target selection.
+export const machineName = (name: unknown): name is string =>
+  typeof name === "string" && name.length <= 64 && !!name.trim() && !/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u.test(name)
+
+type Live = { name?: string; hostKey: Uint8Array; runnerId: string | null; pinnedAt: number }
 type Fence = { generation: string; active?: Identity; pending?: Identity }
 export type SlotPins = {
   slot: string
@@ -20,6 +24,9 @@ export type SlotPins = {
 export type Identity = Pick<DeviceRecord, "id" | "publicKey">
 export type DeviceRow = DeviceRecord & { issuer?: string; attemptId?: string; predecessor?: Identity; sent?: boolean; retried?: boolean }
 export type PinSource = {
+  /** A wire admission supplies a validated name or null to clear a stale one.
+   * Bootstrap and later pin updates leave the field absent. */
+  readonly name?: string | null
   readonly slot: string
   readonly origin: string
   readonly generation: string
@@ -82,7 +89,7 @@ export const mergePins = (old: SlotPins, sender: Uint8Array, view: PinSet, now: 
     if ((prior && (!equal(prior.hostKey, hostKey) || (prior.runnerId !== null && prior.runnerId !== runnerId))) ||
         (runners.has(runnerId) && runners.get(runnerId) !== id)) throw new PinError("protocol")
     runners.set(runnerId, id)
-    live.set(id, { hostKey: own(hostKey), runnerId, pinnedAt: prior?.pinnedAt ?? now })
+    live.set(id, { ...prior, hostKey: own(hostKey), runnerId, pinnedAt: prior?.pinnedAt ?? now })
   }
   if (live.size > maxLive || dropped.size > maxDropped) throw new PinError("protocol")
   const result = { ...old, live, dropped }
@@ -109,6 +116,17 @@ export const transaction = async <T>(body: (tx: IDBTransaction) => Promise<T>): 
     throw new PinError("storage")
   }
 }
+
+/** The dedicated native view can replace an unfinished pairing without
+ * a warning only when the entire origin has nothing left to resolve. */
+export const signOutState = async (tx: IDBTransaction, slot: string) => {
+  const count = await request(tx.objectStore("devices").count())
+  const rows: SlotPins[] = await request(tx.objectStore("pins").getAll())
+  if (rows.some(row => row.slot !== slot || validate(row, slot).warnings?.length || row.signingOut)) return "uncertain"
+  return count ? "device" : "empty"
+}
+
+export const beforeSignOut = (slot: string) => transaction(tx => signOutState(tx, slot))
 
 export const readSlot = (slot: string) => transaction((tx) => read(tx, slot))
 
@@ -175,7 +193,7 @@ export const matches = (current: DeviceRow, captured: Identity) =>
 /** Recheck the proof's exact device under the same lock as the pin union.
  * A successful pending attempt promotes its key in this commit too. */
 export const commitPins = async (source: PinSource, view: PinSet, current = () => true): Promise<SlotPins> => {
-  const { slot, origin, generation, device, hostKey, attemptId } = structuredClone(source)
+  const { slot, origin, generation, device, hostKey, attemptId, name } = structuredClone(source)
   const snapshot = structuredClone(view)
   const apply = async (tx: IDBTransaction) => {
     const old = await read(tx, slot)
@@ -193,6 +211,11 @@ export const commitPins = async (source: PinSource, view: PinSet, current = () =
       if (active && (!pending.predecessor || !matches(active, pending.predecessor))) throw new PinError("stale")
     }
     const pins = mergePins(old, hostKey, snapshot, Date.now())
+    // The accepted wire's own server identity is the only source of this label.
+    // A pin update alone can neither supply a name nor transfer it to a new key.
+    const self = pins.live.get(hostId(hostKey))!
+    if (name === null) delete self.name
+    else if (name !== undefined) self.name = name
     for (const row of devices) {
       if (!row.issuer || (!old.live.has(row.issuer) && !old.dropped.has(row.issuer))) throw new PinError("storage")
     }
@@ -204,7 +227,7 @@ export const commitPins = async (source: PinSource, view: PinSet, current = () =
     await save(tx, pins)
     if (!current()) throw new PinError("stale")
     const changed = attemptId !== undefined || pins.dropped.size !== old.dropped.size ||
-      pins.live.size !== old.live.size || [...pins.live].some(([id, pin]) => old.live.get(id)?.runnerId !== pin.runnerId)
+      pins.live.size !== old.live.size || [...pins.live].some(([id, pin]) => old.live.get(id)?.runnerId !== pin.runnerId || old.live.get(id)?.name !== pin.name)
     return { pins, changed }
   }
   const result = await transaction(apply)

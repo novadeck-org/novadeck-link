@@ -14,6 +14,7 @@ import { encodeAnswer, encodeMode, type ModeName } from "../frames.ts"
 import { HandshakeError, initiate } from "../handshake.ts"
 import { serializeOrigin } from "../negotiate.ts"
 import { decodePins, hostId } from "../pins.ts"
+import { signedOut } from "./phone.ts"
 import { Admission } from "./admission.ts"
 import { discover, type Route } from "./discover.ts"
 import {
@@ -413,7 +414,11 @@ export class GuestImpl implements Guest {
         if (end.by === "remote" && end.code === Close.unknownPhone &&
             ["revoked", "moved", "signed-out"].includes(parseReason(end.reason).word) && connection.signer &&
             (!connection.admission || connection.admission.accepted)) {
-          void this.#vault.remove(connection.signer).then(() => settleEnded(parseReason(end.reason).word === "moved" ? { ...ending, advice: "moved" } : ending),
+          const { word } = parseReason(end.reason)
+          void this.#vault.remove(connection.signer).then(empty => {
+            if (empty) signedOut(this.origin, word)
+            settleEnded(word === "moved" ? { ...ending, advice: "moved" } : ending)
+          },
             () => settleEnded({ code: Close.lost, reason: "storage", advice: "closed" }))
         } else settleEnded(ending.advice === "unpaired" ? { ...ending, advice: "reconnect" } : ending)
       },
@@ -547,10 +552,10 @@ export class GuestImpl implements Guest {
       closed,
       close: () => secure.close(Close.normal, ""),
     }
-    const acceptWire = async (answer: { channel: WireChannel; deviceId: string; runnerId: string }) => {
+    const acceptWire = async (answer: { channel: WireChannel; deviceId: string; runnerId: string; name?: string }) => {
       if (!c.admission) return
       if (answer?.channel !== channel || answer.deviceId !== device.id || typeof answer.runnerId !== "string") c.admission.fail()
-      await c.admission.accept(device, answer.runnerId)
+      await c.admission.accept(device, answer.runnerId, answer.name)
     }
     const result = { channel, token, deviceId: device.id, version: c.version, ended: c.ended, acceptWire }
     return result
@@ -709,7 +714,7 @@ export class GuestImpl implements Guest {
     if (answer.header["ok"] !== true) {
       session.close()
       if (answer.header["refused"] === "revoked") {
-        await this.#vault.remove(device)
+        if (await this.#vault.remove(device)) signedOut(this.origin, "revoked")
         throw new LinkError("unpaired")
       }
       if (answer.header["refused"] === "unknown" || answer.header["refused"] === "refused" ||
@@ -730,7 +735,12 @@ export class GuestImpl implements Guest {
       const limit = AbortSignal.timeout(10_000)
       const signal = options.signal ? AbortSignal.any([options.signal, limit]) : limit
       const session = await owner.#openSession(undefined, { ...options, signal })
+      // Opening has its own limit. The caller's deadline also covers both
+      // encrypted requests, including a host that only answers heartbeats.
+      const cancel = () => session.close()
+      options.signal?.addEventListener("abort", cancel, { once: true })
       try {
+        if (options.signal?.aborted) return false
         const signature = await sign(row.privateKey, bootstrapMessage(session.handshakeHash))
         const answer = await session.request({ op: "hello", device: row.id, signature: b64u(signature) }, row)
         if (answer.header["ok"] !== true) return answer.header["refused"] === "revoked"
@@ -740,7 +750,10 @@ export class GuestImpl implements Guest {
       } catch (error) {
         const ending = error instanceof LinkError ? error.ending : undefined
         return ending?.advice === "unpaired" && ["revoked", "signed-out"].includes(parseReason(ending.reason).word)
-      } finally { session.close() }
+      } finally {
+        options.signal?.removeEventListener("abort", cancel)
+        session.close()
+      }
     })
     return { told }
   }

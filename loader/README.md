@@ -8,6 +8,7 @@ The relay-served first page for the tunnel (design §1 and §6, Novadeck's
 | `/` | The loader page: reads `#t1.<host key>.<code>` and clears it, checks `/version`, registers the service worker, pairs through `/client.js`, fetches the computer's build, opens `/app/`. |
 | `/client.js` | The channel library's guest role (`@novadeck/link-client/guest`), bundled. The app imports it too. |
 | `/loader/recovery.js` | Scanner, interrupted pairing and recovery screens, loaded on demand. |
+| `/loader/sign-out.js` | Dedicated native sign-out after confirmation, loaded only at `/?signOut` in the shell. |
 | `/loader/failover.js` | Selects the remaining eligible hosts after a failed attempt. |
 | `/loader/rebind.js` | Clears the previous slot’s data on a single-origin rebind. |
 | `/sw.js` | The service worker, scoped to `/app/`: serves the app's files from Cache Storage with the headers the host's manifest gives them. |
@@ -124,6 +125,34 @@ In the app (`NovadeckApp/1`) the loader also never offers "Open in Chrome" or a 
 another browser, says nothing of adding to the home screen, names the phone
 "Novadeck app on Android" (or iPhone, iPad), and its storage screen speaks of the phone's
 storage, not of a browser or a private window.
+
+## Pair and Unpair in the phone app
+
+The top page sends fixed text to `window.novadeck` on Android (reply in
+`onmessage`) or `window.webkit.messageHandlers.novadeck` on iOS (reply
+by promise). Pair asks for `1 pair`. Unpair asks for `1 unpair` and leaves
+confirmation to the shell. The [guest](../client/API.md#guest-role-clientjs)
+also reports an authenticated move or revocation of the active phone,
+including a revocation on cold start. The shell checks the live main frame
+and its origin for every request.
+
+After confirmation, the shell opens a dedicated view at `/?signOut`.
+The loader preserves that exact URL and sends `1 signOut`. Only the reply
+`1 authorized` in the same live view permits opening the stored guest and
+calling `guest.signOut()`. The loader reports `1 told` only for `told: true`
+without an outstanding warning. It reports `1 empty` only after a single
+transaction finds no active or pending device, sign-out fence or unresolved
+warning for the origin. Only a new, never-permanent row can retire on that
+answer without a warning. A previously paired or restored row treats it as
+unconfirmed. Other failures give `1 unconfirmed`. Without authorization the loader
+leaves the key alone. A 25-second deadline starts at authorization and covers opening
+the guest and both encrypted requests. At that deadline the page reports
+`1 unconfirmed` once. Native handles a lost result as unconfirmed after
+30 seconds.
+
+When waiting for a build without a usable cache, the loader can name the
+sole live machine from `guest.hosts()`. It renders that local label as text.
+Unknown and ambiguous targets get generic advice. Links supply no labels.
 
 ## Whose words a refusal shows
 

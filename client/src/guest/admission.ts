@@ -6,7 +6,7 @@ import type { SecureChannel } from "../channel.ts"
 import { Close } from "../constants.ts"
 import type { PinSet } from "../pins.ts"
 import { LinkError } from "./error.ts"
-import { commitPins, type DeviceRow, type PinSource } from "./pin-store.ts"
+import { commitPins, machineName, type DeviceRow, type PinSource } from "./pin-store.ts"
 import { checked, type Vault } from "./vault.ts"
 
 export class Admission {
@@ -48,24 +48,24 @@ export class Admission {
     throw new LinkError("protocol")
   }
 
-  async accept(row: DeviceRow, runnerId?: string): Promise<void> {
+  async accept(row: DeviceRow, runnerId?: string, name?: string): Promise<void> {
     const { slot, origin, generation, key: hostKey } = this.#vault
     if (!generation || this.#source || this.#accepted || !this.#answered || this.#channel.ended || this.#proof !== row || !this.#initial ||
         (runnerId !== undefined && runnerId !== this.#initial.add[0]!.runnerId)) return this.fail()
     if (!this.#vault.signingOut) {
       this.#source = { slot, origin, generation, hostKey, device: { id: row.id, publicKey: row.publicKey } }
-      await this.#flush(this.#initial)
+      await this.#flush(this.#initial, runnerId === undefined ? undefined : machineName(name) ? name : null)
     }
     this.#accepted = true
   }
 
-  async #flush(initial?: PinSet) {
+  async #flush(initial?: PinSet, name?: string | null) {
     this.#writing = true
     try {
       const current = () => this.#channel.ended === null
       const source = this.#source!
       const attemptId = this.#proof!.attemptId
-      if (initial) await checked(commitPins(attemptId ? { ...source, attemptId } : source, initial, current))
+      if (initial) await checked(commitPins({ ...source, ...(attemptId && { attemptId }), ...(name !== undefined && { name }) }, initial, current))
       while (this.#pending && current()) {
         const next = this.#pending
         this.#pending = undefined
