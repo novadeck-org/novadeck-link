@@ -98,6 +98,10 @@ an older store. Pair again with a fresh code.
   Reread on notification. Each live entry has a `hostId` (the 43-character
   base64url knock) and `runnerId` (canonical UUID, null until introduced).
   Entries are ordered by host id. Candidates and dropped keys stay private.
+  A live pin may also have a display-only `name` from its last named wire
+  admission. Only that same key keeps the name through pin refreshes. Use
+  generic wording when the target is ambiguous or has no name. Never infer
+  a name from a link, a relay response or a runner id.
 - `prepare`, `connect`, `bootstrap` and `fetchBuild` take an optional `hostId`.
   Without it the guest can try another pinned host, preferring the pairing
   host or last successful build source. A named target is mandatory for that
@@ -107,8 +111,11 @@ an older store. Pair again with a fresh code.
   with the same guest and a compatible target.
 - On channel 2, after the wire handshake succeeds and before publishing the
   session, await `connection.acceptWire({ channel: connection.channel,
-  deviceId: answer.deviceId, runnerId: answer.server.id })`. Take both ids
-  from the accepted answer. Never call it on rejection. Close a rejected
+  deviceId: answer.deviceId, runnerId: answer.server.id, name: answer.server.name })`.
+  Take both ids and the optional name from the accepted answer. Omit a
+  missing name. Blank names, names longer than 64 UTF-16 code units and
+  those containing controls, bidi controls or line separators are ignored.
+  Never call it on rejection. Close a rejected
   channel and check the device with a new bootstrap on that host. A duplicate
   call, wrong channel or mismatched identity fails with `protocol`. The first
   authenticated pin update commits before this promise resolves.
@@ -137,11 +144,27 @@ The loader bundles `@novadeck/link-client/guest` as `/client.js`. The app import
 `await import("/client.js")` and must check `apiVersion` first: a failed import, or an
 `apiVersion` it doesn't know, means "this relay needs an update".
 
+The app's Pair and Unpair buttons call `requestPair()` and `requestUnpair()`.
+Both return `false` synchronously outside the native shell. With a
+`NovadeckApp/1` main-frame handler they return `true` for a native request,
+even if native later refuses it. Stop there. Unpair opens native confirmation.
+Only the separate, authorized loader view calls `guest.signOut()` for it.
+
+The client handles remote retirement internally. After committing removal of
+the current active device, it reports `1 signedOut moved` or `1 signedOut revoked`
+to this origin's live shell. This requires an authenticated 4002 close from
+the admitted host or, on bootstrap, an encrypted `revoked` refusal to this
+device's `hello` from a pinned host. A relay close, a connection failure, an
+unknown device, a pending key, an outstanding warning or an in-progress
+local sign-out cannot trigger the report. Pages never send it themselves.
+
 ```ts
 export const apiVersion: 2
 export const channelVersions: readonly number[]
 
 export function openGuest(options: GuestOptions): Promise<Guest>
+export function requestPair(): boolean
+export function requestUnpair(): boolean
 
 /** What this browser holds for a slot and its origin, read without opening a guest or a
  *  connection: it answers where `openGuest` can't, for a slot with no pin. `origin` defaults to
@@ -209,7 +232,7 @@ An internal lookup failure gives `protocol`. All three keep the pending key.
 export interface Guest {
   readonly slot: string
   readonly origin: string
-  hosts(): Promise<readonly { hostId: string; runnerId: string | null }[]>
+  hosts(): Promise<readonly { hostId: string; runnerId: string | null; name?: string }[]>
   onHostsChanged(listener: () => void): () => void
   pendingAttempt(): Promise<null | { abandon(): Promise<"unconfirmed" | "changed"> }>
   warning(): Promise<null | { acknowledge(): Promise<boolean> }>
@@ -363,7 +386,7 @@ Throws `LinkError` kinds: `aborted`, `ended` (with `.ending: Ending`), `handshak
 export interface WireConnection {
   readonly hostId: string
   readonly relay: "r1" | "r2"
-  acceptWire(answer: { channel: WireChannel; deviceId: string; runnerId: string }): Promise<void>
+  acceptWire(answer: { channel: WireChannel; deviceId: string; runnerId: string; name?: string }): Promise<void>
   /** Shaped like `@novadeck/wire`'s Channel: give it to the wire client as is.
    *  Text arrives as `string`, binary as `ArrayBuffer`. */
   readonly channel: WireChannel

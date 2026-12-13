@@ -6,7 +6,7 @@ import {
   GuestImpl, LinkError, decodeHostKey, type BootstrapSession, type Build,
   type Guest, type GuestOptions, type Prepared, type PreparedImpl, type Waits, type WireConnection, type WireChannel,
 } from "./engine.ts"
-import { acknowledgeAttempt, onPinsChanged, type SlotPins } from "./pin-store.ts"
+import { acknowledgeAttempt, machineName, onPinsChanged, type SlotPins } from "./pin-store.ts"
 import { checked, selectPin, snapshot, Vault } from "./vault.ts"
 
 type Target = Waits & { readonly hostId?: string }
@@ -15,11 +15,11 @@ export type PoolPrepared = Prepared & Selected
 export type PoolSession = BootstrapSession & Selected
 export type PoolBuild = Build & Selected
 export type PoolWire = WireConnection & Selected & {
-  acceptWire(answer: { channel: WireChannel; deviceId: string; runnerId: string }): Promise<void>
+  acceptWire(answer: { channel: WireChannel; deviceId: string; runnerId: string; name?: string }): Promise<void>
 }
 export type Options = Omit<GuestOptions, "clock" | "webSocket" | "pace">
 type BuildOptions = NonNullable<Parameters<Guest["fetchBuild"]>[0]> & Target
-type Host = { readonly hostId: string; readonly runnerId: string | null }
+type Host = { readonly name?: string; readonly hostId: string; readonly runnerId: string | null }
 type Call = Target & { readonly prepared?: PoolPrepared }
 
 export interface PoolGuest extends Pick<Guest, "slot" | "origin" | "pinned" | "signIn" | "device" | "settle" | "signOut" | "forget"> {
@@ -123,7 +123,10 @@ export const openGuest = async (options: Options): Promise<PoolGuest> => {
     slot, origin, get pinned() { return first.pinned },
     async hosts() {
       const pins = (await state())?.pins
-      return pins ? [...pins.live.keys()].sort().map(hostId => ({ hostId, runnerId: pins.live.get(hostId)!.runnerId })) : []
+      return pins ? [...pins.live.keys()].sort().map(hostId => {
+        const { runnerId, name } = pins.live.get(hostId)!
+        return { hostId, runnerId, ...(runnerId && machineName(name) && { name }) }
+      }) : []
     },
     onHostsChanged: listener => onPinsChanged(listener),
     async pendingAttempt() {

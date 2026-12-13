@@ -24,6 +24,11 @@ stays on an addressed socket. The relay keeps no list of machines in storage,
 puts no knock in a URL and writes no offer to logs. Runner and phone identifiers
 remain inside the encrypted channel. The relay cannot read pins or session data.
 
+The phone can keep a machine's display name with its live pin in IndexedDB.
+The name comes from the authenticated wire handshake and helps identify an
+offline machine. Removing that key drops its name. The guest includes no
+machine name in relay requests or in messages to the native shell.
+
 IP addresses, timing, reuse of a host key or a move at a single origin can link
 slots. A rebind header includes the expected previous slot. The sizes and timing
 of encrypted pin updates can suggest a change in membership or its extent.

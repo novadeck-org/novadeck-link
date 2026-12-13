@@ -81,7 +81,7 @@ console.log("ok install: npm installed the tarball and its dependencies in a pro
 const expected = {
   "@novadeck/link-client": ["Close", "adviseClose", "b64u", "channelVersions", "deviceIdOf", "fromB64u", "oldestSafeVersion", "parseReason"],
   "@novadeck/link-client/host": ["Close", "admissionHeader", "adviseClose", "b64u", "bootstrapOps", "channelVersions", "createHost", "generateHostKey", "generateSlotKey", "knockOf", "oldestSafeVersion", "parseKeyToken", "slotOf", "wsDial"],
-  "@novadeck/link-client/guest": ["Close", "LinkError", "adviseClose", "apiVersion", "channelVersions", "deleteStorage", "openGuest", "stored"],
+  "@novadeck/link-client/guest": ["Close", "LinkError", "adviseClose", "apiVersion", "channelVersions", "deleteStorage", "openGuest", "requestPair", "requestUnpair", "stored"],
 }
 writeFileSync(join(project, "imports.mjs"), `
 import assert from "node:assert/strict"
@@ -103,7 +103,7 @@ console.log("ok node: each entry imports by name with exactly its exports; deep 
 writeFileSync(join(project, "consumer.ts"), `
 import { Close, adviseClose, b64u, type Ending } from "@novadeck/link-client"
 import { admissionHeader, bootstrapOps, createHost, generateHostKey, wsDial, type AdmissionOptions, type Host, type HostEvent, type HostOptions, type PinSet, type SignedBuild, type WsClass } from "@novadeck/link-client/host"
-import { LinkError, openGuest, type Guest, type GuestOptions, type SignedEnvelope, type WebSocketLike, type WireConnection } from "@novadeck/link-client/guest"
+import { LinkError, openGuest, requestPair, requestUnpair, type Guest, type GuestOptions, type SignedEnvelope, type WebSocketLike, type WireConnection } from "@novadeck/link-client/guest"
 // @ts-expect-error: only the three entries are exported
 import "@novadeck/link-client/dist/noise.js"
 
@@ -126,7 +126,10 @@ type Simulation = "clock" | "webSocket" | "pace"
 export const publicOnly: Extract<PublicKeys, Simulation> extends never ? true : false = true
 export const accepted = async (guest: Guest, runnerId: string) => {
   const { channel, deviceId, acceptWire } = await guest.connect()
-  await acceptWire({ channel, deviceId, runnerId })
+  await acceptWire({ channel, deviceId, runnerId, name: "Studio" })
+  const name: string | undefined = (await guest.hosts())[0]?.name
+  const routed: boolean = requestPair() || requestUnpair()
+  return { name, routed }
 }
 export const signedBytes: SignedBuild = { statement: new Uint8Array(), manifest: new Uint8Array() }
 export const signedEnvelope: SignedEnvelope = { statement: "", manifest: "" }

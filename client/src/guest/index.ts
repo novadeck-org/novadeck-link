@@ -10,3 +10,4 @@ export {
   openGuest, type Options as GuestOptions, type PoolGuest as Guest, type PoolPrepared as Prepared,
   type PoolWire as WireConnection, type PoolSession as BootstrapSession, type PoolBuild as Build,
 } from "./pool.ts"
+export { requestPair, requestUnpair } from "./phone.ts"
