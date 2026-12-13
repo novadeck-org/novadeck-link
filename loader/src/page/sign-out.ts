@@ -38,9 +38,10 @@ export async function signOut(): Promise<void> {
     clearTimeout(timer)
     if (android) target.onmessage = null
   }
-  // Native closes the view after 30 seconds. Reserve time for the reply
-  // even when an import or a storage operation cannot itself be cancelled.
-  const signal = AbortSignal.timeout(25_000)
+  // Native closes the view 30 seconds after showing it, which is about when
+  // this page started loading. Count from there and reserve time for the
+  // reply, even when an import or a storage operation cannot be cancelled.
+  const signal = AbortSignal.timeout(Math.max(0, 27_000 - performance.now()))
   const timeout = new Promise<string>(resolve => {
     signal.addEventListener("abort", () => resolve("1 unconfirmed"), { once: true })
   })

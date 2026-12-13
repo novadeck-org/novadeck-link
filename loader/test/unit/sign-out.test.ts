@@ -20,6 +20,7 @@ it.each(["opening", "request"])("the authorized view gives a stalled %s one dead
   vi.stubGlobal("addEventListener", vi.fn())
   const controller = new AbortController()
   const deadline = vi.spyOn(AbortSignal, "timeout").mockReturnValue(controller.signal)
+  vi.spyOn(performance, "now").mockReturnValue(2_000)
   const messages: string[] = []
   handler.mockReturnValue({ postMessage: async (message: string) => {
     messages.push(message)
