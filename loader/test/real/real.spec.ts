@@ -277,6 +277,27 @@ test("a store that can't be read is neither known nor unknown: storage recovery,
   expect(address(page)).toBe("/")
 })
 
+test("a signed 4002 during a build offers pairing after the client retires the device", async ({ page }) => {
+  await follow(page, host.invite().link)
+  await expectApp(page)
+  const [device] = (await kept(page)).devices
+  // Revoke after hello so the computer closes an authenticated connection.
+  // A refusal at hello would take the phone straight to the scanner.
+  const build = appBuild("build-2")
+  host.state.build = {
+    ...build,
+    get manifest() {
+      host.revoke(device!.id)
+      return build.manifest
+    },
+  }
+  await page.goto(`${host.origin}/`)
+  await expect(screen(page)).toHaveAttribute("data-screen", "unpaired", { timeout: 20_000 })
+  expect(await kept(page)).toEqual({ devices: [], pins: 1 })
+  await expect(screen(page).locator("p:not(.detail)")).toHaveText(["Make a new QR code on your computer and scan it."])
+  await expect(screen(page).getByRole("heading")).toHaveText("Pair this phone again")
+})
+
 test("a computer this phone has pinned isn't asked about again", async ({ page }) => {
   await follow(page, host.invite().link)
   await expectApp(page)
