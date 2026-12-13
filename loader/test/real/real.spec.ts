@@ -339,8 +339,44 @@ test("an old pin and a QR for the same slot with another host key: refused, pin 
   const other = b64u(generateHostKey().publicKey)
   await page.goto(`${host.origin}/#t1.${other}.${host.invite().code}`)
   await expect(screen(page)).toHaveAttribute("data-screen", "wrong-computer")
+  await expect(page.getByRole("button", { name: "Forget this phone’s pairing" })).toHaveCount(0)
   await page.goto(`${host.origin}/`)
   await expectApp(page)
+})
+
+test("a second tab can retry after sign-out, then forget a leftover pin on mismatch", async ({ page, context }) => {
+  await follow(page, host.invite().link)
+  await expectApp(page)
+  // Hold discovery after the guest has written its sign-out fence and taken the lock.
+  await page.evaluate(async slot => {
+    const path = "/client.js"
+    const guest = await (await import(path)).openGuest({ slot })
+    const original = window.fetch
+    await new Promise<void>((resolve, reject) => {
+      window.fetch = (...args) => new Promise<Response>(resume => {
+        window.fetch = original
+        Object.assign(window, { resumeSignOut: () => resume(original(...args)) })
+        resolve()
+      })
+      Object.assign(window, { signingOut: guest.signOut().catch(reject) })
+    })
+  }, host.slot)
+  const other = await context.newPage()
+  await other.goto(host.origin)
+  await expect(screen(other)).toHaveAttribute("data-screen", "unresolved")
+  await expect(screen(other)).toContainText("Another tab is signing this phone out")
+  expect(await page.evaluate(() => {
+    const held = window as unknown as { resumeSignOut(): void; signingOut: Promise<{ told: boolean }> }
+    held.resumeSignOut()
+    return held.signingOut
+  })).toEqual({ told: true })
+  await other.getByRole("button", { name: "Try again" }).click()
+  await expect(screen(other)).toHaveAttribute("data-screen", "scan")
+  await other.goto(`${host.origin}/#t1.${b64u(generateHostKey().publicKey)}.${host.invite().code}`)
+  await expect(screen(other)).toHaveAttribute("data-screen", "wrong-computer")
+  await other.getByRole("button", { name: "Forget this phone’s pairing" }).click()
+  await expect(screen(other)).toHaveAttribute("data-screen", "scan")
+  expect(await kept(other)).toEqual({ devices: [], pins: 0 })
 })
 
 test("a noncanonical host key never reaches the relay or the storage recovery screen", async ({ page }) => {
