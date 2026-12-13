@@ -17,7 +17,6 @@ import {
   type Env as SettingsEnv,
   type FrontRequest,
   type Platform,
-  type Protocol,
   type RelaySocket,
   type Settings,
   HSTS_VALUE,
@@ -33,9 +32,9 @@ interface Env {
 /** What the front tells an object about a request. Always set by the front, never from outside. */
 const INTERNAL = "x-novadeck-internal";
 type Upgrade =
-  | { kind: "host"; admission: Admission; protocol?: Protocol }
-  | { kind: "guest"; protocol?: Protocol }
-  | { kind: "data"; token: string | null; protocol?: Protocol };
+  | { kind: "host"; admission: Admission }
+  | { kind: "guest" }
+  | { kind: "data"; token: string | null };
 type Internal = Upgrade | { kind: "version" } | { kind: "deny" };
 
 let cached: { env: Env; settings: Promise<Settings> } | null = null;
@@ -72,10 +71,10 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const settings = await settingsOf(env);
     // A denied slot's object may still hold sockets from before the deny, and nothing else may wake
-    // it (the platform answers pings): each request to it under either relay prefix tells it (§1.12, DENY_SLOTS).
+    // it (the platform answers pings): each request to it under the relay prefix tells it (§1.12, DENY_SLOTS).
     const url = new URL(request.url);
     const denied = deniedSlotOf(settings, url.host);
-    if (denied !== null && (url.pathname.startsWith("/r1/") || url.pathname.startsWith("/r2/"))) {
+    if (denied !== null && url.pathname.startsWith("/v1/")) {
       const headers = new Headers({ [INTERNAL]: JSON.stringify({ kind: "deny" } satisfies Internal) });
       ctx.waitUntil(env.SLOT.get(env.SLOT.idFromName(denied)).fetch(new Request(request.url, { headers })).then(() => {}, () => {}));
     }
@@ -100,8 +99,6 @@ async function answer(request: Request, env: Env, settings: Settings): Promise<R
   const stub = env.SLOT.get(env.SLOT.idFromName(r.object));
   const internal: Internal =
     r.kind === "host" ? { kind: "host", admission: r.admission } : r.kind === "data" ? { kind: "data", token: r.token } : { kind: r.kind };
-  // Omit the field for r1 so a rolling deployment still speaks to an older object.
-  if (r.kind !== "version" && r.protocol === "r2") Object.assign(internal, { protocol: r.protocol });
   const headers = new Headers(request.headers);
   headers.set(INTERNAL, JSON.stringify(internal));
   const forwarded = new Request(request.url, { method: request.method, headers });
@@ -179,10 +176,10 @@ export class SlotObject extends DurableObject<Env> {
   private async upgrade(internal: Upgrade): Promise<Response> {
     const d =
       internal.kind === "host"
-        ? await this.slot.admitHost(internal.admission, internal.protocol)
+        ? await this.slot.admitHost(internal.admission)
         : internal.kind === "guest"
-          ? await this.slot.admitGuest(internal.protocol)
-          : await this.slot.claim(internal.token, internal.protocol);
+          ? await this.slot.admitGuest()
+          : await this.slot.claim(internal.token);
     if (d.kind === "refuse") {
       if (d.reason === "drained") return acceptClose(4007, d.reason);
       if (internal.kind === "guest") return acceptClose(4003, d.reason);

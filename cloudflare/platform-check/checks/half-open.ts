@@ -5,7 +5,7 @@
 // (a phone that stops answering without closing: the relay may learn late, P5 saw 9-16 minutes)
 // and a host whose control socket goes silent and comes back on the same socket.
 import { Live, Slot, expect, sleep, splice, valveFor, type Ctx } from "../lib.ts";
-import { b64u } from "../../../contract-tests/src/r1.ts";
+import { b64u } from "../../../contract-tests/src/v1.ts";
 
 async function lostHalf(ctx: Ctx, victim: "guest" | "data", busy: boolean): Promise<Record<string, unknown>> {
   const slot = new Slot(ctx.target);
@@ -75,11 +75,12 @@ async function silentHost(ctx: Ctx): Promise<Record<string, unknown>> {
   const slot = new Slot(ctx.target);
   const host = slot.host();
   await host.opened;
+  expect((await host.text()) === "admitted", "host was not admitted");
   const silentS = ctx.flags.num("silent", 50);
   await sleep(silentS * 1000);
   const guest = slot.guest();
   await guest.opened;
-  guest.send("knock " + b64u(slot.knock));
+  guest.send("open " + b64u(slot.knock));
   try {
     const first = await guest.text(10_000);
     expect(first === "waiting", `a guest knocking at +${silentS} s got "${first}", want waiting (the host is not live)`);
@@ -93,7 +94,7 @@ async function silentHost(ctx: Ctx): Promise<Record<string, unknown>> {
     const data = slot.data(open.slice(5));
     await data.opened;
     expect((await data.text()).startsWith("ready "), "data got no ready");
-    expect((await guest.text()) === "ready", "guest got no ready");
+    expect((await guest.text()) === "ready host=" + b64u(slot.knock), "guest got no ready");
     data.vanish();
     return { silentS, servedMs };
   } finally {

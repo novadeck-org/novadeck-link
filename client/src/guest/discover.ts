@@ -5,7 +5,7 @@ import { relayRoute } from "../discovery.ts"
 import type { RelayRate } from "../pace.ts"
 import { LinkError } from "./error.ts"
 
-export type Route = { protocol: "r1" | "r2"; maxHosts: number; rate: RelayRate }
+export type Route = { protocol: "v1"; maxHosts: number; rate: RelayRate }
 export const discover = async (origin: string, slot: string, signal?: AbortSignal): Promise<Route> => {
   const controller = new AbortController()
   const abort = () => controller.abort()
@@ -25,7 +25,7 @@ export const discover = async (origin: string, slot: string, signal?: AbortSigna
     }
     const { rate, burst } = body
     if (![rate, burst].every(value => Number.isSafeInteger(value) && value > 0)) throw new Error()
-    return { ...route, maxHosts: route.protocol === "r1" ? 1 : route.maxHosts, rate: { rate, burst } }
+    return { ...route, rate: { rate, burst } }
   } catch (error) {
     if (signal?.aborted) throw new LinkError("aborted")
     if (error instanceof LinkError) throw error

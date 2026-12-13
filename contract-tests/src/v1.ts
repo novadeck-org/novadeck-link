@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Contract 1 (r1 and r2) encoders for the black-box suite: slot, knock, admission header.
+// Contract 1 (v1) encoders for the black-box suite: slot, knock, admission header.
 // Independent of the relay builds on purpose: the suite checks them, it doesn't share their code.
 import { createHash, createPrivateKey, createPublicKey, sign, randomBytes, type KeyObject } from "node:crypto";
 
@@ -52,7 +52,6 @@ export function newSlotKey(): SlotKey {
 }
 
 export interface AdmitInput {
-  format?: 1 | 2;
   key: SlotKey;
   /** The slot's origin. */
   origin: string;
@@ -69,7 +68,7 @@ export function admitHeader(o: AdmitInput): { header: string; signed: Buffer; by
   const nonce = o.nonce ?? randomBytes(16);
   const instance = o.instance ?? randomBytes(16);
   const hasRebind = o.rebind !== undefined && o.rebind !== null;
-  const parts: Buffer[] = [Buffer.from([o.format ?? 1, hasRebind ? 1 : 0]), o.key.publicKey];
+  const parts: Buffer[] = [Buffer.from([1, hasRebind ? 1 : 0]), o.key.publicKey];
   const minute = Buffer.alloc(4);
   minute.writeUInt32BE(o.minute >>> 0);
   parts.push(minute, nonce, instance, o.knock);

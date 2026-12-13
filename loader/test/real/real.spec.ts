@@ -514,17 +514,14 @@ test("a noncanonical host key never reaches the relay or the storage recovery sc
   expect(await kept(page)).toEqual({ devices: [], pins: 0 })
 })
 
-test("a new slot's pin is written only after the handshake succeeds", async ({ page, request }) => {
-  const { protocols } = await (await request.get(host.origin + "/version")).json()
+test("a new slot's pin is written only after the handshake succeeds", async ({ page }) => {
   const wrong = b64u(generateHostKey().publicKey)
   await follow(page, `${host.origin}/#t1.${wrong}.${host.invite().code}`)
-  // r2 waits for that exact key even when another host is online. r1
-  // refuses the knock immediately. Neither route may install the candidate.
-  if (protocols.includes("r2")) {
-    await expect(screen(page)).toHaveAttribute("data-screen", "waiting")
-    await page.getByRole("button", { name: "Cancel" }).click()
-  }
-  await expect(screen(page)).toHaveAttribute("data-screen", /^(scan|not-this-relay|unknown-phone)$/, { timeout: 20_000 })
+  // A named open waits for its exact key even while another host is online.
+  await expect(screen(page)).toHaveAttribute("data-screen", "waiting")
+  expect(await kept(page)).toEqual({ devices: [], pins: 0 })
+  await page.getByRole("button", { name: "Cancel" }).click()
+  await expect(screen(page)).toHaveAttribute("data-screen", "scan", { timeout: 20_000 })
   await expect(page.getByRole("button", { name: /Scan a QR code|Pair with a new QR code/ })).toBeVisible()
   expect(await kept(page)).toEqual({ devices: [], pins: 0 })
   // So the right link still pairs.
@@ -605,7 +602,7 @@ test("resetting an uncertain pairing keeps the pin and warns again on reload", a
   expect(newDevices(before)).toHaveLength(2)
 })
 
-test("initial channel 2 pin on an r1 host control, before an app receives its build", async ({ page }) => {
+test("initial channel 2 pin on a host control, before an app receives its build", async ({ page }) => {
   const pooled = await startHost({ relay: `http://localhost:${relay.port}`,
     originOf: (slot: string) => `http://${slot}.localhost:${relay.port}`, build: appBuild("pooled"), pool: true })
   try {
@@ -640,10 +637,8 @@ test("a channel 2 issuer can revoke a pending key after a lost reply", async ({ 
   } finally { await issuer.stop() }
 })
 
-test("r2 selects another enrolled machine after the first refuses the build or goes offline", async ({ page, request }) => {
-  const { protocols } = await (await request.get(host.origin + "/version")).json()
-  test.skip(!protocols.includes("r2"), "requires a multi-host relay")
-  const common = { relay: `http://localhost:${relay.port}`, protocol: "r2", pool: true,
+test("selects another enrolled machine after the first refuses the build or goes offline", async ({ page }) => {
+  const common = { relay: `http://localhost:${relay.port}`, pool: true,
     originOf: (slot: string) => `http://${slot}.localhost:${relay.port}` }
   const a = await startHost({ ...common, build: appBuild("first") })
   let b
@@ -687,14 +682,12 @@ test("an old runner asks for an update without spending the code", async ({ page
   } finally { await old.stop() }
 })
 
-test("an expired QR leaves no device, so another machine can pair after a new tap", async ({ page, request }) => {
-  const { protocols } = await (await request.get(host.origin + "/version")).json()
-  test.skip(!protocols.includes("r2"), "requires a multi-host relay")
+test("an expired QR leaves no device, so another machine can pair after a new tap", async ({ page }) => {
   const invite = host.invite()
   host.state.codes.delete(invite.code)
   await follow(page, invite.link)
   await expect(screen(page)).toHaveAttribute("data-screen", "scan")
-  const peer = await startHost({ relay: `http://localhost:${relay.port}`, protocol: "r2", slotKey: host.keys.slotKey,
+  const peer = await startHost({ relay: `http://localhost:${relay.port}`, slotKey: host.keys.slotKey,
     originOf: (slot: string) => `http://${slot}.localhost:${relay.port}`, build: appBuild("fresh-qr") })
   try {
     await follow(page, peer.invite().link)

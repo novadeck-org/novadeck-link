@@ -4,9 +4,9 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { readFileSync } from "node:fs";
 import { computer, get, Guest, Host, hostName, OPEN_WILDCARD, pair, sleep, startRelay, Sock, type Relay } from "../src/harness.ts";
-import { admitHeader, b64u, minuteNow } from "../src/r1.ts";
+import { admitHeader, b64u, minuteNow } from "../src/v1.ts";
 
-const vectors = JSON.parse(readFileSync(new URL("../vectors/r1.json", import.meta.url), "utf8"));
+const vectors = JSON.parse(readFileSync(new URL("../vectors/v1.json", import.meta.url), "utf8"));
 
 describe("http surface", () => {
   let relay: Relay;
@@ -22,7 +22,7 @@ describe("http surface", () => {
     assert.ok(Math.abs(time - Date.now()) < 5000);
     assert.ok(r.headers.get("date"));
     const v = JSON.parse(r.text);
-    assert.deepEqual(v.protocols, ["r1", "r2"]);
+    assert.deepEqual(v.protocols, ["v1"]);
     assert.equal(v.maxHosts, 16);
     assert.equal(v.mode, "open");
     assert.equal(v.layout, "wildcard");
@@ -36,8 +36,8 @@ describe("http surface", () => {
     assert.equal(typeof v.time, "number");
   });
 
-  it("/r1/state gives commit, drained, configured", async () => {
-    const r = await get(relay, hostName(computer()), "/r1/state");
+  it("/v1/state gives commit, drained, configured", async () => {
+    const r = await get(relay, hostName(computer()), "/v1/state");
     assert.equal(r.status, 200);
     const s = JSON.parse(r.text);
     assert.equal(s.drained, false);
@@ -54,7 +54,7 @@ describe("http surface", () => {
   });
 
   it("refuses a plain GET on an upgrade path with 426", async () => {
-    const r = await get(relay, hostName(computer()), "/r1/guest");
+    const r = await get(relay, hostName(computer()), "/v1/guest");
     assert.equal(r.status, 426);
     assert.equal(r.text, "upgrade");
   });
@@ -62,6 +62,22 @@ describe("http surface", () => {
   it("serves the loader's / on a slot origin", async () => {
     const r = await get(relay, hostName(computer()), "/");
     assert.equal(r.status, 200);
+  });
+
+  it("old protocol paths refuse HTTP requests and WebSocket upgrades", async () => {
+    const c = computer();
+    for (const prefix of ["r1", "r2"]) {
+      for (const role of ["host", "guest", "data", "state"]) {
+        const path = `/${prefix}/${role}`;
+        const answer = await get(relay, hostName(c), path);
+        assert.equal(answer.status, 404, path);
+        assert.equal(answer.text, "not-found", path);
+        const socket = new Sock(relay, hostName(c), path);
+        const refusal = await socket.refused;
+        assert.equal(refusal.status, 404, path);
+        assert.equal(refusal.reason, "not-found", path);
+      }
+    }
   });
 
   it("404s an unknown path", async () => {
@@ -110,7 +126,7 @@ describe("admission", () => {
       truncated: b64u(bytes.subarray(0, 120)),
     };
     for (const [name, header] of Object.entries(cases)) {
-      const s = new Sock(relay, hostName(c), "/r1/host", header ? { "novadeck-tunnel-admit": header } : {});
+      const s = new Sock(relay, hostName(c), "/v1/host", header ? { "novadeck-tunnel-admit": header } : {});
       assert.equal(await refusedWith(s), "400 malformed", name);
     }
   });
@@ -124,7 +140,7 @@ describe("admission", () => {
       } catch {
         continue;
       }
-      const s = new Sock(relay, hostName(c), "/r1/host", { "novadeck-tunnel-admit": header });
+      const s = new Sock(relay, hostName(c), "/v1/host", { "novadeck-tunnel-admit": header });
       assert.equal(await refusedWith(s), "400 malformed", rebind);
     }
   });
@@ -155,7 +171,7 @@ describe("admission", () => {
     const h = admitHeader({ key: c.key, origin: `https://${hostName(c)}`, minute: minuteNow(), knock: c.knock });
     const bad = Buffer.from(h.bytes);
     bad[110] ^= 1; // inside the signature
-    assert.equal(await refusedWith(new Sock(relay, hostName(c), "/r1/host", { "novadeck-tunnel-admit": b64u(bad) })), "401 signature");
+    assert.equal(await refusedWith(new Sock(relay, hostName(c), "/v1/host", { "novadeck-tunnel-admit": b64u(bad) })), "401 signature");
   });
 
   it("ignores a secret sent in open mode", async () => {
@@ -192,7 +208,7 @@ describe("admission", () => {
     b.close();
   });
 
-  it("another instance replaces the slot's host with 4004, and pairs survive", async () => {
+  it("another instance replaces the host at its knock with 4004, and pairs survive", async () => {
     const c = computer();
     const a = new Host(relay, c);
     await a.opened;
@@ -208,9 +224,9 @@ describe("admission", () => {
     for (const s of [guest, data, p2.guest, p2.data, b]) s.close();
   });
 
-  it("answers each refusal vector as r1.json says", async () => {
+  it("answers each refusal vector as v1.json says", async () => {
     for (const v of vectors.refusals as { name: string; header: string; expect: string }[]) {
-      const s = new Sock(relay, `${vectors.slot}.novadeck.link`, "/r1/host", { "novadeck-tunnel-admit": v.header });
+      const s = new Sock(relay, `${vectors.slot}.novadeck.link`, "/v1/host", { "novadeck-tunnel-admit": v.header });
       assert.equal(await refusedWith(s), v.expect, v.name);
     }
   });
@@ -222,18 +238,21 @@ describe("admission", () => {
 
 describe("admission: per-IP rate", () => {
   let relay: Relay;
-  before(async () => (relay = await startRelay({ ...OPEN_WILDCARD, IP_RATE: "10" })));
+  before(async () => (relay = await startRelay({ MODE: "open", DOMAIN: OPEN_WILDCARD.DOMAIN })));
   after(() => relay.stop());
 
-  it("both prefixes spend one per-IP allowance, including plain GETs and upgrades", async (t) => {
+  it("plain GETs and upgrades under /v1/ share the default 50 requests per IP", async (t) => {
     if (process.env.RELAY_TARGET === "cloudflare") return t.skip("a Cloudflare rule, not code");
     const c = computer();
     const statuses: number[] = [];
-    for (let i = 0; i < 12; i++) statuses.push((await get(relay, hostName(c), i % 2 ? "/r1/state" : "/r2/guest")).status);
+    for (let i = 0; i < 52; i++) statuses.push((await get(relay, hostName(c), i % 2 ? "/v1/state" : "/v1/guest")).status);
     assert.equal(statuses.filter((s) => s === 429).length, 2);
     const g = new Guest(relay, hostName(c), c.knock);
     assert.equal((await g.refused).status, 429);
-    assert.equal((await new Host(relay, c, { protocol: "r2" }).refused).status, 429);
-    await sleep(10);
+    assert.equal((await new Host(relay, c).refused).status, 429);
+    assert.equal((await get(relay, hostName(c), "/version")).status, 200);
+    for (const prefix of ["r1", "r2"]) {
+      assert.equal((await get(relay, hostName(c), "/" + prefix + "/state")).status, 404);
+    }
   });
 });

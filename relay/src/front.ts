@@ -4,7 +4,6 @@
 
 import { ADMIT_HEADER, isRefusal, verifyAdmit, type Admission } from "./admit.ts";
 import { SLOT_RE } from "./bytes.ts";
-import type { Protocol } from "./slot.ts";
 import type { Settings } from "./settings.ts";
 
 export interface LoaderMeta {
@@ -37,9 +36,9 @@ export type Route =
   | { kind: "accept-close"; code: number; reason: string }
   /** /version in the single layout: the slot object adds the binding. */
   | { kind: "version"; object: string }
-  | { kind: "host"; protocol: Protocol; object: string; admission: Admission }
-  | { kind: "guest"; protocol: Protocol; object: string }
-  | { kind: "data"; protocol: Protocol; object: string; token: string | null };
+  | { kind: "host"; object: string; admission: Admission }
+  | { kind: "guest"; object: string }
+  | { kind: "data"; object: string; token: string | null };
 
 /** The name of the single layout's one slot object. Not slot-shaped, so it can't collide. */
 export const SINGLE = "single";
@@ -92,7 +91,7 @@ export function versionBody(settings: Settings, loader: LoaderMeta, now: number,
     commit: settings.commit,
     loader: loader.commit,
     policy: loader.policy ?? null,
-    protocols: ["r1", "r2"],
+    protocols: ["v1"],
     maxHosts: settings.maxHosts,
     channels: loader.channelVersions,
     mode: settings.mode,
@@ -143,9 +142,8 @@ export async function route(req: FrontRequest, settings: Settings, loader: Loade
   const answer = (a: Answer): Route => ({ kind: "answer", answer: a });
 
   const path = req.pathname;
-  const protocol = path.startsWith("/r2/") ? "r2" : "r1";
-  const guest = path === `/${protocol}/guest`;
-  const data = path === `/${protocol}/data`;
+  const guest = path === "/v1/guest";
+  const data = path === "/v1/data";
   let slot: string | null = null;
   if (settings.layout === "wildcard") {
     const label = slotOfHost(settings, req.host);
@@ -164,29 +162,28 @@ export async function route(req: FrontRequest, settings: Settings, loader: Loade
     if (settings.layout === "single" && settings.configured) return { kind: "version", object };
     return answer(versionAnswer(settings, loader.loader, now, null));
   }
-  if (path === "/r1/state") {
+  if (path === "/v1/state") {
     return answer(json({ commit: settings.commit, drained: settings.drained, configured: settings.configured, time: now }, now));
   }
 
-  if (guest || data || path === `/${protocol}/host`) {
+  if (guest || data || path === "/v1/host") {
     if (!req.upgrade) return answer(refusal(426, "upgrade", now));
     if (settings.drained) return { kind: "accept-close", code: 4007, reason: "drained" };
     if (!settings.configured) {
       if (guest) return { kind: "accept-close", code: 4003, reason: "unconfigured" };
       return answer(refusal(503, "unconfigured", now));
     }
-    if (guest) return { kind: "guest", protocol, object };
-    if (data) return { kind: "data", protocol, object, token: req.header("novadeck-tunnel-pair") };
+    if (guest) return { kind: "guest", object };
+    if (data) return { kind: "data", object, token: req.header("novadeck-tunnel-pair") };
     const origin = originOf(settings, req.host, slot);
-    const verdict = await verifyAdmit(req.header(ADMIT_HEADER), settings, origin, slot, now, protocol);
+    const verdict = await verifyAdmit(req.header(ADMIT_HEADER), settings, origin, slot, now);
     if (isRefusal(verdict)) return answer(refusal(verdict.status, verdict.reason, now));
-    return { kind: "host", protocol, object, admission: verdict };
+    return { kind: "host", object, admission: verdict };
   }
 
   if (req.method === "GET" || req.method === "HEAD") {
     const served = loader.serveLoader(req.method, path);
     if (served) return answer({ status: served.status, headers: { date: new Date(now).toUTCString(), ...served.headers }, body: served.body });
   }
-  if (!settings.configured) return answer(refusal(503, "unconfigured", now));
   return answer(refusal(404, "not-found", now));
 }

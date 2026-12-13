@@ -16,10 +16,11 @@ async function admits(slot: Slot, secret: string): Promise<string> {
   const h = slot.host({ secret });
   try {
     await h.opened;
-    h.vanish();
-    return "admitted";
+    return await h.text();
   } catch (e) {
     return String(e).replace(/^Error: /, "");
+  } finally {
+    h.vanish();
   }
 }
 
@@ -32,7 +33,7 @@ async function nudge(slot: Slot, done: () => boolean, ms: number): Promise<boole
       const g = slot.guest();
       guests.push(g);
       await g.opened.catch(() => {});
-      if (g.open) g.send("knock " + b64uKnock(slot));
+      if (g.open) g.send("open " + b64uKnock(slot));
       await sleep(2000);
       return done();
     }, ms, 3000);

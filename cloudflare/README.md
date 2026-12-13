@@ -36,27 +36,22 @@ Found under `wrangler dev`:
 - `wrangler dev` restarts drop every socket, as deploys do on Cloudflare. So settings changed under
   live sockets can't be reached locally; the Node build tests that path.
 
-## Moving to r2
+## Relay v1
 
-1. Deploy the reservation ownership fix, then the reader that accepts both
-   attachment formats and checks the verified secret again in the object.
-   It still advertises r1. Keep the same object namespace and binding.
-2. Before activating the r2 front, confirm the reader is live. Configure a
-   **single** zone rate rule per IP for both URI path prefixes, `/r1/` and
-   `/r2/`, including ordinary requests. The default is 50 per 10 seconds.
-   Local Wrangler cannot verify a zone rule.
-3. Enable the r2 front only after those checks. Leave at least ten minutes
-   between routine builds. Check that `/version` reports `["r1","r2"]`,
-   `configured: true` and the desired `maxHosts`. Loader channel support is
-   separate. A control on either path can serve guests on both.
-4. To roll back, restore the reader build. Older objects cannot interpret r2
-   instructions or v2 attachments. Keep the admission guard during recovery
-   and secret changes.
+Keep the Worker binding, `SlotObject` class and object namespace. The relay
+accepts one socket attachment format. Sockets with an unknown format close
+with `4008 lost` on wake.
+
+Configure one zone rate rule for all requests whose URI path starts with
+`/v1/`, including ordinary requests. The default is 50 per IP per 10 seconds.
+Local Wrangler cannot verify a zone rule. Check that `/version` reports
+`protocols: ["v1"]`, `configured: true`, the desired `maxHosts` and the
+loader's `channels`.
 
 Set `MAX_HOSTS` to a decimal integer from 1 to 65, default 16. The limit covers
 distinct hosts with a control or surviving pair per slot. `503 slot-full` means
 a new host must wait for room or a higher limit. Existing hosts can reconnect.
-The Node build reads the same environment variable and enforces the combined
+The Node build reads the same environment variable and enforces the same
 IP rule in process. See `PROTOCOL.md` §§1.12–1.17.
 
 ## Deploys from CI (only on the owner's go)
@@ -121,8 +116,8 @@ The policy starts in `any` mode. Its public keys, version floor and revoked buil
 policy serves its refusal page in place of the loader and worker.
 
 `smoke.ts` takes a fresh throwaway slot on `https://{slot}.novadeck.link` and checks `/version`,
-`/r1/state` and the loader's `/`; a host's admission and `ping`; a guest's knock and a pair with
-`ready` on both; 1 MiB each way with receipts; and a close crossing, with how late the close frame
+`/v1/state` and the loader's `/`; a host's `admitted` and `ping`; a guest's named open and a pair with
+`ready host=K` for the guest and limits for the host; 1 MiB each way with receipts; and a close crossing, with how late the close frame
 and the connection's end came. It prints a JSON report and exits 1 on any failure. The version
 check waits for the deployed commit and the snapshot's policy format, revision and SHA-256 digest.
 It makes up to three reads at 180-second intervals, honoring a longer `Retry-After`, so an old edge

@@ -11,7 +11,7 @@ import { newKey } from "../raw.ts"
 export const link = (w: World) => {
   globalThis.fetch = async () => Response.json({
     relay: "novadeck-link", configured: true, drained: false, layout: "wildcard",
-    channels: [2], protocols: ["r1"], ...w.relay.limits,
+    channels: [2], protocols: ["v1"], maxHosts: 16, ...w.relay.limits,
   })
   return { slot, origin, hostKey: w.hostPublicKey, clock: w.clock, webSocket: w.relay.guestSocket }
 }

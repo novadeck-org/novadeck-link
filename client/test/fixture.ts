@@ -186,7 +186,7 @@ export const world = (options: { clock?: VirtualClock; pool?: HostOptions["pool"
     ...(options.pool !== false && { pool: options.pool ?? { runnerId, pins: () => ({ add: [{ runnerId, hostKey: hostKey.publicKey }], drop: [] }) } }),
     slot,
     origin: options.hostOrigin ?? origin,
-    dataUrl: `wss://${slot}.novadeck.link/r1/data`,
+    dataUrl: `wss://${slot}.novadeck.link/v1/data`,
     maxSend: options.maxSend ?? 40 * 1024 * 1024,
     ...(options.aggregateBudget !== undefined && { aggregateBudget: options.aggregateBudget }),
     dial: relay.dataSocket,
@@ -213,7 +213,7 @@ export const world = (options: { clock?: VirtualClock; pool?: HostOptions["pool"
     guest: async (o = {}) => {
       globalThis.fetch = async () => Response.json({
         relay: "novadeck-link", configured: true, drained: false, layout: "wildcard",
-        channels: [2], protocols: ["r1"], ...relay.limits,
+        channels: [2], protocols: ["v1"], maxHosts: 16, ...relay.limits,
       })
       const view = o.view ?? new ClockView(clock)
       const options: GuestOptions = {

@@ -86,19 +86,19 @@ const computer = (port: number) => {
   const hostKey = generateHostKey()
   const host = `${slotOf(slotKey.publicKey)}.localhost:${port}`
   const header = () => admissionHeader({ slotKey, hostPublicKey: hostKey.publicKey, origin: `http://${host}`, instance: crypto.getRandomValues(new Uint8Array(16)), minute: Math.floor(Date.now() / 60_000) })
-  return { host, header, knock: `knock ${b64u(knockOf(hostKey.publicKey))}` }
+  return { host, header, knock: b64u(knockOf(hostKey.publicKey)) }
 }
 
 const guestCloseLag = async (port: number, kind: Kind) => {
   const c = computer(port)
-  const control = open("global", `ws://${c.host}/r1/host`, { "novadeck-tunnel-admit": c.header() })
+  const control = open("global", `ws://${c.host}/v1/host`, { "novadeck-tunnel-admit": c.header() })
   await opened(control)
   const token = text(control, (t) => t.startsWith("open "))
-  const guest = open("global", `ws://${c.host}/r1/guest`)
+  const guest = open("global", `ws://${c.host}/v1/guest`)
   await opened(guest)
-  const guestReady = text(guest, (t) => t === "ready")
-  guest.send(c.knock)
-  const data = open(kind, `ws://${c.host}/r1/data`, { "novadeck-tunnel-pair": (await token).slice(5) })
+  const guestReady = text(guest, (t) => t === "ready host=" + c.knock)
+  guest.send("open " + c.knock)
+  const data = open(kind, `ws://${c.host}/v1/data`, { "novadeck-tunnel-pair": (await token).slice(5) })
   const dataReady = text(data, (t) => t.startsWith("ready"))
   await opened(data)
   await Promise.all([guestReady, dataReady])
@@ -113,12 +113,12 @@ const guestCloseLag = async (port: number, kind: Kind) => {
 
 const supersededLag = async (port: number, kind: Kind) => {
   const c = computer(port)
-  const first = open(kind, `ws://${c.host}/r1/host`, { "novadeck-tunnel-admit": c.header() })
+  const first = open(kind, `ws://${c.host}/v1/host`, { "novadeck-tunnel-admit": c.header() })
   await opened(first)
   const heard = closed(first)
   await sleep(200)
   const at = performance.now()
-  const second = open("global", `ws://${c.host}/r1/host`, { "novadeck-tunnel-admit": c.header() })
+  const second = open("global", `ws://${c.host}/v1/host`, { "novadeck-tunnel-admit": c.header() })
   await opened(second)
   const r = await Promise.race([heard, sleep(45_000).then(() => null)])
   second.close()

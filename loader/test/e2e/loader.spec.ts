@@ -43,6 +43,7 @@ test.beforeEach(() => {
     hostKey: hostKeyA,
     unreadable: false,
     close: undefined,
+    protocols: undefined,
     channels: undefined,
     filesDown: false,
     loseAnswer: false,
@@ -204,29 +205,6 @@ test("a new QR code starts from the relay's /version again, keeping the key and 
   await page.getByRole("button", { name: "Pair with a new QR code" }).click()
   await expect(screen(page)).toHaveAttribute("data-screen", "scan")
   expect(stub.state.requests).toContain("/version")
-  expect(await clientRecords(page)).toEqual(expect.arrayContaining(["device", `pin:${slotA}`]))
-})
-
-test("a relay's unknown-phone close deletes nothing: Try again asks the computer, which still knows the phone", async ({ page }) => {
-  await pairA(page)
-  const before = await clientRecords(page)
-  expect(before).toEqual(expect.arrayContaining(["device", `pin:${slotA}`]))
-  stub.state.close = { code: 4002, reason: "unknown-phone", advice: "unpaired" }
-  await page.goto(`${stub.origin(slotA)}/`)
-  await expect(screen(page)).toHaveAttribute("data-screen", "unknown-phone")
-  expect(await clientRecords(page)).toEqual(before)
-  stub.state.close = undefined
-  await page.getByRole("button", { name: "Try again" }).click()
-  await expectApp(page)
-  expect(await clientRecords(page)).toEqual(before)
-})
-
-test("a relay's unknown-phone close offers a new QR code without forgetting the pin", async ({ page }) => {
-  await pairA(page)
-  stub.state.close = { code: 4002, reason: "unknown-phone", advice: "unpaired" }
-  await page.goto(`${stub.origin(slotA)}/`)
-  await page.getByRole("button", { name: "Pair with a new QR code" }).click()
-  await expect(screen(page)).toHaveAttribute("data-screen", "scan")
   expect(await clientRecords(page)).toEqual(expect.arrayContaining(["device", `pin:${slotA}`]))
 })
 
@@ -960,6 +938,17 @@ test.describe("what the relay and the computer say", () => {
     await page.goto(`${stub.origin(slotA)}/`)
     await expect(screen(page)).toHaveAttribute("data-screen", "relay-update")
     await expect(screen(page)).toContainText("doesn't match the version this loader expects")
+  })
+
+  test("a relay whose /version lacks v1 needs an update before opening a guest", async ({ page }) => {
+    stub.state.protocols = ["v2"]
+    const sockets: string[] = []
+    page.on("websocket", socket => sockets.push(socket.url()))
+    await page.goto(linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+    await expect(screen(page)).toHaveAttribute("data-screen", "relay-update")
+    expect(sockets).toEqual([])
+    expect(stub.state.requests.some(path => path.startsWith("/__stub/"))).toBe(false)
+    expect(await clientRecords(page)).toEqual([])
   })
 
   test("a relay whose /version shares no channel version with its client.js needs an update", async ({ page }) => {

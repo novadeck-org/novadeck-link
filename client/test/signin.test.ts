@@ -139,18 +139,6 @@ test("pins: a pinned slot refuses a different host key; a new slot's candidate p
   await assert.rejects(openGuest({ slot, origin, hostKey: "not base64url!" }), (e: unknown) => e instanceof LinkError && e.kind === "bad-link")
 })
 
-test("an old QR code with the wrong key: the knock fails (4002) and no pin is written", async () => {
-  const w = world()
-  const wrong = generateHostKey()
-  const { guest } = await w.guest({ hostKey: wrong.publicKey })
-  w.runner.codes.add("c")
-  const r = await drive(w.clock, guest.signIn({ code: "c", name: "n" }).catch((e: unknown) => e))
-  // The relay's refusal isn't the computer's word: this relay's computer doesn't hold the link's
-  // key, which is never "unpaired" (security review 12-09, finding 4).
-  assert.equal((r as LinkError).ending?.advice, "not-this-relay")
-  assert.equal(guest.pinned, false)
-})
-
 test("a relay that lets a wrong key through: the Noise handshake fails and no pin is written", async () => {
   const w = world()
   const wrong = generateHostKey()
@@ -258,15 +246,15 @@ test("a pending device that can't reach its computer: connect throws `ended` wit
   await drive(w.clock, guest.signIn({ code: "c1", name: "phone" }).catch(() => null))
   const pending = await guest.device()
   assert.equal(pending?.state, "pending")
-  // The computer was rebound to a new key: the relay refuses this one's knock with 4002.
+  // The computer was rebound to a new key: the original key stays offline.
   w.relay.knock = b64u(knockOf(generateHostKey().publicKey))
-  const r = await drive(w.clock, guest.connect().catch((e: unknown) => e))
+  const r = await drive(w.clock, guest.connect().catch((e: unknown) => e), 660_000, 500)
   assert.ok(r instanceof LinkError && r.kind === "ended", String(r))
-  assert.deepEqual([r.ending?.code, r.ending?.advice], [4002, "not-this-relay"])
+  assert.deepEqual([r.ending?.code, r.ending?.advice], [4000, "offline"])
   assert.deepEqual(await guest.device(), pending, "the pending key is kept for a later settle")
-  const settled = await drive(w.clock, guest.settle())
+  const settled = await drive(w.clock, guest.settle(), 660_000, 500)
   assert.ok(settled.outcome === "pending", "settle() still says: not settled")
-  assert.deepEqual([settled.ending.code, settled.ending.advice], [4002, "not-this-relay"])
+  assert.deepEqual([settled.ending.code, settled.ending.advice], [4000, "offline"])
 })
 
 /** A guest whose sign-in finished on the computer but never heard so: its key is pending. */
@@ -457,11 +445,7 @@ test("a pin that can't be written stops the sign-in before the code is spent, an
 
 test("a sign-in that never reaches the computer keeps no key: with no pin there's nothing to settle", async () => {
   const w = world()
-  // A link whose key isn't this computer's: the relay refuses the knock.
-  const wrong = await w.guest({ hostKey: generateHostKey().publicKey })
   w.runner.codes.add("c")
-  await drive(w.clock, wrong.guest.signIn({ code: "c", name: "phone" }).catch(() => null))
-  assert.deepEqual(await stored({ slot, origin }), { pinned: false, device: null })
   // The right link, but the computer is away, and the person gives up waiting.
   const { guest } = await w.guest()
   w.relay.hostLive = false

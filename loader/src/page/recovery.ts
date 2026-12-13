@@ -69,11 +69,10 @@ export async function offline(guest: Guest, retry: Action, where: Where, ending:
 }
 
 const showEndingScreen = (ending: Ending | undefined, retry: Action, more: readonly Action[], hint?: string): void => {
-  // The computer (signed, inside the channel) or the relay (refusing the knock) doesn't know this
-  // phone. Neither deletes anything here, and a new QR code is the way on.
-  const unknownPhone = (): void =>
+  // The computer's authenticated answer says it doesn't know this phone.
+  const unpaired = (): void =>
     show({
-      id: "unknown-phone",
+      id: "unpaired",
       title: "Your computer doesn't know this phone",
       lines: ["Make a new QR code on your computer and scan it. Nothing was deleted on this phone."],
       actions: [retry, ...more],
@@ -84,7 +83,7 @@ const showEndingScreen = (ending: Ending | undefined, retry: Action, more: reado
     case "offline":
       return show({ id: "computer-offline", title: "Your computer isn't connected", lines: [hint ?? "Make sure Novadeck is running on it and it's awake."], actions: [retry] })
     case "unpaired":
-      return unknownPhone()
+      return unpaired()
     case "paused":
       return show({ id: "paused", title: "The relay is paused", lines: ["Try again in a few minutes."], actions: [retry] })
     case "update-page":
@@ -94,9 +93,6 @@ const showEndingScreen = (ending: Ending | undefined, retry: Action, more: reado
     case "too-many-tabs":
       return show({ id: "too-many-tabs", title: "Too many Novadeck tabs are open on this phone", lines: ["Close one, then try again."], actions: [retry] })
     case "not-this-relay":
-      // The relay refused this link's knock (`4002 unknown-phone`): its computer doesn't hold this
-      // key. That's the relay's word, not the computer's, so it isn't `unpaired` (client #29).
-      if (ending.reason.startsWith("unknown-phone")) return unknownPhone()
       return ending.reason.startsWith("unconfigured")
         ? show({ id: "unconfigured", title: "This relay isn't set up yet", lines: ["Finish setting it up, then try again."], actions: [retry] })
         : show({ id: "not-this-relay", title: "This relay doesn't serve your computer", lines: ["Make a new QR code on your computer."], actions: [retry, ...more] })

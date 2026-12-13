@@ -104,7 +104,7 @@ try {
   await run("attempts")
   console.log("ok attempts: replacement, interruption, two sign-out generations, crash cleanup")
   await run("pool")
-  console.log("ok pool: r2 selection, r1 fallback, wire acceptance, refresh and moved")
+  console.log("ok pool: v1 selection, failover, wire acceptance, refresh and moved")
   assert.deepEqual(await run("wipe"), { left: [] })
   console.log("ok wipe: deleteStorage removes the database")
   assert.deepEqual(errors, [])

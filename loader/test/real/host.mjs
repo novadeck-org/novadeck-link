@@ -10,7 +10,7 @@ import { pathToFileURL } from "node:url"
  * Starts a host on the relay at `relay` (its http base, e.g. http://localhost:8787), for the
  * origin `originOf(slot)` gives. `build` is `{ manifest, files }` as test/stub/server.mjs makes.
  */
-export const startHost = async ({ relay, originOf, build, signed, pool = true, protocol = "r1", secret, rebind, hostKey: givenHostKey, slotKey: givenSlotKey }) => {
+export const startHost = async ({ relay, originOf, build, signed, pool = true, secret, rebind, hostKey: givenHostKey, slotKey: givenSlotKey }) => {
   // LINK_CLIENT_HOST names the host role's entry when the package isn't in this workspace yet.
   const lib = await import(process.env.LINK_CLIENT_HOST ? pathToFileURL(process.env.LINK_CLIENT_HOST).href : "@novadeck/link-client/host")
   const slotKey = givenSlotKey ?? lib.generateSlotKey()
@@ -38,7 +38,7 @@ export const startHost = async ({ relay, originOf, build, signed, pool = true, p
     hostKey,
     slot,
     origin,
-    dataUrl: `${ws}/${protocol}/data`,
+    dataUrl: `${ws}/v1/data`,
     maxSend: 40 * 1024 * 1024,
     wire: (connection) => connection.close(1000, "no wire in the loader's tests"),
     onEvent: (event) => state.events.push(event),
@@ -83,7 +83,6 @@ export const startHost = async ({ relay, originOf, build, signed, pool = true, p
   const connect = () =>
     new Promise((resolve, reject) => {
       const header = lib.admissionHeader({
-        protocol,
         slotKey,
         hostPublicKey: hostKey.publicKey,
         origin,
@@ -92,11 +91,10 @@ export const startHost = async ({ relay, originOf, build, signed, pool = true, p
         ...(secret ? { secret } : {}),
         ...(rebind ? { rebind } : {}),
       })
-      const socket = new WebSocket(`${ws}/${protocol}/host`, { headers: { "Novadeck-Tunnel-Admit": header } })
+      const socket = new WebSocket(`${ws}/v1/host`, { headers: { "Novadeck-Tunnel-Admit": header } })
       socket.addEventListener("open", () => {
         state.here = true
         pinger = setInterval(() => socket.send("ping"), 30_000)
-        if (protocol === "r1") resolve(socket)
       })
       socket.addEventListener("message", (event) => {
         if (typeof event.data !== "string") return

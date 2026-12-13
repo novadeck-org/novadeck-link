@@ -12,7 +12,7 @@ import { after, before, describe, it } from "node:test";
 
 process.env.RELAY_TARGET = "cloudflare";
 const { computer, DOMAIN, get, Host, hostName, pair, SECRET, sleep, startRelay } = await import("../../contract-tests/src/harness.ts");
-const { admitHeader, minuteNow } = await import("../../contract-tests/src/r1.ts");
+const { admitHeader, minuteNow } = await import("../../contract-tests/src/v1.ts");
 type Relay = Awaited<ReturnType<typeof startRelay>>;
 
 const KiB = 1024;

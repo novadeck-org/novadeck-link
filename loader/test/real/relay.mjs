@@ -40,7 +40,7 @@ export const startRelay = async ({ port: given, layout = "wildcard", secret,
     LOADER_MODULE: join(root, "dist/serve.js"),
     STATE_DIR: mkdtempSync(join(process.env.SCRATCH ?? tmpdir(), "relay-state-")),
     // Every test's page and the test host reach the relay from one address, and a fast run of
-    // them passes its limit for one (50 requests under /r1/ in 10 s), which answers 429: a pairing
+    // them passes its limit for one (50 requests under /v1/ in 10 s), which answers 429: a pairing
     // then stops at "The connection dropped" for no fault of the loader's.
     IP_RATE: "1000",
     ...(layout === "wildcard"

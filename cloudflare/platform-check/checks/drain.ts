@@ -4,7 +4,7 @@
 // is watched from the moment the deploy returns:
 //
 //   new connections            guest, host and data upgrades are accepted and closed 4007 by the
-//                              front within seconds; /version and /r1/state say drained
+//                              front within seconds; /version and /v1/state say drained
 //   busy slot, pair + pending  the busy pair keeps forwarding on old code until Cloudflare's reset
 //   guest                      drops it with 1006 (60-360 s deferred, within 90 s forced); the
 //                              guest waiting in the same slot ends 4007 or 1006 in the same window
@@ -31,7 +31,7 @@ async function newConnections(ctx: Ctx): Promise<Record<string, unknown>> {
     await dt.opened.catch(() => {});
     const cd = await dt.closedWithin(5000);
     const v = await s.version();
-    const st = JSON.parse((await s.get("/r1/state")).body) as { drained: boolean };
+    const st = JSON.parse((await s.get("/v1/state")).body) as { drained: boolean };
     facts = { guest: `${c.code} ${c.reason}`, host: ch ? `${ch.code} ${ch.reason}` : "open", data: cd ? `${cd.code} ${cd.reason}` : "open", versionDrained: v.drained, stateDrained: st.drained };
     return ch?.code === 4007 && cd?.code === 4007 && v.drained === true && st.drained === true;
   }, ctx.flags.num("new-conn-wait", 60) * 1000, 2000);
@@ -60,13 +60,13 @@ export async function drain(ctx: Ctx): Promise<void> {
     await busyHost.closed;
     const pending = busySlot.guest();
     await pending.opened;
-    pending.send("knock " + b64uKnock(busySlot));
+    pending.send("open " + b64uKnock(busySlot));
     expect((await pending.text()) === "waiting", "the pending guest was not told waiting");
     const hib = await Live.open(new Slot(ctx.target));
     const wSlot = new Slot(ctx.target);
     const waiter = wSlot.guest();
     await waiter.opened;
-    waiter.send("knock " + b64uKnock(wSlot));
+    waiter.send("open " + b64uKnock(wSlot));
     expect((await waiter.text()) === "waiting", "the lone guest was not told waiting");
     const ctlSlot = new Slot(ctx.target);
     const ctl = await ctlSlot.hostUp();

@@ -14,7 +14,7 @@ import { createHost, generateHostKey } from "../src/host/index.ts"
 import { Initiator, keyPairFrom, NoiseError, Responder } from "../src/noise.ts"
 import { drive, pair, slot, world, type World } from "./fixture.ts"
 
-const hostOptionsFor = (w: World) => ({ hostKey: generateHostKey(), slot, origin: "", dataUrl: "wss://x/r1/data", maxSend: 1, wire: w.runner.wire, bootstrap: w.runner.bootstrap })
+const hostOptionsFor = (w: World) => ({ hostKey: generateHostKey(), slot, origin: "", dataUrl: "wss://x/v1/data", maxSend: 1, wire: w.runner.wire, bootstrap: w.runner.bootstrap })
 
 const vectorsPath = fileURLToPath(new URL("./vectors/channel-v1.json", import.meta.url))
 const poolVectors = fileURLToPath(new URL("./vectors/channel-v2.json", import.meta.url))

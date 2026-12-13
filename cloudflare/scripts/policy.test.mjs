@@ -173,7 +173,7 @@ test("smoke retries a stale commit and refuses missing or mismatched policy", as
   const delays = join(scratch, "delays.jsonl")
   await writeFile(timers, `import {appendFileSync} from "node:fs"; const original = globalThis.setTimeout; globalThis.setTimeout = (fn, ms, ...args) => { if (ms >= 180000) { appendFileSync(${JSON.stringify(delays)}, JSON.stringify(ms) + "\\n"); return original(fn, 1, ...args) } return original(fn, ms, ...args) };`)
   const sha = "d".repeat(40)
-  const version = { ...live(1, digestOf(raw(baseline)), sha), configured: true, layout: "wildcard" }
+  const version = { ...live(1, digestOf(raw(baseline)), sha), protocols: ["v1"], maxHosts: 16, channels: [2], configured: true, layout: "wildcard" }
   let responses = []
   let reads = 0
   let retryAfter
@@ -182,7 +182,7 @@ test("smoke retries a stale commit and refuses missing or mismatched policy", as
   const args = ["--import", timers, script, "--origin", origin, "--commit", sha, "--policy", policyFile]
   responses = [{ ...version, commit: "e".repeat(40) }, version]
   const accepted = await run(process.execPath, args)
-  assert.equal(accepted.code, 1) // The mock deliberately stops at /r1/state.
+  assert.equal(accepted.code, 1) // The mock deliberately stops at /v1/state.
   assert.equal(JSON.parse(accepted.stdout).steps.version.ok, true, accepted.stdout + accepted.stderr)
   assert.equal(reads, 2)
   for (const policy of [undefined, null, { ...version.policy, digest: "f".repeat(64) }, { ...version.policy, revision: 2 }]) {

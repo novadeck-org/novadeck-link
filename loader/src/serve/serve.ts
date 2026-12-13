@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // What the relay serves of the loader (design §6, "Paths on the slot's origin"): one function
 // with no I/O, the same in the Node and Cloudflare builds. The build inlines every file with the
-// headers it's served with; the relay routes every GET or HEAD that isn't `/version` or `/r1/*`
+// headers it's served with; the relay routes every GET or HEAD that isn't `/version` or `/v1/*`
 // here, and answers its own 404 for a null.
 // @ts-expect-error: the build provides it.
 import { assets, meta } from "virtual:loader-assets"

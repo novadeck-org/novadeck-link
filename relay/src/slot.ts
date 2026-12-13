@@ -32,15 +32,13 @@ export interface Platform {
   checkBuffered: boolean;
 }
 
-export type Protocol = "r1" | "r2";
-// Keep r1 attachments readable by the pre-reader build during a rollback.
-const version = (protocol: Protocol) => protocol === "r1" ? 1 : 2;
+// Attachment format for the unified protocol. Earlier formats are discarded on wake.
+const ATTACHMENT_VERSION = 3;
 
 type GuestState = "new" | "waiting" | "checked" | "pairing" | "spliced";
 
 interface Base {
   v: number;
-  protocol: Protocol;
   id: string;
   at: number;
   /** Set just before the relay closes the socket, so lookups skip it while it closes. */
@@ -62,7 +60,6 @@ export interface GuestA extends Base {
   knock?: string;
   /** Socket that checked the knock and owns any reservation, even across a wake. */
   controlId?: string;
-  controlProtocol?: Protocol;
   any?: boolean;
   token?: string;
   tokenAt?: number;
@@ -151,7 +148,7 @@ export class Slot {
     const out: { s: RelaySocket; a: Attachment }[] = [];
     for (const s of this.p.sockets(tag)) {
       const a = att(s);
-      if (a && (a.v === 1 || a.v === 2) && !a.gone) out.push({ s, a });
+      if (a && a.v === ATTACHMENT_VERSION && !a.gone) out.push({ s, a });
     }
     return out;
   }
@@ -169,10 +166,9 @@ export class Slot {
   }
 
   /** A pair still holds its host's place after the control disconnects. */
-  private occupied(replacingR1With?: string): Set<string> {
+  private occupied(): Set<string> {
     const keys = new Set<string>();
     for (const { a } of this.controls()) {
-      if (replacingR1With && a.protocol === "r1" && a.knock !== replacingR1With) continue;
       keys.add(a.knock);
     }
     for (const { a } of this.guests()) if (a.state === "spliced" && a.knock) keys.add(a.knock);
@@ -229,8 +225,6 @@ export class Slot {
     this.alarmAt = await this.p.getAlarm();
     if (this.s.layout === "single") this.binding = (await this.p.get<Binding | null>("binding")) ?? null;
     const sockets = this.p.sockets();
-    // Read v1 controls before checking deny. A v1 data socket gets its knock from
-    // its reciprocal guest after reading both attachments.
     if (this.s.layout === "wildcard" && sockets.some((socket) => {
       const a = att(socket);
       return a?.role === "control" && !a.gone && this.s.deniedSlots.has(a.slot);
@@ -238,25 +232,9 @@ export class Slot {
       this.turnAway();
       return;
     }
-    const oldData: { s: RelaySocket; a: DataA }[] = [];
     for (const s of sockets) {
       const a = att(s);
-      if (!a || (a.v !== 1 && a.v !== 2)) this.shut(s, 4008, "lost");
-      else if (a.v === 1 && !a.gone && a.protocol === undefined) {
-        a.protocol = "r1";
-        if (a.role === "data") oldData.push({ s, a });
-        if (a.role === "guest") {
-          delete a.controlProtocol;
-          delete a.any;
-        }
-        this.save(s, a);
-      } else if ((a.protocol !== "r1" && a.protocol !== "r2") || a.v !== version(a.protocol)) {
-        this.shut(s, 4008, "lost");
-      }
-    }
-    for (const { s, a } of oldData) {
-      const guest = this.peerOf(a)?.a;
-      if (guest?.role === "guest" && guest.peer === a.id && guest.knock) this.save(s, { ...a, knock: guest.knock });
+      if (!a || a.v !== ATTACHMENT_VERSION) this.shut(s, 4008, "lost");
     }
     for (const { s, a } of this.live()) {
       if (a.role === "data" || (a.role === "guest" && a.state === "spliced")) {
@@ -325,11 +303,8 @@ export class Slot {
       if (a.state === "waiting" && live.length) {
         const match = byKnock.get(a.knock!);
         if (match && knockEq(a.knock!, match.a.knock)) {
-          guest = { ...a, state: "checked", controlId: match.a.id, controlProtocol: match.a.protocol };
+          guest = { ...a, state: "checked", controlId: match.a.id };
           this.save(s, guest);
-        } else if (a.protocol === "r1") {
-          this.shut(s, 4002, "unknown-phone");
-          continue;
         }
       } else if (a.state === "pairing") {
         const deadline = (a.tokenAt ?? 0) + t.pairMs;
@@ -368,10 +343,7 @@ export class Slot {
     const paired = gs.filter(({ a }) => a.state === "spliced").length;
     const queue = gs.filter(({ a }) => a.state === "checked" && a.controlId === control.a.id).sort((x, y) => x.a.at - y.a.at);
     for (const { s, a } of queue) {
-      // In r1 the guest gets a turn only once a reservation is free. A busy
-      // reply may free pair capacity too, even if all 16 places are in use.
       const noReservation = reserved >= this.s.reservations;
-      if (a.protocol === "r1" && noReservation) continue;
       if (reserved + paired >= this.s.pairs) {
         this.shut(s, 4001, "pairs");
         continue;
@@ -415,12 +387,12 @@ export class Slot {
     const controls = this.controls();
     for (const { s, a } of this.guests()) {
       if (a.state !== "checked" && a.state !== "pairing") continue;
-      if (controls.some((c) => c.a.id === a.controlId && c.a.protocol === a.controlProtocol && c.a.knock === a.knock)) continue;
+      if (controls.some((c) => c.a.id === a.controlId && c.a.knock === a.knock)) continue;
       if (a.any) {
         this.shut(s, 4000, "offline");
         continue;
       }
-      const { token: _t, tokenAt: _ta, controlId: _c, controlProtocol: _p, ...rest } = a;
+      const { token: _t, tokenAt: _ta, controlId: _c, ...rest } = a;
       this.save(s, { ...rest, state: "waiting", at: this.p.now() });
       try {
         s.send("waiting");
@@ -431,32 +403,17 @@ export class Slot {
     this.trimWaiting();
   }
 
-  private trimWaiting(arrival?: GuestA): void {
+  private trimWaiting(): void {
     const occupied = this.occupied();
     const counts = new Map<string, number>();
     let unclaimed = 0;
     // Keep the newest seats. Reverse first to break equal timestamps in arrival order.
     const waiting = this.guests().filter(({ a }) => a.state === "waiting").reverse().sort((x, y) => y.a.at - x.a.at);
-    // r1 applies its waiting limit once per new knock. Loss of a control can
-    // return up to 24 guests at once, none of whom should lose their seats.
-    const legacy = waiting.filter(({ a }) => a.protocol === "r1");
-    if (arrival?.protocol === "r1" && legacy.length > this.s.waitingMax) {
-      // A late first knock may come from the oldest socket. Only guests
-      // already waiting before this knock are candidates for eviction.
-      const index = legacy.findLastIndex(({ a }) => a.id !== arrival.id);
-      const oldest = legacy.splice(index, 1)[0]!;
-      this.shut(oldest.s, 4000, "evicted");
-      waiting.splice(waiting.indexOf(oldest), 1);
-    }
-    // Preserve the r1 overflow through later sweeps too, including a pair
-    // closing or a wake. It still consumes capacity for r2 waiters.
-    const protect = !arrival || legacy.length > this.s.waitingMax;
-    const ordered = protect ? [...legacy, ...waiting.filter(({ a }) => a.protocol === "r2")] : waiting;
-    for (const { s, a } of ordered) {
+    for (const { s, a } of waiting) {
       const k = a.knock!;
       const count = counts.get(k) ?? 0;
       const full = count >= this.s.waitingMax || (!occupied.has(k) && unclaimed >= this.s.waitingMax * this.s.maxHosts);
-      if (full && !(protect && a.protocol === "r1")) {
+      if (full) {
         this.shut(s, 4000, "evicted");
         continue;
       }
@@ -476,7 +433,7 @@ export class Slot {
 
   /**
    * The front says the operator denied this slot (`DENY_SLOTS`, §1.12). It tells the object on each
-   * request to the slot under /r1/ or /r2/, so a quiet slot (pings the platform answers, a pair with no
+   * request to the slot under /v1/, so a quiet slot (pings the platform answers, a pair with no
    * traffic) and one with no control socket hear it too.
    */
   async deny(): Promise<void> {
@@ -501,7 +458,7 @@ export class Slot {
     return null;
   }
 
-  async admitHost(adm: Admission, protocol: Protocol = "r1"): Promise<Decision> {
+  async admitHost(adm: Admission): Promise<Decision> {
     await this.wake();
     if (this.s.deniedSlots.has(adm.slot)) this.turnAway();
     const refusal = this.unavailable();
@@ -512,9 +469,7 @@ export class Slot {
     const minute = Math.floor(now / 60000);
     for (const [n, m] of this.nonces) if (m < minute - 1) this.nonces.delete(n);
     if (this.nonces.has(adm.nonce)) return { kind: "refuse", status: 409, reason: "replay" };
-    // A legacy control also replaces the one r1 incumbent, even across a
-    // change of host key. Other r2 controls can keep serving their own keys.
-    const replaces = (a: ControlA) => a.knock === adm.knock || (protocol === "r1" && a.protocol === "r1");
+    const replaces = (a: ControlA) => a.knock === adm.knock;
     // Survives hibernation: the current control socket remembers the admission it came in on.
     for (const { a } of this.controls()) {
       if (a.slot !== adm.slot || !replaces(a)) continue;
@@ -525,7 +480,7 @@ export class Slot {
 
     // A successful rebind starts empty. A reconnect never needs an extra place.
     if (this.s.layout === "wildcard" || this.binding?.slot === adm.slot) {
-      const occupied = this.occupied(protocol === "r1" ? adm.knock : undefined);
+      const occupied = this.occupied();
       if (!occupied.has(adm.knock) && occupied.size >= this.s.maxHosts) return { kind: "refuse", status: 503, reason: "slot-full" };
     }
 
@@ -561,8 +516,7 @@ export class Slot {
     this.nonces.set(adm.nonce, adm.minute);
 
     const attachment: ControlA = {
-      v: version(protocol),
-      protocol,
+      v: ATTACHMENT_VERSION,
       role: "control",
       id: randomToken(12),
       at: now,
@@ -598,36 +552,25 @@ export class Slot {
           else this.shut(s, 4004, "replaced");
         }
         this.requeueGuests();
-        if (protocol === "r2") this.confirm(sock);
+        this.confirm(sock);
         void this.settle();
       },
     };
   }
 
-  async admitGuest(protocol: Protocol = "r1"): Promise<Decision> {
+  async admitGuest(): Promise<Decision> {
     await this.wake();
     const refusal = this.unavailable();
     if (refusal) return refusal;
-    const attachment: GuestA = { v: version(protocol), protocol, role: "guest", id: randomToken(12), at: this.p.now(), state: "new", fwd: 0, ack: 0 };
+    const attachment: GuestA = { v: ATTACHMENT_VERSION, role: "guest", id: randomToken(12), at: this.p.now(), state: "new", fwd: 0, ack: 0 };
     return {
       kind: "accept",
       tags: ["guest", "g:" + attachment.id],
       attachment,
       after: (sock) => {
-        // Preserve the r1 limit across all of its knocks. A mixed slot also
-        // bounds unassigned guests across both paths, before parsing a key.
         const guests = this.guests().filter(({ s, a }) => s !== sock && a.state !== "spliced");
         const oldest = (pool: Guest[]) => pool.sort((x, y) => x.a.at - y.a.at)[0];
-        let evicted: Guest | undefined;
-        if (protocol === "r1") {
-          const legacy = guests.filter(({ a }) => a.protocol === "r1");
-          if (legacy.length >= this.s.guestPool) {
-            evicted = oldest(legacy.filter(({ a }) => a.state === "new" || a.state === "waiting"));
-            if (!evicted) return this.shut(sock, 4001, "full");
-            this.shut(evicted.s, 4000, "evicted");
-          }
-        }
-        const unassigned = guests.filter((g) => g !== evicted && g.a.state === "new");
+        const unassigned = guests.filter((g) => g.a.state === "new");
         if (unassigned.length >= this.s.guestPool) this.shut(oldest(unassigned)!.s, 4000, "evicted");
         void this.settle();
       },
@@ -639,19 +582,19 @@ export class Slot {
     return this.guests().find(({ a }) => a.state === "pairing" && a.token === token && now < (a.tokenAt ?? 0) + this.s.timing.pairMs);
   }
 
-  async claim(token: string | null, protocol: Protocol = "r1"): Promise<Decision> {
+  async claim(token: string | null): Promise<Decision> {
     await this.wake();
     const refusal = this.unavailable();
     if (refusal) return refusal;
     this.expireControls(this.p.now());
     const g = token ? this.reservation(token) : undefined;
-    const control = g && this.controls().find(({ a }) => a.id === g.a.controlId && a.protocol === protocol && a.knock === g.a.knock);
-    if (!control || !g || g.a.controlProtocol !== protocol) return { kind: "refuse", status: 404, reason: "reservation" };
+    const control = g && this.controls().find(({ a }) => a.id === g.a.controlId && a.knock === g.a.knock);
+    if (!control || !g) return { kind: "refuse", status: 404, reason: "reservation" };
     const attachment: DataA = {
-      v: version(protocol), protocol, role: "data", id: randomToken(12), at: this.p.now(), peer: g.a.id, knock: control.a.knock, sh: control.a.sh, fwd: 0, ack: 0,
+      v: ATTACHMENT_VERSION, role: "data", id: randomToken(12), at: this.p.now(), peer: g.a.id, knock: control.a.knock, sh: control.a.sh, fwd: 0, ack: 0,
     };
     // Take the reservation now, in the same step as the check.
-    const { token: _t, tokenAt: _ta, controlId: _c, controlProtocol: _p, any: _any, ...rest } = g.a;
+    const { token: _t, tokenAt: _ta, controlId: _c, any: _any, ...rest } = g.a;
     this.save(g.s, { ...rest, state: "spliced", peer: attachment.id });
     return {
       kind: "accept",
@@ -663,7 +606,7 @@ export class Slot {
       },
       after: (sock) => {
         try {
-          g.s.send(g.a.protocol === "r2" ? "ready host=" + control.a.knock : "ready");
+          g.s.send("ready host=" + control.a.knock);
           sock.send(`ready rate=${this.s.rate} burst=${this.s.burst} cap=${this.s.cap}`);
         } catch {
           // a close event follows
@@ -680,7 +623,7 @@ export class Slot {
     const a = att(sock);
     if (!a || a.gone) return;
     if (this.s.drained) return this.settle();
-    if (a.role === "control" && a.protocol === "r2" && this.p.now() - this.lastPing(sock, a) > 2 * this.s.timing.pingMs) return this.settle();
+    if (a.role === "control" && this.p.now() - this.lastPing(sock, a) > 2 * this.s.timing.pingMs) return this.settle();
     if (a.role === "control") this.onControl(sock, a, msg);
     else if (a.role === "guest" && a.state !== "spliced") this.onGuest(sock, a, msg);
     else {
@@ -724,25 +667,21 @@ export class Slot {
       return;
     }
     if (msg === "ping") return this.pong(sock);
-    if (msg === "admit?" && a.protocol === "r1") {
-      if (!this.unavailable() && this.acceptsSecret(a.sh) && this.controls().some((c) => c.s === sock)) this.confirm(sock);
-      return;
-    }
     if (msg.startsWith("busy ")) {
       const g = this.reservation(msg.slice(5));
-      if (g && g.a.controlId === a.id && g.a.controlProtocol === a.protocol && g.a.knock === a.knock) this.shut(g.s, 4001, "busy");
+      if (g && g.a.controlId === a.id && g.a.knock === a.knock) this.shut(g.s, 4001, "busy");
     }
   }
 
   private onGuest(sock: RelaySocket, a: GuestA, msg: string | ArrayBuffer | ArrayBufferView): void {
     if (typeof msg !== "string") return this.shut(sock, 4006, "early retry=5");
-    const any = a.state === "new" && a.protocol === "r2" && msg.startsWith("open any ");
+    const any = a.state === "new" && msg.startsWith("open any ");
     if (size(msg) > (any ? 8 + 44 * this.s.maxHosts : 256)) return this.shut(sock, 4006, "size retry=5");
     if (msg === "ping") return this.pong(sock);
     if (a.state !== "new") return;
     if (this.p.now() >= a.at + this.s.timing.knockMs) return this.shut(sock, 4006, "knock retry=5");
 
-    const prefix = a.protocol === "r1" ? "knock " : any ? "open any " : "open ";
+    const prefix = any ? "open any " : "open ";
     const keys = msg.startsWith(prefix) ? msg.slice(prefix.length).split(" ") : [];
     if (!keys.length || keys.length > (any ? this.s.maxHosts : 1) || new Set(keys).size !== keys.length ||
         keys.some((k) => k.length !== 43 || b64uDecode(k)?.length !== 32)) {
@@ -757,7 +696,6 @@ export class Slot {
     for (const knock of keys) {
       const control = live.find((c) => knockEq(knock, c.a.knock));
       if (any && !control) continue;
-      if (!control && a.protocol === "r1" && live.length) return this.shut(sock, 4002, "unknown-phone");
       const group = guests.filter((g) => g.a.knock === knock);
       if (any && group.filter((g) => g.a.state === "pairing" || g.a.state === "spliced").length >= this.s.pairs) {
         refusal ??= "pairs";
@@ -773,7 +711,7 @@ export class Slot {
         this.shut(oldest.s, 4000, "evicted");
       }
       if (control) {
-        this.save(sock, { ...a, knock, any, state: "checked", controlId: control.a.id, controlProtocol: control.a.protocol });
+        this.save(sock, { ...a, knock, any, state: "checked", controlId: control.a.id });
       } else {
         this.save(sock, { ...a, knock, state: "waiting" });
         try {
@@ -781,7 +719,7 @@ export class Slot {
         } catch {
           // closing
         }
-        this.trimWaiting(a);
+        this.trimWaiting();
       }
       return;
     }

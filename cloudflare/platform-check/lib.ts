@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Shared by the platform checks: a slot with its keys, sockets that speak r1 (admission, knock,
+// Shared by the platform checks: a slot with its keys, sockets that speak v1 (admission, knock,
 // receipts), pairs, an echo probe, a frozen-peer valve, and the deployer that runs the checks'
 // deploys. Patterns follow contract-tests/scripts/smoke.ts.
 import { spawn } from "node:child_process";
@@ -9,7 +9,7 @@ import { connect as netConnect, createServer, type Server, type Socket } from "n
 import { connect as tlsConnect } from "node:tls";
 import { randomBytes } from "node:crypto";
 import WebSocket from "ws";
-import { admitHeader, b64u, knockOf, minuteNow, newSlotKey, slotOf, type SlotKey } from "../../contract-tests/src/r1.ts";
+import { admitHeader, b64u, knockOf, minuteNow, newSlotKey, slotOf, type SlotKey } from "../../contract-tests/src/v1.ts";
 
 export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 export const MiB = 1024 * 1024;
@@ -151,18 +151,19 @@ export class Slot {
   host(o: SockOpts & { instance?: Buffer; secret?: string | null } = {}): Sock {
     const secret = o.secret === null ? undefined : (o.secret ?? this.secret);
     const header = admitHeader({ key: this.key, origin: this.origin, minute: minuteNow(), knock: this.knock, instance: o.instance, secret }).header;
-    return new Sock(this, "/r1/host", { ...o, headers: { ...o.headers, "novadeck-tunnel-admit": header } });
+    return new Sock(this, "/v1/host", { ...o, headers: { ...o.headers, "novadeck-tunnel-admit": header } });
   }
   guest(o: SockOpts = {}): Sock {
-    return new Sock(this, "/r1/guest", o);
+    return new Sock(this, "/v1/guest", o);
   }
   data(token: string, o: SockOpts = {}): Sock {
-    return new Sock(this, "/r1/data", { ...o, headers: { ...o.headers, "novadeck-tunnel-pair": token } });
+    return new Sock(this, "/v1/data", { ...o, headers: { ...o.headers, "novadeck-tunnel-pair": token } });
   }
   /** An admitted host that answers `ping`. */
   async hostUp(o: SockOpts & { instance?: Buffer; secret?: string | null } = {}): Promise<Sock> {
     const h = this.host(o);
     await h.opened;
+    expect((await h.text()) === "admitted", "host was not admitted");
     h.ws.send("ping");
     const r = await h.text();
     expect(r === "pong", "host got " + r);
@@ -274,7 +275,7 @@ export class Sock {
 export async function splice(slot: Slot, host: Sock, o: { guest?: SockOpts; data?: SockOpts } = {}): Promise<{ guest: Sock; data: Sock }> {
   const guest = slot.guest(o.guest);
   await guest.opened;
-  guest.send("knock " + b64u(slot.knock));
+  guest.send("open " + b64u(slot.knock));
   let openMsg = await host.text(20_000);
   while (!openMsg.startsWith("open ")) openMsg = await host.text(20_000);
   const data = slot.data(openMsg.slice(5), o.data);
@@ -282,7 +283,7 @@ export async function splice(slot: Slot, host: Sock, o: { guest?: SockOpts; data
   const ready = await data.text();
   expect(/^ready rate=\d+ burst=\d+ cap=\d+/.test(ready), "data got " + ready);
   const g = await guest.text();
-  expect(g === "ready", "guest got " + g);
+  expect(g === "ready host=" + b64u(slot.knock), "guest got " + g);
   return { guest, data };
 }
 

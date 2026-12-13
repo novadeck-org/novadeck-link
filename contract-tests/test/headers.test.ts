@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // §1.12 `HSTS`: with it, every answer the relay makes for a slot's name carries
-// Strict-Transport-Security, whatever answers it (the loader, /version, /r1/state, a refusal at the
+// Strict-Transport-Security, whatever answers it (the loader, /version, /v1/state, a refusal at the
 // front or from a slot); the bare domain's answers don't, and without it none does. Node sends it
 // only behind a trusted proxy (TRUST_PROXY=1), so both runs set that.
 import assert from "node:assert/strict";
@@ -50,8 +50,8 @@ async function answers(relay: Relay): Promise<Record<string, string | null>> {
   for (const [host, path] of [
     [hostName(c), "/"],
     [hostName(c), "/version"],
-    [hostName(c), "/r1/state"],
-    [hostName(c), "/r1/host"], // 426 upgrade
+    [hostName(c), "/v1/state"],
+    [hostName(c), "/v1/host"], // 426 upgrade
     [hostName(c), "/nothing"], // 404 not-found
   ] as const) {
     const a = await get(relay, host, path);
@@ -65,8 +65,8 @@ async function answers(relay: Relay): Promise<Record<string, string | null>> {
     seen[`${a.status} slot ${method} ${path}`] = a.hsts;
   }
   // A refusal from the slot itself: a claim with no reservation.
-  const r = await refusedUpgrade(relay, hostName(c), "/r1/data");
-  seen[`${r.status} slot /r1/data (upgrade)`] = r.hsts;
+  const r = await refusedUpgrade(relay, hostName(c), "/v1/data");
+  seen[`${r.status} slot /v1/data (upgrade)`] = r.hsts;
   return seen;
 }
 
@@ -80,12 +80,12 @@ describe("HSTS=1", () => {
     assert.deepEqual(Object.keys(seen), [
       "200 slot /",
       "200 slot /version",
-      "200 slot /r1/state",
-      "426 slot /r1/host",
+      "200 slot /v1/state",
+      "426 slot /v1/host",
       "404 slot /nothing",
       "200 slot HEAD /",
       "302 slot GET /app/",
-      "404 slot /r1/data (upgrade)",
+      "404 slot /v1/data (upgrade)",
     ]);
     for (const [k, v] of Object.entries(seen)) assert.equal(v, HSTS, k);
   });

@@ -6,11 +6,10 @@ the design's §9 and the lawyer's answers.
 ## Who can see which computers are online
 
 A wildcard slot appears in DNS and TLS's server name as `<slot>.novadeck.link`.
-Several computers can share that slot. Anyone who knows it can open an r1 guest
-connection with a random knock. The relay sends `waiting` when no host is live
-and closes with `4002 unknown-phone` when a host is live but none matches.
-That reveals whether at least one host is online. Someone who already knows a
-particular knock can check that host's availability.
+Several computers can share that slot. A named open waits for the specified
+knock even while other hosts are online. An ordered offer with no live match
+returns `4000 offline`. Someone who already knows a particular knock can check
+that host's availability.
 
 ## What the relay sees
 

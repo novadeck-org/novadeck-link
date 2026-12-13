@@ -68,7 +68,8 @@ export const startStub = async () => {
     unreadable: false,
     // A close the host side ends every connection with, as the client reports it (an Ending).
     close: undefined,
-    // The channel versions /version lists (default: the loader's own).
+    // Relay and channel versions listed by /version (default: v1 and the loader's own).
+    protocols: undefined,
     channels: undefined,
     // Build files can't be fetched: the connection drops mid-download.
     filesDown: false,
@@ -132,7 +133,8 @@ export const startStub = async () => {
       return json(res, 200, {
         relay: "novadeck-link",
         commit: "stub",
-        protocols: ["r1"],
+        protocols: state.protocols ?? ["v1"],
+        maxHosts: 16,
         channels: state.channels ?? loader.channelVersions,
         mode: "open",
         layout: state.layout,

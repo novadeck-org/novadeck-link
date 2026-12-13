@@ -275,12 +275,10 @@ export class SimRelay {
   }
 
   checkGuest(state: GuestSocketState): void {
-    if (state.knock === null || !this.hostLive || this.knock === null) {
+    if (!this.hostLive || !this.knock || !state.offered.includes(this.knock)) {
+      if (state.any) return state.socket.remoteClose(4000, "offline")
       state.socket.deliver("waiting")
-      return
-    }
-    if (state.knock !== this.knock) {
-      state.socket.remoteClose(4002, "unknown-phone")
+      this.clock.setTimeout(() => state.socket.remoteClose(4000, "offline"), 600_000)
       return
     }
     const token = `t${++this.#seq}`.padEnd(43, "x")
@@ -290,7 +288,8 @@ export class SimRelay {
 }
 
 class GuestSocketState implements Side {
-  knock: string | null = null
+  offered: string[] = []
+  any = false
   readonly relay: SimRelay
   readonly socket: FakeSocket
   pair: Pair | null = null
@@ -301,9 +300,10 @@ class GuestSocketState implements Side {
   fromEndpoint(data: string | Uint8Array): void {
     if (this.pair) return this.pair.fromGuest(data)
     if (typeof data !== "string") return this.socket.remoteClose(4006, "early")
-    if (this.knock === null) {
-      if (!data.startsWith("knock ")) return this.socket.remoteClose(4006, "knock")
-      this.knock = data.slice(6)
+    if (!this.offered.length) {
+      if (!data.startsWith("open ")) return this.socket.remoteClose(4006, "knock")
+      this.any = data.startsWith("open any ")
+      this.offered = data.slice(this.any ? 9 : 5).split(" ")
       this.relay.clock.setTimeout(() => this.relay.checkGuest(this), 1)
     }
   }
@@ -345,7 +345,7 @@ export class Pair {
     }
     const guestSide = guest.side as GuestSocketState
     guestSide.endpointClosed = (code: number, reason: string) => self.endpointClosed("guest", code, reason)
-    guest.deliver("ready")
+    guest.deliver("ready host=" + relay.knock)
     const { rate, burst, cap } = relay.limits
     host.deliver(`ready rate=${rate} burst=${burst} cap=${cap}`)
   }

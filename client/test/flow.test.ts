@@ -112,12 +112,17 @@ test("a sign-out that failed after the device was revoked ends its connection al
   await assert.rejects(drive(w.clock, session.request({ op: "page.manifest" })))
 })
 
-test("signOut against a computer rebound to a new key says it wasn't told (4002 at the knock isn't a sign-out)", async () => {
+test("signOut against a computer rebound to a new key says it wasn't told", async () => {
   const w = world()
   const { guest } = await w.guest()
   const device = await pair(w, guest)
   w.relay.knock = b64u(knockOf(generateHostKey().publicKey))
-  const out = await drive(w.clock, guest.signOut())
+  const cancel = new AbortController()
+  const out = await drive(w.clock, guest.signOut({
+    signal: cancel.signal,
+    onState(state) { if (state === "waiting") cancel.abort() },
+  }))
+  assert.ok(cancel.signal.aborted, "waited for the original computer")
   assert.deepEqual(out, { told: false })
   assert.deepEqual(w.runner.signOuts, [], "the computer never heard it")
   assert.ok(w.runner.devices.has(device.id))

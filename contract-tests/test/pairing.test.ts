@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { computer, dial, Guest, Host, hostName, OPEN_WILDCARD, pair, sleep, startRelay, Sock, type Relay } from "../src/harness.ts";
-import { b64u } from "../src/r1.ts";
+import { b64u } from "../src/v1.ts";
 import { randomBytes } from "node:crypto";
 
 describe("pairing", () => {
@@ -34,41 +34,23 @@ describe("pairing", () => {
     const data = dial(relay, hostName(c), token);
     await data.opened;
     assert.match(await data.text(), /^ready /);
-    assert.equal(await guest.text(), "ready");
+    assert.equal(await guest.text(), "ready host=" + b64u(c.knock));
     for (const s of [guest, data, host]) s.close();
-  });
-
-  it("a knock that doesn't match the live host's: 4002 at once", async () => {
-    const c = computer();
-    const host = new Host(relay, c);
-    await host.opened;
-    const g = new Guest(relay, hostName(c), randomBytes(32));
-    assert.equal((await g.closedWithin()).code, 4002);
-    host.close();
-  });
-
-  it("a waiting guest whose knock doesn't match: 4002 when the host is admitted", async () => {
-    const c = computer();
-    const g = new Guest(relay, hostName(c), randomBytes(32));
-    assert.equal(await g.text(), "waiting");
-    const host = new Host(relay, c);
-    assert.equal((await g.closedWithin()).code, 4002);
-    host.close();
   });
 
   it("a first message that isn't a knock: 4006 knock; binary first: 4006", async () => {
     const c = computer();
-    const g1 = new Sock(relay, hostName(c), "/r1/guest");
+    const g1 = new Sock(relay, hostName(c), "/v1/guest");
     await g1.opened;
     g1.send("hello");
     const c1 = await g1.closedWithin();
     assert.equal(c1.code, 4006);
     assert.match(c1.reason, /^knock retry=\d+$/);
-    const g2 = new Sock(relay, hostName(c), "/r1/guest");
+    const g2 = new Sock(relay, hostName(c), "/v1/guest");
     await g2.opened;
-    g2.send("knock " + b64u(randomBytes(31)));
+    g2.send("open " + b64u(randomBytes(31)));
     assert.equal((await g2.closedWithin()).code, 4006);
-    const g3 = new Sock(relay, hostName(c), "/r1/guest");
+    const g3 = new Sock(relay, hostName(c), "/v1/guest");
     await g3.opened;
     g3.send(Buffer.from([1]));
     assert.equal((await g3.closedWithin()).code, 4006);
@@ -76,13 +58,13 @@ describe("pairing", () => {
 
   it("`ping` before the knock is answered and isn't the first message; no knock within 5 s: 4006", async () => {
     const c = computer();
-    const g = new Sock(relay, hostName(c), "/r1/guest");
+    const g = new Sock(relay, hostName(c), "/v1/guest");
     await g.opened;
     g.send("ping");
     assert.equal(await g.next(), "pong");
-    g.send("knock " + b64u(c.knock));
+    g.send("open " + b64u(c.knock));
     assert.equal(await g.text(), "waiting");
-    const silent = new Sock(relay, hostName(c), "/r1/guest");
+    const silent = new Sock(relay, hostName(c), "/v1/guest");
     await silent.opened;
     const t0 = Date.now();
     const closed = await silent.closedWithin(3000);
@@ -133,7 +115,7 @@ describe("pairing", () => {
     assert.equal((await dial(relay, hostName(c), t1).refused).status, 404);
     const d2 = dial(relay, hostName(c), t2);
     await d2.opened;
-    assert.equal(await g2.text(), "ready");
+    assert.equal(await g2.text(), "ready host=" + b64u(c.knock));
     for (const s of [g2, d2, host]) s.close();
   });
 
@@ -161,7 +143,7 @@ describe("pairing", () => {
     const token = await host2.nextOpen();
     const d = dial(relay, hostName(c), token);
     await d.opened;
-    assert.equal(await g.text(), "ready");
+    assert.equal(await g.text(), "ready host=" + b64u(c.knock));
     for (const s of [g, d, host2]) s.close();
   });
 
@@ -182,27 +164,10 @@ describe("pairing", () => {
       next.send("busy " + old);
       const data = dial(relay, hostName(c), token);
       await data.opened;
-      assert.equal(await guest.text(), "ready");
+      assert.equal(await guest.text(), "ready host=" + b64u(c.knock));
       for (const s of [guest, data, next]) s.close();
     });
   }
-
-  it("a replacement with another knock must recheck both pairing and queued guests", async () => {
-    const c = computer();
-    const guests = Array.from({ length: 9 }, () => new Guest(relay, hostName(c), c.knock));
-    for (const guest of guests) assert.equal(await guest.text(), "waiting");
-    const first = new Host(relay, c);
-    // The ninth guest is checked but queued behind eight reservations.
-    for (let i = 0; i < 8; i++) await first.nextOpen();
-    const next = new Host(relay, { ...c, instance: randomBytes(16), knock: randomBytes(32) });
-    await next.opened;
-    assert.deepEqual(await first.closedWithin(), { code: 4004, reason: "replaced" });
-    await Promise.all(guests.map(async (guest) => {
-      assert.equal(await guest.text(), "waiting");
-      assert.deepEqual(await guest.closedWithin(), { code: 4002, reason: "unknown-phone" });
-    }));
-    next.close();
-  });
 
   it("a freshly admitted host with no ping yet counts as live", async () => {
     const c = computer();
@@ -225,7 +190,7 @@ describe("pairing", () => {
     const token = await host.nextOpen(3000);
     const d = dial(relay, hostName(c), token);
     await d.opened;
-    assert.equal(await g.text(), "ready");
+    assert.equal(await g.text(), "ready host=" + b64u(c.knock));
     for (const s of [g, d, host]) s.close();
   });
 
@@ -255,7 +220,7 @@ describe("pairing", () => {
       datas.push(d);
       opened++;
     }
-    for (const g of guests) assert.equal(await g.text(), "ready");
+    for (const g of guests) assert.equal(await g.text(), "ready host=" + b64u(c.knock));
     for (const s of [...guests, ...datas, host]) s.close();
   });
 });
@@ -275,7 +240,7 @@ describe("seats", () => {
       await strangers[i]!.opened;
     }
     for (let i = 0; i < 5; i++) {
-      assert.equal((await new Sock(relay, hostName(c), "/r1/host", { "novadeck-tunnel-admit": "AAAA" }).refused).status, 400);
+      assert.equal((await new Sock(relay, hostName(c), "/v1/host", { "novadeck-tunnel-admit": "AAAA" }).refused).status, 400);
       assert.equal((await dial(relay, hostName(c), null).refused).status, 404);
     }
     const host = new Host(relay, c);
@@ -286,7 +251,7 @@ describe("seats", () => {
     const token = await host.nextOpen();
     const d = dial(relay, hostName(c), token);
     await d.opened;
-    assert.equal(await g.text(), "ready");
+    assert.equal(await g.text(), "ready host=" + b64u(c.knock));
     for (const s of [g, d, host, ...strangers]) s.close();
   });
 
@@ -305,7 +270,7 @@ describe("seats", () => {
     for (const s of [...waiting, late]) s.close();
   });
 
-  it("16 pairs per slot: the 17th guest's turn gets 4001 pairs", async () => {
+  it("16 pairs per host: the 17th guest's turn gets 4001 pairs", async () => {
     const c = computer();
     const host = new Host(relay, c);
     await host.opened;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Writes r1.json and r2.json: fixed-seed vectors for contract 1 (slot, knock, admission headers).
+// Writes v1.json: fixed-seed vectors for contract 1 (slot, knock, admission headers).
 import { writeFileSync } from "node:fs";
-import { admitHeader, ed25519FromSeed, knockOf, slotOf, b64u } from "../src/r1.ts";
+import { admitHeader, ed25519FromSeed, knockOf, slotOf, b64u } from "../src/v1.ts";
 
 const seed = Buffer.alloc(32, 0x11);
 const key = ed25519FromSeed(seed);
@@ -16,18 +16,18 @@ const cases = [
   { name: "owner, single, rebind, largest", origin: "https://relay.example.workers.dev", rebind: "abcdefghijklmnopqrstuvwxyz", secret: "s".repeat(256) },
 ];
 const out: Record<string, unknown> = {
-  note: "Contract 1 (r1) vectors. Ed25519 per RFC 8032 from the seed; all byte strings hex unless named base64url.",
+  note: "Contract 1 (v1) vectors. Ed25519 per RFC 8032 from the seed; all byte strings hex unless named base64url.",
   slotKeySeed: seed.toString("hex"),
   slotPublicKey: key.publicKey.toString("hex"),
   slot,
   hostPublicKey: hostPublicKey.toString("hex"),
   knock: knock.toString("hex"),
-  knockMessage: "knock " + b64u(knock),
-  admissions: admissions(1),
+  knockMessage: "open " + b64u(knock),
+  admissions: admissions(),
 };
-function admissions(format: 1 | 2) {
+function admissions() {
   return cases.map((c) => {
-    const { header, signed, bytes } = admitHeader({ ...common, ...c, format });
+    const { header, signed, bytes } = admitHeader({ ...common, ...c });
     return {
       name: c.name,
       origin: c.origin,
@@ -69,27 +69,17 @@ out.refusals = [
   { name: "secret sent in open mode (parses)", header: admitHeader({ ...common, origin, secret: "x".repeat(40) }).header, expect: "401 clock" },
   { name: "rebind to no binding (parses)", header: b64u(rebound("")), expect: "401 clock" },
 ];
-writeFileSync(new URL("./r1.json", import.meta.url), JSON.stringify(out, null, 2) + "\n");
-// Single-field mutations of the first r2 header. Use the vector minute as the
-// clock so an invalid signature cannot mask an earlier syntax, slot or clock refusal.
-const valid = admitHeader({ ...common, origin, format: 2 }).bytes;
-const wrongSlot = Buffer.from(valid);
+// These cases run at the vector minute to distinguish signature and clock failures.
+const wrongSlot = Buffer.from(base);
 ed25519FromSeed(Buffer.alloc(32, 0x55)).publicKey.copy(wrongSlot, 2);
-const wrongMinute = Buffer.from(valid);
+const wrongMinute = Buffer.from(base);
 wrongMinute.writeUInt32BE(common.minute + 2, 34);
-const wrongKnock = Buffer.from(valid);
+const wrongKnock = Buffer.from(base);
 wrongKnock[70] ^= 1;
-const r2 = {
-  ...out,
-  note: "Contract 1 (r2) vectors. At the first admission's minute and wildcard origin. All byte strings hex unless named base64url.",
-  knockMessage: "open " + b64u(knock),
-  admissions: admissions(2),
-  refusals: [
-    { name: "wrong path", path: "/r1/host", header: b64u(valid), expect: "400 malformed" },
-    { name: "different slot key", path: "/r2/host", header: b64u(wrongSlot), expect: "400 slot" },
-    { name: "two minutes ahead", path: "/r2/host", header: b64u(wrongMinute), expect: "401 clock" },
-    { name: "changed knock", path: "/r2/host", header: b64u(wrongKnock), expect: "401 signature" },
-  ],
-};
-writeFileSync(new URL("./r2.json", import.meta.url), JSON.stringify(r2, null, 2) + "\n");
+out.verificationRefusals = [
+  { name: "different slot key", header: b64u(wrongSlot), expect: "400 slot" },
+  { name: "two minutes ahead", header: b64u(wrongMinute), expect: "401 clock" },
+  { name: "changed knock", header: b64u(wrongKnock), expect: "401 signature" },
+];
+writeFileSync(new URL("./v1.json", import.meta.url), JSON.stringify(out, null, 2) + "\n");
 console.log(slot);

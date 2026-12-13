@@ -3,7 +3,6 @@
 // signature, secret). Replay and the binding are the slot's (slot.ts).
 
 import { ascii, b64uDecode, b64uEncode, equalBytes, sha256Hex, slotOf, SLOT_RE } from "./bytes.ts";
-import type { Protocol } from "./slot.ts";
 import type { Settings } from "./settings.ts";
 
 export const ADMIT_HEADER = "novadeck-tunnel-admit";
@@ -36,11 +35,11 @@ export interface Admission {
   secretHash: string | null;
 }
 
-export function parseAdmit(header: string | null, protocol: Protocol = "r1"): ParsedAdmit | null {
+export function parseAdmit(header: string | null): ParsedAdmit | null {
   if (!header || header.length > MAX_ADMIT_CHARS) return null;
   const b = b64uDecode(header);
   if (!b || b.length < 102 + 64 + 2) return null;
-  if (b[0] !== (protocol === "r2" ? 2 : 1)) return null;
+  if (b[0] !== 1) return null;
   const flags = b[1]!;
   if (flags & ~1) return null;
   const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
@@ -83,9 +82,8 @@ export async function verifyAdmit(
   origin: string,
   hostSlot: string | null,
   now: number,
-  protocol: Protocol = "r1",
 ): Promise<Admission | AdmitRefusal> {
-  const p = parseAdmit(header, protocol);
+  const p = parseAdmit(header);
   if (!p) return { status: 400, reason: "malformed" };
   const slot = await slotOf(p.slotKey);
   if (hostSlot !== null && slot !== hostSlot) return { status: 400, reason: "slot" };
