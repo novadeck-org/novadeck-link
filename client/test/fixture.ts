@@ -4,7 +4,8 @@
 import { sha256 } from "@noble/hashes/sha2.js"
 
 import { b64u, hex, utf8 } from "../src/bytes.ts"
-import { openGuest, type Guest, type GuestOptions } from "../src/guest/index.ts"
+import { openGuest, type Guest } from "../src/guest/index.ts"
+import type { GuestOptions } from "../src/guest/engine.ts"
 import { request, run, type DeviceRecord } from "../src/guest/store.ts"
 import { encodeOffer } from "../src/negotiate.ts"
 import {
@@ -215,7 +216,7 @@ export const world = (options: { clock?: VirtualClock; pool?: HostOptions["pool"
         channels: [2], protocols: ["r1"], ...relay.limits,
       })
       const view = o.view ?? new ClockView(clock)
-      const guest = await openGuest({
+      const options: GuestOptions = {
         slot,
         origin,
         hostKey: hostKey.publicKey,
@@ -237,8 +238,8 @@ export const world = (options: { clock?: VirtualClock; pool?: HostOptions["pool"
           return socket
         },
         ...o,
-      })
-      return { guest, view }
+      }
+      return { guest: await openGuest(options), view }
     },
   }
 }

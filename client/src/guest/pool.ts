@@ -17,7 +17,7 @@ export type PoolBuild = Build & Selected
 export type PoolWire = WireConnection & Selected & {
   acceptWire(answer: { channel: WireChannel; deviceId: string; runnerId: string }): Promise<void>
 }
-export type Options = GuestOptions
+export type Options = Omit<GuestOptions, "clock" | "webSocket" | "pace">
 type BuildOptions = NonNullable<Parameters<Guest["fetchBuild"]>[0]> & Target
 type Host = { readonly hostId: string; readonly runnerId: string | null }
 type Call = Target & { readonly prepared?: PoolPrepared }

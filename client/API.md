@@ -163,10 +163,6 @@ export type GuestOptions = {
   /** The link's host key (32 bytes, or its b64u from the `#t1.` fragment). A candidate only,
    *  until a handshake with it succeeds. Left out: the slot's pin is used. */
   readonly hostKey?: Uint8Array | string
-  /** The relay's pair rate and burst (bytes/s, bytes), which the guest paces its uploads against
-   *  (contract 1 §1.5, at 90% of `rate × 10 + burst` over a sliding 10 s). Defaults to
-   *  the current relay's published limits. */
-  readonly pace?: { readonly rate: number; readonly burst: number }
 }
 ```
 
@@ -726,13 +722,11 @@ export type HostEvent =
 
 ## Tests and other runtimes
 
-Options the page and the runner leave out, for tests (a virtual clock, a simulated relay) and for
-runtimes without a global WebSocket. The phone requires IndexedDB.
+The phone requires IndexedDB. Its simulated clock, socket and pacing hooks
+are internal to the tests. The runner can supply its own clock.
 
 ```ts
 // GuestOptions, beyond the above:
-readonly clock?: Clock                                // default: Date.now and setTimeout
-readonly webSocket?: (url: string) => WebSocketLike   // default: the global WebSocket
 readonly maxReceive?: number                          // default: 40 MiB, a wire message from the host
 
 // HostOptions, beyond the above:

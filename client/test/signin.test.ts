@@ -130,10 +130,10 @@ test("pins: a pinned slot refuses a different host key; a new slot's candidate p
   await pair(w, guest)
   const other = generateHostKey()
   await assert.rejects(
-    openGuest({ slot, origin, hostKey: other.publicKey, clock: w.clock, webSocket: w.relay.guestSocket }),
+    openGuest({ slot, origin, hostKey: other.publicKey }),
     (e: unknown) => e instanceof LinkError && e.kind === "pin-mismatch",
   )
-  const fromPin = await openGuest({ slot, origin, clock: w.clock, webSocket: w.relay.guestSocket })
+  const fromPin = await openGuest({ slot, origin })
   assert.equal(fromPin.pinned, true)
   await assert.rejects(openGuest({ slot: "aaaaaaaaaaaaaaaaaaaaaaaaaa", origin }), (e: unknown) => e instanceof LinkError && e.kind === "unpaired")
   await assert.rejects(openGuest({ slot, origin, hostKey: "not base64url!" }), (e: unknown) => e instanceof LinkError && e.kind === "bad-link")

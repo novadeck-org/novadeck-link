@@ -120,6 +120,10 @@ export const pooled = (options: HostOptions, runnerId: string, pins: (id: string
 export const admit = (options: AdmissionOptions) => admissionHeader({ ...options, protocol: "r2" })
 export const dial = (ws: WsClass) => wsDial(ws)
 export const open = (options: GuestOptions): Promise<Guest> => openGuest(options)
+// The consumer surface omits simulator hooks on both the named type and the function.
+type PublicKeys = keyof GuestOptions | keyof Parameters<typeof openGuest>[0]
+type Simulation = "clock" | "webSocket" | "pace"
+export const publicOnly: Extract<PublicKeys, Simulation> extends never ? true : false = true
 export const accepted = async (guest: Guest, runnerId: string) => {
   const { channel, deviceId, acceptWire } = await guest.connect()
   await acceptWire({ channel, deviceId, runnerId })
