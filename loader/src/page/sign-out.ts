@@ -8,10 +8,10 @@ import { readVersion } from "../shared/version.ts"
 import { slotOfHost, slotShape } from "../shared/link.ts"
 import { loadClient } from "./client-api.ts"
 
-async function slotForView() {
+async function slotForView(signal: AbortSignal) {
   const slot = slotOfHost(location.hostname)
   if (slot) return slot
-  const response = await fetch("/version", { cache: "no-store", mode: "same-origin", redirect: "error" })
+  const response = await fetch("/version", { signal, cache: "no-store", mode: "same-origin", redirect: "error" })
   const facts = await response.json()
   const route = relayRoute(response.status, facts)
   const version = readVersion(facts)
@@ -38,20 +38,29 @@ export async function signOut(): Promise<void> {
     clearTimeout(timer)
     if (android) target.onmessage = null
   }
-  let result = "1 unconfirmed"
-  try {
-    const slot = await slotForView()
-    const client = slot && here() && await loadClient()
-    if (slot && client && here()) {
-      const state = await beforeSignOut(slot)
-      if (state === "empty") result = "1 empty"
-      else if (here()) {
-        const guest = await client.openGuest({ slot, origin: location.origin })
-        if (here() && (await guest.signOut()).told === true && state === "device") result = "1 told"
-      }
-    }
-  } catch {
-    // Even storage and protocol failures must leave the native warning in place.
-  }
+  // Native closes the view after 30 seconds. Reserve time for the reply
+  // even when an import or a storage operation cannot itself be cancelled.
+  const signal = AbortSignal.timeout(25_000)
+  const timeout = new Promise<string>(resolve => {
+    signal.addEventListener("abort", () => resolve("1 unconfirmed"), { once: true })
+  })
+  const result = await Promise.race([
+    retire(signal, () => !signal.aborted && here()).catch(() => "1 unconfirmed"),
+    timeout,
+  ])
   if (here()) await target.postMessage(result)
+}
+
+async function retire(signal: AbortSignal, current: () => boolean) {
+  const slot = await slotForView(signal)
+  if (!slot || !current()) return "1 unconfirmed"
+  const client = await loadClient()
+  if (!client || !current()) return "1 unconfirmed"
+  const state = await beforeSignOut(slot)
+  if (!current()) return "1 unconfirmed"
+  if (state === "empty") return "1 empty"
+  const guest = await client.openGuest({ slot, origin: location.origin })
+  if (!current()) return "1 unconfirmed"
+  const { told } = await guest.signOut({ signal })
+  return told === true && state === "device" ? "1 told" : "1 unconfirmed"
 }

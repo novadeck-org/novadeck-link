@@ -66,7 +66,7 @@ export type Build = {
 export type PendingAttempt = { abandon(): Promise<"unconfirmed" | "changed"> }
 export type Guest = {
   hosts(): Promise<readonly { runnerId: string | null; name?: string }[]>
-  signOut(): Promise<{ readonly told: boolean }>
+  signOut(options?: { readonly signal?: AbortSignal }): Promise<{ readonly told: boolean }>
   pendingAttempt(): Promise<PendingAttempt | null>
   warning(): Promise<null | { acknowledge(): Promise<boolean> }>
   readonly slot: string
