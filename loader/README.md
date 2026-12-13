@@ -145,10 +145,10 @@ transaction finds no active or pending device, sign-out fence or unresolved
 warning for the origin. Only a new, never-permanent row can retire on that
 answer without a warning. A previously paired or restored row treats it as
 unconfirmed. Other failures give `1 unconfirmed`. Without authorization the loader
-leaves the key alone. A 25-second deadline starts at authorization and covers opening
-the guest and both encrypted requests. At that deadline the page reports
-`1 unconfirmed` once. Native handles a lost result as unconfirmed after
-30 seconds.
+leaves the key alone. The deadline for opening the guest and finishing both
+encrypted requests is 27 seconds from page load. At that deadline the page
+reports `1 unconfirmed` once. Native treats a missing result as unconfirmed
+after 30 seconds.
 
 When waiting for a build without a usable cache, the loader can name the
 sole live machine from `guest.hosts()`. It renders that local label as text.

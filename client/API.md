@@ -87,21 +87,27 @@ Reasons follow contract 1 §1.8: a detail word, then `key=value` words; `retry=<
 
 ## Pool guest (API 2)
 
-The guest exports `apiVersion = 2` and `channelVersions = [2]` directly.
-Require API 2 before opening a guest. An old runner gets `4005 update-host`
-before the phone spends a code. Show “Update Novadeck on this computer”.
-The guest reads schema 2 of `novadeck-link`. Its first open atomically clears
-an older store. Pair again with a fresh code.
+Version 0.4.0 of the package ships guest API 2. Check `apiVersion === 2`
+before opening a guest. The guest offers only channel 2 over both r1 and r2.
+A channel 1-only runner gives `4005 update-host` before the phone spends a
+code. Show “Update Novadeck on this computer”.
 
-- Use `await guest.hosts()` in place of a single host key. Subscribe first with
+**Upgrading from API 1.** The first access to the version 1 IndexedDB database
+`novadeck-link`, even through `stored()`, replaces its contents with an empty
+schema 2 in one transaction. Pair again with a fresh code. The guest now owns
+storage, relay discovery and version negotiation. Remove `memoryStorage()` and
+the `storage`, `relayUrl`, `versions`, `oldestSafe`, `clock`, `webSocket` and
+`pace` options. See the [changelog](CHANGELOG.md) for the release summary.
+
+- Use `await guest.hosts()` in place of `guest.hostKey`. Subscribe first with
   `guest.onHostsChanged(listener)`, which returns an unsubscribe function.
   Reread on notification. Each live entry has a `hostId` (the 43-character
   base64url knock) and `runnerId` (canonical UUID, null until introduced).
   Entries are ordered by host id. Candidates and dropped keys stay private.
   A live pin may also have a display-only `name` from its most recent wire
-  admission. Only that same key keeps the name through pin refreshes. Use
-  generic wording when the target is ambiguous or has no name. Never infer
-  a name from a link, a relay response or a runner id.
+  admission. Render it as text. Use generic wording when the target is
+  ambiguous or has no name. Never infer a name from a link, relay response
+  or runner id. `Device.name` describes the phone.
 - `prepare`, `connect`, `bootstrap` and `fetchBuild` take an optional `hostId`.
   Without it the guest can try another pinned host, preferring the pairing
   host or last successful build source. A named target is mandatory for that
@@ -109,18 +115,8 @@ an older store. Pair again with a fresh code.
   Each result carries `hostId` and `relay` (`r1` or `r2`). The selection on a
   prepared socket is a hint until Noise completes. Use that socket once,
   with the same guest and a compatible target.
-- On channel 2, after the wire handshake succeeds and before publishing the
-  session, await `connection.acceptWire({ channel: connection.channel,
-  deviceId: answer.deviceId, runnerId: answer.server.id, name: answer.server.name })`.
-  Take both ids and the optional name from the accepted answer. Omit a
-  missing name. Blank names, names longer than 64 UTF-16 code units and
-  those containing controls, bidi controls or line separators count as
-  missing. A missing name clears that pin’s earlier label. Bootstrap
-  admissions and pin refreshes never change a label.
-  Never call it on rejection. Close a rejected
-  channel and check the device with a new bootstrap on that host. A duplicate
-  call, wrong channel or mismatched identity fails with `protocol`. The first
-  authenticated pin update commits before this promise resolves.
+- After a successful wire handshake, [accept the connection](#accepting-a-wire-connection)
+  before exposing it to the app. A rejected handshake must never introduce pins.
 - Only a guest opened with the link key can call `signIn`. Codes and pending
   checks go only to their issuer. Check `await guest.pendingAttempt()` even
   beside an active key. When present, its one-use `abandon()` is for an explicit
@@ -146,11 +142,14 @@ The loader bundles `@novadeck/link-client/guest` as `/client.js`. The app import
 `await import("/client.js")` and must check `apiVersion` first: a failed import, or an
 `apiVersion` it doesn't know, means "this relay needs an update".
 
-The app's Pair and Unpair buttons call `requestPair()` and `requestUnpair()`.
-Both return `false` synchronously outside the native shell. With a
-`NovadeckApp/1` main-frame handler they return `true` for a native request,
-even if native later refuses it. Stop there. Unpair opens native confirmation.
-Only the separate, authorized loader view calls `guest.signOut()` for it.
+The app's Pair and Unpair buttons call `requestPair()` and `requestUnpair()`
+respectively. Both return synchronously. A `false` result means the page has
+no `NovadeckApp/1` main-frame handler and can use its browser flow. A `true`
+result means the guest routed `1 pair` or `1 unpair` to native. Stop there
+even if delivery fails or the shell refuses the request. The shell asks the
+person to confirm Unpair. Only the dedicated loader view at `/?signOut`
+may call `guest.signOut()` for that request, after native answers
+`1 authorized` to `1 signOut`.
 
 The client handles remote retirement internally. After committing removal of
 the current active device, it reports `1 signedOut moved` or `1 signedOut revoked`
@@ -162,7 +161,7 @@ warning or an in-progress local sign-out prevents the report. Pages never send i
 
 ```ts
 export const apiVersion: 2
-export const channelVersions: readonly number[]
+export const channelVersions: readonly [2]
 
 export function openGuest(options: GuestOptions): Promise<Guest>
 export function requestPair(): boolean
@@ -244,7 +243,7 @@ export interface Guest {
   /** This origin's device, if any. `pending` = a sign-in whose answer may have been lost. */
   device(): Promise<Device | null>
 
-  /** Discover the relay, knock, and wait for `ready`. No timeout of its own: abort it with `signal`.
+  /** Discover the relay, knock, and wait for `ready`. Use `signal` to bound the whole wait.
    *  Its states drive the "waiting for your computer" screen. */
   prepare(options?: Target): Promise<Prepared>
 
@@ -264,8 +263,8 @@ export interface Guest {
    *  answers with one of four outcomes and throws no `LinkError` (see `Settled`). */
   settle(options?: Waits): Promise<Settled>
 
-  /** Tell the computer to forget this device, then delete it here. Deletes it here even if the
-   *  computer can't be reached (and says so). */
+  /** Attempt to revoke the pending and active keys, then clear them locally
+   *  even if a machine is unreachable. Keep the slot's pin history. */
   signOut(options?: Waits): Promise<{ readonly told: boolean }>
 
   /** A `bootstrap` connection bound to this device by `hello`. The caller closes it when done:
@@ -314,8 +313,9 @@ export type Device = {
   readonly createdAt: number                // ms since epoch
 }
 
-export type Target = Waits & { readonly hostId?: string }
-export type Selected = { readonly hostId: string; readonly relay: "r1" | "r2" }
+// Shorthand used in this document. Neither alias is a package export.
+type Target = Waits & { readonly hostId?: string }
+type Selected = { readonly hostId: string; readonly relay: "r1" | "r2" }
 export type Prepared = Selected & { readonly abort: () => void }   // opaque socket at `ready`
 
 export type Settled =
@@ -344,7 +344,7 @@ What each `LinkError` kind means, and which calls throw it:
 
 | Kind | Means | Thrown by |
 | --- | --- | --- |
-| `bad-link` | `origin` or `hostKey` is malformed | `openGuest` |
+| `bad-link` | malformed origin, host key or target id, or pairing without a link key | `stored`, `openGuest`, `signIn`, calls with a `hostId` |
 | `pin-mismatch` | link key outside the live pins, or stale guest, device or generation | any guest operation |
 | `host-refused` | local refusal in a pool, device retained | authentication |
 | `unresolved` | previous redemption may still commit, wrong issuer or sign-out in progress | opening or authenticating |
@@ -384,7 +384,30 @@ response authorises a change to the phone's pins.
 A **different** code waits for the pending attempt to settle before creating a
 fresh key. If this origin already has an active device,
 `signIn` sends `replaces` with it, and deletes the old one here once the new one is signed in.
-Throws `LinkError` kinds: `aborted`, `ended` (with `.ending: Ending`), `handshake`, `storage`.
+
+### Accepting a wire connection
+
+Pass the token from `guest.connect()` to the wire handshake. Once the runner
+accepts it, use the answer from **that connection** to commit the initial
+pin set. Wait for the write before publishing the session.
+
+```ts
+await connection.acceptWire({
+  channel: connection.channel,
+  deviceId: answer.deviceId,
+  runnerId: answer.server.id,
+  ...(answer.server.name === undefined ? {} : { name: answer.server.name }),
+})
+```
+
+Calling twice, passing a different channel or supplying mismatched identities
+fails with `protocol`. On rejection, skip `acceptWire`, close the channel and
+check the device with a fresh bootstrap on `connection.hostId`.
+
+Only the pin for the key that answered gets the accepted server name. Missing
+or blank names, names longer than 64 UTF-16 code units and names containing
+control characters, bidi controls or line separators clear its previous label.
+Bootstrap admissions and later pin updates leave labels on their original keys.
 
 ```ts
 export interface WireConnection {
@@ -419,8 +442,6 @@ export type WireChannel = {
 - `channel.send` never throws for size. A message over 256 KiB (the host's receive limit) ends
   the connection with 4006.
 - `channel.close()` sends an authenticated close (1000) and closes the socket.
-- `connect` throws `LinkError` kinds: `unpaired` (no device or a verified revocation), `aborted`, `ended` (with `.ending`, also when a pending device couldn't reach the computer:
-  it's kept), `handshake`, `storage`.
 - The host's verdicts on a connection come **after** `connect` resolves, on `ended`: 4002
   `moved` (pair again at the new origin) or `revoked`/`signed-out` (advice `unpaired` when it's the computer's close frame; a 4002 on the
   socket alone, which the relay could send, is `reconnect`), 4001 `device-limit` (`too-many-tabs`, a fifth tab),
@@ -466,7 +487,7 @@ base64 and must resolve before any file is requested. A rejected hook stops the 
 host answers `unknown-op`, the hook receives `null` before the legacy manifest request, allowing the
 loader to refuse that fallback under its relay policy. Other refusals and malformed signed answers
 throw `protocol`. Without a hook, callers use `page.manifest` as before. A retired legacy operation
-throws `LinkError` with kind `retired`. API version remains 1. The parsed signed manifest's `build`
+throws `LinkError` with kind `retired`. The parsed signed manifest's `build`
 field is the SHA-256 of the statement bytes, replacing any build claim in that manifest. The raw
 signed bytes remain available in `Build.signed`.
 
