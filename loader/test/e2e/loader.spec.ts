@@ -218,6 +218,8 @@ test("after the computer's signed 4002, Try again reuses the stub's device and p
   await page.goto(`${stub.origin(slotA)}/`)
   await expect(screen(page)).toHaveAttribute("data-screen", "unpaired")
   expect(await clientRecords(page)).toEqual(before)
+  await expect(screen(page).locator("p:not(.detail)")).toHaveText(["Make a new QR code on your computer and scan it."])
+  await expect(screen(page).getByRole("heading")).toHaveText("Pair this phone again")
   stub.state.close = undefined
   await page.getByRole("button", { name: "Try again" }).click()
   await expectApp(page)

@@ -69,12 +69,12 @@ export async function offline(guest: Guest, retry: Action, where: Where, ending:
 }
 
 const showEndingScreen = (ending: Ending | undefined, retry: Action, more: readonly Action[], hint?: string): void => {
-  // The computer's authenticated answer says it doesn't know this phone.
+  // The client may already have removed the device key before reporting this ending.
   const unpaired = (): void =>
     show({
       id: "unpaired",
-      title: "Your computer doesn't know this phone",
-      lines: ["Make a new QR code on your computer and scan it. Nothing was deleted on this phone."],
+      title: "Pair this phone again",
+      lines: ["Make a new QR code on your computer and scan it."],
       actions: [retry, ...more],
     })
   switch (ending?.advice) {
