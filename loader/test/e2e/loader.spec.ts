@@ -137,6 +137,7 @@ test("a link with another host key for a pinned slot is refused, and the pin hol
   stub.state.hostKey = hostKeyB
   await page.goto(linkFor(stub.origin(slotA), hostKeyB, stub.code()))
   await expect(screen(page)).toHaveAttribute("data-screen", "wrong-computer")
+  await expect(page.getByRole("button", { name: /Forget this phone/ })).toHaveCount(0)
   stub.state.hostKey = hostKeyA
   await page.goto(`${stub.origin(slotA)}/`)
   await expectApp(page)
@@ -215,9 +216,12 @@ test("the computer's own refusal drops the key but keeps the pin", async ({ page
   await page.goto(`${stub.origin(slotA)}/`)
   await expect(screen(page)).toHaveAttribute("data-screen", "scan")
   expect(await clientRecords(page)).toEqual([`pin:${slotA}`])
-  // The pin still refuses another key for this slot.
+  // With no device, the user may explicitly forget the stale pin.
   await page.goto(linkFor(stub.origin(slotA), hostKeyB, stub.code()))
   await expect(screen(page)).toHaveAttribute("data-screen", "wrong-computer")
+  await page.getByRole("button", { name: /Forget this phone/ }).click()
+  await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+  expect(await clientRecords(page)).toEqual([])
 })
 
 test("a paired phone opens its cached build when the computer is away", async ({ page }) => {

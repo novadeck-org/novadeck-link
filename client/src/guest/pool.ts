@@ -33,20 +33,22 @@ export interface PoolGuest extends Pick<Guest, "slot" | "origin" | "pinned" | "s
   fetchBuild(options?: BuildOptions): Promise<PoolBuild>
 }
 
+// A handle presented to the wrong guest is still consumed and released.
+const sockets = new WeakMap<Prepared, PreparedImpl>()
+
 export const openGuest = async (options: Options): Promise<PoolGuest> => {
   const origin = serializeOrigin(options.origin ?? globalThis.location?.origin ?? "")
   if (!origin) throw new LinkError("bad-link")
   const { slot } = options
-  const initial = (await snapshot(slot, origin))?.pins
+  const initial = await snapshot(slot, origin)
   const candidate = options.hostKey === undefined ? null : decodeHostKey(options.hostKey)
   const key = selectPin(initial, candidate)
-  const issuer = new Vault(slot, origin, key, initial)
+  const issuer = new Vault(slot, origin, key, initial?.pins)
   const engines = new Map<string, GuestImpl>()
-  const sockets = new WeakMap<Prepared, PreparedImpl>()
   const engine = (vault: Vault) => {
     const cached = engines.get(vault.id)
     if (cached) return cached
-    const guest = new GuestImpl(options, origin, vault, own(vault.key), !!vault.generation)
+    const guest = new GuestImpl(options, origin, vault, own(vault.key), vault.pinned)
     engines.set(vault.id, guest)
     return guest
   }
@@ -74,18 +76,22 @@ export const openGuest = async (options: Options): Promise<PoolGuest> => {
   let preferred: string | undefined
   const attempt = async <T extends object>(options: Call, execute: (guest: GuestImpl, prepared: PreparedImpl) => Promise<T>): Promise<T & Selected> => {
     const { prepared, hostId: id } = options
-    if (id !== undefined && (typeof id !== "string" || id.length !== 43 || fromB64u(id)?.length !== 32)) throw new LinkError("bad-link")
+    const invalid = id !== undefined && (typeof id !== "string" || id.length !== 43 || fromB64u(id)?.length !== 32)
     const use = async (ready: PreparedImpl) => {
       const result = await execute(ready.owner, ready)
       return Object.assign(result, { hostId: ready.owner.id, relay: ready.route.protocol })
     }
     if (prepared) {
       const ready = sockets.get(prepared)
-      if (!ready || (id !== undefined && ready.owner.id !== id)) throw new LinkError("protocol")
       sockets.delete(prepared)
+      if (!ready || invalid || engines.get(ready.owner.id) !== ready.owner || (id !== undefined && ready.owner.id !== id)) {
+        ready?.abort()
+        throw new LinkError(invalid ? "bad-link" : "protocol")
+      }
       try { return await use(ready) }
       catch (error) { ready.abort(); throw error }
     }
+    if (invalid) throw new LinkError("bad-link")
     const current = await state()
     if (!current) throw new LinkError("unpaired")
     const { pins } = current
@@ -126,9 +132,9 @@ export const openGuest = async (options: Options): Promise<PoolGuest> => {
     },
     async warning() {
       const pins = (await state())?.pins
-      const event = pins?.lastAttempt
-      if (!pins || event?.outcome !== "unconfirmed") return null
-      return { acknowledge: () => checked(acknowledgeAttempt(slot, pins.generation, event.attemptId)) }
+      const id = pins?.warnings?.[0]
+      if (!pins || !id) return null
+      return { acknowledge: () => checked(acknowledgeAttempt(slot, pins.generation, id)) }
     },
     async signIn(args) {
       if (!candidate) throw new LinkError("bad-link")
@@ -146,7 +152,7 @@ export const openGuest = async (options: Options): Promise<PoolGuest> => {
       }
     },
     async signOut(args) { return (await local()).signOut(args) },
-    async forget() { return (await local()).forget() },
+    async forget(options) { return (await local()).forget(options) },
     async device() { return (await local()).device() },
     prepare(args = {}) {
       return attempt(args, async (_host, ready) => {
@@ -162,19 +168,22 @@ export const openGuest = async (options: Options): Promise<PoolGuest> => {
       return attempt(args, (host, prepared) => host.bootstrap({ ...args, prepared }))
     },
     async fetchBuild(args = {}) {
-      let refusal: unknown
+      let refusal: { cause: unknown; error: LinkError } | undefined
       try {
         const result = await attempt(args, (host, prepared) => host.fetchBuild({
           ...args, prepared,
           ...(args.onManifest && { async onManifest(envelope) {
             try { await args.onManifest!(envelope) }
-            catch (error) { refusal = error; throw new LinkError("protocol") }
+            catch (cause) {
+              refusal = { cause, error: new LinkError("protocol") }
+              throw refusal.error
+            }
           } }),
         }))
         preferred = result.hostId
         return result
       } catch (error) {
-        if (refusal && error instanceof LinkError && ["protocol", "host-refused", "ended"].includes(error.kind)) throw refusal
+        if (refusal && error === refusal.error) throw refusal.cause
         throw error
       }
     },

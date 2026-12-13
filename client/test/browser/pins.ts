@@ -25,15 +25,15 @@ export const singletonWarning = async () => {
   const [device] = await rows()
   const old = (await readSlot(slot))!
   const firstPin = old.live.values().next().value!
-  const seed = (lastAttempt: unknown) => run(["pins"], "readwrite", tx =>
-    request(tx.objectStore("pins").put({ ...old, lastAttempt })))
-  for (const bad of [null, { attemptId, outcome: "unknown" }, { attemptId: "short", outcome: "denied" }, { attemptId, outcome: "denied", extra: true }]) {
+  const seed = (warnings: unknown) => run(["pins"], "readwrite", tx =>
+    request(tx.objectStore("pins").put({ ...old, warnings })))
+  for (const bad of [null, {}, ["short"], [attemptId, attemptId]]) {
     await seed(bad)
     await rejected(readSlot(slot), "storage")
   }
-  await seed({ attemptId, outcome: "unconfirmed" })
+  await seed([attemptId])
   const initialized = (await readSlot(slot))!
-  if ((await readSlot(slot))?.lastAttempt?.attemptId !== attemptId) throw new Error("lost warning on generation initialization")
+  if ((await readSlot(slot))?.warnings?.[0] !== attemptId) throw new Error("lost warning on generation initialization")
   const self = { hostKey: firstPin.hostKey, runnerId: firstPin.runnerId! }
   await commitPins({ slot, origin, generation: initialized.generation, hostKey: firstPin.hostKey, device: device! }, { add: [self], drop: [] })
   return attemptId
@@ -42,7 +42,7 @@ export const singletonWarning = async () => {
 export const warningAfterReload = async () => {
   const pins = (await readSlot(slot))!
   const [device] = await rows()
-  return { version: await version(), lastAttempt: pins.lastAttempt, id: device?.id, state: device?.state }
+  return { version: await version(), warnings: pins.warnings, id: device?.id, state: device?.state }
 }
 
 export const dismissWarning = async () => {

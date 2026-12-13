@@ -7,7 +7,6 @@ import { deviceIdOf } from "../proofs.ts"
 import { request, run, type DeviceRecord } from "./store.ts"
 
 type Live = { hostKey: Uint8Array; runnerId: string | null; pinnedAt: number }
-type LastAttempt = { readonly attemptId: string; readonly outcome: "denied" | "unconfirmed" }
 type Fence = { generation: string; active?: Identity; pending?: Identity }
 export type SlotPins = {
   slot: string
@@ -15,7 +14,7 @@ export type SlotPins = {
   live: Map<string, Live>
   dropped: Set<string>
   lastHostId?: string
-  lastAttempt?: LastAttempt
+  warnings?: string[]
   signingOut?: Fence
 }
 export type Identity = Pick<DeviceRecord, "id" | "publicKey">
@@ -56,11 +55,9 @@ const validate = (pins: SlotPins, slot: string): SlotPins => {
   for (const id of dropped) if (!canonical(id, 32)) throw new PinError("storage")
   if (pins.lastHostId !== undefined && !live.has(pins.lastHostId)) throw new PinError("storage")
   if (pins.signingOut !== undefined && pins.signingOut?.generation !== generation) throw new PinError("storage")
-  const attempt = pins.lastAttempt
-  if (attempt !== undefined && (!attempt || Object.keys(attempt).length !== 2 ||
-      !canonical(attempt.attemptId, 16) || (attempt.outcome !== "denied" && attempt.outcome !== "unconfirmed"))) {
-    throw new PinError("storage")
-  }
+  const ids = pins.warnings
+  if (ids !== undefined && (!Array.isArray(ids) || new Set(ids).size !== ids.length ||
+      ids.some(id => !canonical(id, 16)))) throw new PinError("storage")
   return pins
 }
 
@@ -134,8 +131,8 @@ export const invalidate = () => {
 export const acknowledgeAttempt = async (slot: string, generation: string, attemptId: string): Promise<boolean> => {
   const cleared = await transaction(async (tx) => {
     const pins = await read(tx, slot)
-    if (!pins || pins.generation !== generation || pins.lastAttempt?.attemptId !== attemptId) return false
-    delete pins.lastAttempt
+    if (!pins || pins.generation !== generation || pins.warnings?.[0] !== attemptId) return false
+    pins.warnings.shift()
     await save(tx, pins)
     return true
   })
@@ -143,19 +140,25 @@ export const acknowledgeAttempt = async (slot: string, generation: string, attem
   return cleared
 }
 
-/** First contact, after Noise. Racing links may only confirm a live key. */
-export const confirmPin = (slot: string, key: Uint8Array): Promise<SlotPins> => {
+export const provisional = (pins: SlotPins) =>
+  pins.live.size === 1 && pins.live.values().next().value!.runnerId === null && !pins.dropped.size
+
+/** After Noise, replace only the unadmitted generation this link opened against. */
+export const confirmPin = (slot: string, key: Uint8Array, replace?: string): Promise<SlotPins> => {
   const hostKey = own(key)
   return transaction(async (tx) => {
     const prior = await read(tx, slot)
     if (!validHostKey(hostKey)) throw new PinError("pin-mismatch")
-    if (prior) {
+    if (replace !== undefined) {
+      if (!prior || prior.generation !== replace || !provisional(prior) ||
+          await request(tx.objectStore("devices").count())) throw new PinError("stale")
+    } else if (prior) {
       const current = prior.live.get(hostId(hostKey))
       if (!current || !equal(current.hostKey, hostKey)) throw new PinError("pin-mismatch")
       return { pins: prior, changed: false }
     }
     const pins: SlotPins = {
-      slot, generation: b64u(random(16)), dropped: new Set(),
+      slot, generation: b64u(random(16)), dropped: new Set(), ...(prior?.warnings && { warnings: prior.warnings }),
       live: new Map([[hostId(hostKey), { hostKey, runnerId: null, pinnedAt: Date.now() }]]),
     }
     await save(tx, pins)

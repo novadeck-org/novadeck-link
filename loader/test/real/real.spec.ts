@@ -14,6 +14,7 @@ type Host = {
   slot: string
   origin: string
   hostKey: string
+  keys: { slotKey: ReturnType<typeof import("@novadeck/link-client/host").generateSlotKey> }
   state: { build: unknown; devices: Map<string, unknown>; codes: Set<string>; loseAnswer: boolean; dropHellos: number }
   invite: () => { code: string; link: string }
   leave: () => Promise<void>
@@ -223,11 +224,14 @@ test("a pending key the computer signed out meanwhile: the next open says `/?unp
 })
 
 test("opened with no link on a phone that holds nothing: `/?unpaired`; a reload of that address works", async ({ page }) => {
+  const requests: string[] = []
+  page.on("request", r => requests.push(new URL(r.url()).pathname))
   await page.goto(`${host.origin}/`)
   await expect(screen(page)).toHaveAttribute("data-screen", "scan", { timeout: 20_000 })
   expect(address(page)).toBe("/?unpaired")
   await page.reload()
   await expect(screen(page)).toHaveAttribute("data-screen", "scan", { timeout: 20_000 })
+  expect(requests.filter(path => ["/loader/recovery.js", "/loader/qr.js", "/loader/failover.js"].includes(path))).toEqual([])
 })
 
 test("a visit to a pairing link with no tap opens no connection: the code isn't spent, and nothing is kept", async ({ page }) => {
@@ -520,4 +524,20 @@ test("an old runner asks for an update without spending the code", async ({ page
     expect(old.state.codes.has(code)).toBe(true)
     expect(await kept(page)).toEqual({ devices: [], pins: 0 })
   } finally { await old.stop() }
+})
+
+test("an expired QR leaves no device, so another machine can pair after a new tap", async ({ page, request }) => {
+  const { protocols } = await (await request.get(host.origin + "/version")).json()
+  test.skip(!protocols.includes("r2"), "requires a multi-host relay")
+  const invite = host.invite()
+  host.state.codes.delete(invite.code)
+  await follow(page, invite.link)
+  await expect(screen(page)).toHaveAttribute("data-screen", "scan")
+  const peer = await startHost({ relay: `http://localhost:${relay.port}`, protocol: "r2", slotKey: host.keys.slotKey,
+    originOf: (slot: string) => `http://${slot}.localhost:${relay.port}`, build: appBuild("fresh-qr") })
+  try {
+    await follow(page, peer.invite().link)
+    await expectApp(page, "fresh-qr")
+    expect(peer.state.devices.size).toBe(1)
+  } finally { await peer.stop() }
 })

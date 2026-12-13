@@ -86,7 +86,7 @@ export type Guest = {
     readonly onState?: (state: PrepareState) => void
     readonly onProgress?: (done: number, total: number) => void
   }): Promise<Build>
-  forget(): Promise<void>
+  forget(options?: { onlyIfUnpaired?: boolean }): Promise<void>
 }
 
 /** What this browser holds for a slot and its origin (`stored()`, client/API.md). */

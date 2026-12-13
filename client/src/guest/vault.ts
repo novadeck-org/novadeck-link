@@ -5,7 +5,7 @@ import { b64u, equal, fromB64u, own, random } from "../bytes.ts"
 import { hostId, validHostKey } from "../pins.ts"
 import { LinkError } from "./error.ts"
 import {
-  confirmPin, invalidate, matches, onPinsChanged, PinError, read, save, transaction,
+  confirmPin, invalidate, matches, onPinsChanged, PinError, provisional, read, save, transaction,
   type DeviceRow, type Identity, type SlotPins,
 } from "./pin-store.ts"
 import { request, type DeviceRecord } from "./store.ts"
@@ -58,7 +58,7 @@ const finish = (slot: string, origin: string, generation: string, uncertain: boo
     delete held[state]
   }
   delete pins.signingOut
-  if (uncertain && pins.lastAttempt?.outcome !== "unconfirmed") pins.lastAttempt = { attemptId: attemptId ?? fresh(), outcome: "unconfirmed" }
+  if (uncertain) (pins.warnings ??= []).push(attemptId ?? fresh())
   await save(tx, pins)
   return { pins, ...held }
 }))
@@ -85,7 +85,8 @@ export const otherDevice = (origin: string) => checked(transaction(async tx => {
   return devices.find(row => row.state === "active") ?? devices[0]
 }))
 
-export const selectPin = (pins: SlotPins | undefined, candidate: Uint8Array | null) => {
+export const selectPin = (state: Snapshot | undefined, candidate: Uint8Array | null) => {
+  const pins = state?.pins
   if (candidate && !validHostKey(candidate)) throw new LinkError("bad-link")
   if (!pins) {
     if (!candidate) throw new LinkError("unpaired")
@@ -93,6 +94,7 @@ export const selectPin = (pins: SlotPins | undefined, candidate: Uint8Array | nu
   }
   const id = candidate ? hostId(candidate) : pins.lastHostId ?? pins.live.keys().next().value!
   const pin = pins.live.get(id)
+  if (!pin && candidate && provisional(pins) && !state?.active && !state?.pending) return own(candidate)
   if (!pin || (candidate && !equal(candidate, pin.hostKey))) throw new LinkError("pin-mismatch")
   return own(pin.hostKey)
 }
@@ -107,6 +109,7 @@ export class Vault {
   readonly id: string
   #generation: string | undefined
   #signingOut = false
+  #replacing: string | undefined
 
   constructor(slot: string, origin: string, key: Uint8Array, pins?: SlotPins) {
     this.slot = slot
@@ -114,9 +117,12 @@ export class Vault {
     this.key = own(key)
     this.id = hostId(key)
     this.#generation = pins?.generation
+    if (pins && !pins.live.has(this.id)) this.#replacing = pins.generation
   }
 
   get generation() { return this.#generation }
+
+  get pinned() { return this.#generation !== undefined && !this.#replacing }
 
   get signingOut() { return this.#signingOut }
 
@@ -130,10 +136,11 @@ export class Vault {
   }
 
   async confirm(): Promise<void> {
-    if (this.#generation !== undefined) return
-    const pins = await checked(confirmPin(this.slot, this.key))
-    if (this.#generation !== undefined && pins.generation !== this.#generation) throw new LinkError("pin-mismatch")
+    if (this.pinned) return
+    const pins = await checked(confirmPin(this.slot, this.key, this.#replacing))
+    if (this.pinned && pins.generation !== this.#generation) throw new LinkError("pin-mismatch")
     this.#generation = pins.generation
+    this.#replacing = undefined
   }
 
   #with<T>(operation: (tx: IDBTransaction, state: Snapshot) => Promise<T> | T): Promise<T> {
@@ -147,17 +154,18 @@ export class Vault {
   }
 
   async records(): Promise<Rows> {
-    if (this.#generation === undefined) return {}
+    if (!this.pinned) return {}
     return this.#with((_tx, { active, pending }) => ({ ...(active && { active }), ...(pending && { pending }) }))
   }
 
   /** Dispatch synchronously inside the final check. No transaction waits on
    * WebCrypto or a network reply. A dropping writer cannot interleave. */
   async check(device?: DeviceRow, dispatch?: () => void, replacing?: DeviceRow, offered?: string[]): Promise<void> {
-    if (this.#generation === undefined) {
+    if (!this.pinned) {
       if (device) throw new LinkError("unpaired")
-      const pins = (await snapshot(this.slot, this.origin))?.pins
-      selectPin(pins, this.key)
+      const state = await snapshot(this.slot, this.origin)
+      if (this.#generation !== state?.pins.generation) throw new LinkError("pin-mismatch")
+      selectPin(state, this.key)
       dispatch?.()
       return
     }
@@ -212,7 +220,7 @@ export class Vault {
         const { pending } = await rows(tx, this.origin, pins)
         if (!pending?.attemptId || !same(pending, record)) return false
         pins.generation = fresh()
-        if (pins.lastAttempt?.outcome !== "unconfirmed") pins.lastAttempt = { attemptId: pending.attemptId, outcome: "unconfirmed" }
+        ;(pins.warnings ??= []).push(pending.attemptId)
         await request(tx.objectStore("devices").delete(pending.id))
         await save(tx, pins)
         return true
@@ -228,7 +236,6 @@ export class Vault {
     const failure = await this.#with(async (tx, state) => {
       const current = state[record.state]
       if (!current || !same(current, record)) return stale()
-      const { pins } = state
       if (current.state === "pending") {
         if (current.issuer !== this.id) return "unresolved"
         // A second tab may have sent the same key while this answer was
@@ -237,10 +244,6 @@ export class Vault {
             (reason === "redemption" && current.retried)) return "unresolved"
       }
       if (reason === "refused") return "host-refused"
-      if (current.attemptId && pins.lastAttempt?.outcome !== "unconfirmed") {
-        pins.lastAttempt = { attemptId: current.attemptId, outcome: "denied" }
-        await save(tx, pins)
-      }
       await request(tx.objectStore("devices").delete(record.id))
       return null
     })
@@ -276,9 +279,10 @@ export class Vault {
     })
   }
 
-  async forget(): Promise<void> {
+  async forget(onlyIfUnpaired = false): Promise<void> {
     if (this.#generation === undefined) return
     await this.#with(async (tx, { active, pending }) => {
+      if (onlyIfUnpaired && (active || pending)) return stale()
       for (const row of [active, pending]) if (row) await request(tx.objectStore("devices").delete(row.id))
       await request(tx.objectStore("pins").delete(this.slot))
     })

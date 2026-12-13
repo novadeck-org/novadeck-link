@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Loaded only when a connection needs recovery or the phone needs a scanner.
-import { readLink, type Pairing } from "../shared/link.ts"
+// Loaded only when a connection needs recovery or a build is refused.
+import { type Pairing } from "../shared/link.ts"
 import type { Ending, Guest, PendingAttempt, SignInResult } from "./client-api.ts"
 import { element, show, type Action } from "./screen.ts"
-import { buildWords, cameraWords, closeDetail, rejectedWords, signInWords, storageTitle, storageWords } from "./words.ts"
+import { buildWords, closeDetail, rejectedWords, signInWords, storageTitle, storageWords } from "./words.ts"
 
 type Where = { fixedWords: boolean }
 const linkFor = (pairing: Pairing | undefined): string =>
@@ -100,66 +100,6 @@ export const showEnding = (where: Where, ending: Ending | undefined, retry: Acti
   if (ending) document.getElementById("main")?.append(element("p", { className: "detail", textContent: closeDetail(ending, where.fixedWords) }))
 }
 
-export const scan = (where: Where, inApp: boolean, pair: (value: Pairing) => void, note?: string): void => {
-  const pasted = element("textarea", { className: "paste" })
-  pasted.placeholder = "Paste the pairing link here"
-  pasted.rows = 3
-  pasted.hidden = true
-  const camera = element("div", { className: "camera" })
-  const message = element("p", { className: "note" })
-  let scanning: AbortController | undefined
-  const use = (text: string) => {
-    const read = readLink(text, location.origin)
-    if (read.kind === "pairing") {
-      scanning?.abort()
-      return void pair(read.pairing)
-    }
-    message.textContent =
-      read.kind === "elsewhere"
-        ? `That link is for ${read.origin}. Open it there instead.`
-        : "That isn't a pairing link. It starts with https:// and has #t1. in it."
-  }
-  pasted.addEventListener("input", () => pasted.value.includes("#t1.") && use(pasted.value))
-  const extra = element("div", { className: "extra" }, [camera, pasted, message])
-  show({
-    id: "scan",
-    title: "Pair this phone",
-    lines: [
-      ...(note ? [note] : []),
-      "On your computer, choose “Pair a phone” and scan its QR code with this phone's camera.",
-      ...(inApp ? [] : ["In an app from the home screen, scan or paste the link here instead."]),
-    ],
-    extra,
-    actions: [
-      {
-        label: "Scan a QR code",
-        primary: true,
-        run: () => {
-          scanning?.abort()
-          scanning = new AbortController()
-          message.textContent = ""
-          const path = "/loader/qr.js"
-          import(path)
-            .then((qr: { scan: (into: HTMLElement, signal: AbortSignal) => Promise<string> }) => qr.scan(camera, scanning!.signal))
-            .then(use, (error: unknown) => {
-              if (scanning?.signal.aborted) return
-              message.textContent = where.fixedWords
-                ? cameraWords(error instanceof Error ? error.name : undefined)
-                : `The camera didn't start: ${String(error instanceof Error ? error.message : error)}`
-            })
-        },
-      },
-      {
-        label: "Paste a pairing link",
-        run: () => {
-          pasted.hidden = false
-          pasted.focus()
-        },
-      },
-    ],
-  })
-}
-
 export const notChecked = (retry: Action, scanAnew: Action): void =>
   show({
     id: "not-checked",
@@ -233,9 +173,9 @@ export const resolveAttempt = async (
   restart(false, result.outcome === "rejected" ? rejectedWords(result.reason) + " Make a new QR code on your computer." : undefined)
 }
 
-export const denied = (where: Where, inApp: boolean, result: Extract<SignInResult, { ok: false }>, pair: (value: Pairing) => void) => {
+export const denied = (where: Where, result: Extract<SignInResult, { ok: false }>, scan: (note: string) => void) => {
   const words = result.reason === "refused" && !where.fixedWords && result.words ? result.words : signInWords(result.reason)
-  scan(where, inApp, pair, words + " Make a new QR code on your computer.")
+  scan(words + " Make a new QR code on your computer.")
 }
 
 export const buildRefused = (where: Where, error: import("./worker.ts").BuildRefused, last: boolean, retry: Action, open: () => void) => {
@@ -246,4 +186,31 @@ export const buildRefused = (where: Where, error: import("./worker.ts").BuildRef
     lines: [words, ...(last ? ["The version you used last still works."] : [])],
     actions: [...(last ? [{ label: "Open the last version", primary: true, run: open }] : []), { ...retry, primary: !last }],
   })
+}
+
+export const retryProblem = (kind: string, retry: Action) => {
+  const title = ({
+    unresolved: "Another tab is signing this phone out",
+    "pin-mismatch": "This phone’s pairing changed in another tab",
+    "host-refused": "This computer couldn’t confirm your pairing",
+    protocol: "This computer sent an unexpected reply",
+    discovery: "Couldn’t verify this relay’s settings",
+  } as Record<string, string>)[kind]
+  show({ id: kind, title: title ?? "Couldn’t open this pairing", actions: [retry] })
+}
+
+export const wrongPin = async (client: import("./client-api.ts").GuestModule, slot: string,
+  retry: Action, failed: (error: unknown) => void) => {
+  try {
+    const guest = await client.openGuest({ slot })
+    const held = await guest.device()
+    const actions: Action[] = [retry]
+    if (!held && !await guest.warning()) actions.push({
+      label: "Forget this phone’s pairing",
+      run: () => { void guest.forget({ onlyIfUnpaired: true }).then(() => location.replace("/"), failed) },
+    })
+    show({ id: "wrong-computer", title: "This link is for a different computer",
+      lines: [held ? "This link doesn’t match this phone’s pairing. Nothing was changed."
+        : "This phone has a saved computer key but no device key. Nothing was changed."], actions })
+  } catch (error) { failed(error) }
 }

@@ -76,7 +76,7 @@ try {
   console.log("ok signed: exact envelope bytes, awaited preflight and statement-derived build id")
 
   const attemptId = await run("singletonWarning")
-  const warning = { lastAttempt: { attemptId, outcome: "unconfirmed" }, id: paired.device, state: "active" }
+  const warning = { warnings: [attemptId], id: paired.device, state: "active" }
   assert.deepEqual(await run("warningAfterReload"), { version: 2, ...warning })
   const observer = await context.newPage()
   await observer.goto(page)
@@ -89,7 +89,7 @@ try {
   await observer.close()
   assert.deepEqual(await run("warningAfterReload"), { version: 2, ...warning })
   assert.equal(await run("dismissWarning"), true)
-  assert.deepEqual(await run("warningAfterReload"), { version: 2, ...warning, lastAttempt: undefined })
+  assert.deepEqual(await run("warningAfterReload"), { version: 2, ...warning, warnings: [] })
   console.log("ok pairing warning: preserved through singleton and multi-host reloads until explicit acknowledgement")
   assert.deepEqual(await run("reloadPins"), { id: paired.device, key, dropped: 2 })
   console.log("ok pins: blocked upgrade, competing transactions, removal, reload, atomic device promotion and corrupt row")

@@ -39,11 +39,13 @@ export const startReader = async () => {
   conn.channel.send(JSON.stringify({ token: conn.token }))
   if (await drive(w.clock, response) !== '{"ok":true}') throw new Error("wire")
   await conn.acceptWire({ channel: conn.channel, deviceId: device.id, runnerId: a.runnerId })
-  const prepared = await drive(w.clock, guest.prepare())
+  const foreign = await drive(w.clock, guest.prepare())
   await commitPins(source, { add: [a, b], drop: [] })
   const other = await openGuest({ slot, origin })
   if ((await other.hosts()).length !== 2) throw new Error("peer missing")
-  await expectError(other.connect({ prepared }), "protocol")
+  await expectError(other.connect({ prepared: foreign }), "protocol")
+  await expectError(guest.connect({ prepared: foreign }), "protocol")
+  const prepared = await drive(w.clock, guest.prepare({ hostId: hostId(a.hostKey) }))
   const survivor = await openGuest({ ...link(w), hostKey: b.hostKey })
   if (!survivor.pinned) throw new Error("candidate")
   await expectError(openGuest({ slot, origin, hostKey: generateHostKey().publicKey }), "pin-mismatch")
@@ -92,7 +94,7 @@ export const attempts = async () => {
   const { told } = await drive(w.clock, second.signOut())
   const after = (await snapshot(slot, origin))!
   if (told || !w.runner.revoked.has(active.id) || after.active || after.pending || after.pins.generation === pins.generation ||
-      after.pins.lastAttempt?.outcome !== "unconfirmed") throw new Error("sign-out fence")
+      after.pins.warnings?.length !== 1) throw new Error("sign-out fence")
   const lateAnswer = (device: typeof pending, generation: string) => {
     const hostKey = w.hostPublicKey
     const runnerId = pins.live.get(hostId(hostKey))!.runnerId!
@@ -125,9 +127,13 @@ export const attempts = async () => {
   await expectError(lateAnswer(row, before.pins.generation), "pin-mismatch")
   const state = (await snapshot(slot, origin))!
   if (state.pins.generation === before.pins.generation || state.pending || state.active?.id !== before.active?.id ||
-      state.pins.lastAttempt?.attemptId !== row.attemptId) throw new Error("reset overwrote active")
+      state.pins.warnings?.[0] !== row.attemptId) throw new Error("reset overwrote active")
   state.pins.signingOut = { generation: state.pins.generation, active: state.active! }
   await transaction(tx => save(tx, state.pins))
   if ((await stored({ slot, origin })).device || (await readSlot(slot))?.signingOut) throw new Error("abandoned sign-out")
-  if ((await readSlot(slot))?.lastAttempt?.attemptId !== row.attemptId) throw new Error("lost earlier warning")
+  if ((await readSlot(slot))?.warnings?.[0] !== row.attemptId) throw new Error("lost earlier warning")
+  const recovered = await openGuest(link(w))
+  const first = await recovered.warning()
+  if (!first || !await first.acknowledge() || await first.acknowledge()) throw new Error("stale acknowledgment")
+  if (!await (await recovered.warning())?.acknowledge() || await recovered.warning()) throw new Error("lost second warning")
 }

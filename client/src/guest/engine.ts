@@ -26,7 +26,7 @@ import {
   wireMessage,
 } from "../proofs.ts"
 import { Pacer, type RelayRate } from "../pace.ts"
-import { realClock, RelaySocket, type Clock, type Timer, type WebSocketLike } from "../relay.ts"
+import { parseReady, realClock, RelaySocket, type Clock, type Timer, type WebSocketLike } from "../relay.ts"
 import { LinkError, type LinkErrorKind } from "./error.ts"
 import { Vault, otherDevice, snapshot } from "./vault.ts"
 import { invalidate, type DeviceRow } from "./pin-store.ts"
@@ -162,7 +162,7 @@ export interface Guest {
     readonly onProgress?: (done: number, total: number) => void
     readonly onManifest?: (signed: SignedEnvelope | null) => void | Promise<void>
   }): Promise<Build>
-  forget(): Promise<void>
+  forget(options?: { onlyIfUnpaired?: boolean }): Promise<void>
 }
 
 export const decodeHostKey = (key: Uint8Array | string): Bytes => {
@@ -370,7 +370,7 @@ export class GuestImpl implements Guest {
         if (settled || socket.closed) return
         if (text === "waiting") return onState?.("waiting")
         if (!text.startsWith("ready")) return
-        const selected = r2 ? peers.find(peer => text === "ready host=" + peer.id) : text === "ready" ? this : undefined
+        const selected = r2 ? peers.find(peer => text === "ready host=" + peer.id) : parseReady(text) ? this : undefined
         if (!selected) {
           settled = true
           signal?.removeEventListener("abort", onAbort)
@@ -538,9 +538,9 @@ export class GuestImpl implements Guest {
    *  none, or the computer refused the pending one (then it's dropped). A pending device whose
    *  `hello` couldn't reach the computer is kept for later: that throws `ended` with its Ending.
    *  So is one whose `hello` the computer failed on (`protocol`). */
-  async #pendingSettled(waits: Waits): Promise<DeviceRecord | undefined> {
+  async #pendingSettled(waits: Waits, wire = false): Promise<DeviceRecord | undefined> {
     const { active, pending } = await this.#records()
-    if (!pending || (active && !this.#vault)) return active
+    if (!pending || (active && (!this.#vault || (wire && pending.issuer !== this.id)))) return active
     const result = await this.#hello(pending, waits)
     if (result.ok) return this.#promote(pending)
     if (result.refused === "ended") throw new LinkError("ended", result.ending)
@@ -597,9 +597,9 @@ export class GuestImpl implements Guest {
     return promoted
   }
 
-  async #forConnection(options: Waits & { readonly prepared?: Prepared }) {
+  async #forConnection(options: Waits & { readonly prepared?: Prepared }, wire = false) {
     try {
-      const device = await this.#pendingSettled(options)
+      const device = await this.#pendingSettled(options, wire)
       if (!device) throw new LinkError("unpaired")
       return device
     } catch (error) {
@@ -609,7 +609,7 @@ export class GuestImpl implements Guest {
   }
 
   async connect(options: { readonly prepared?: Prepared } & Waits = {}): Promise<WireConnection> {
-    const device = await this.#forConnection(options)
+    const device = await this.#forConnection(options, true)
     const c = await this.#establish(options.prepared, "wire", options, this.#o.maxReceive ?? policy.maxReceive)
     const replaces = this.#lastWire?.ended ? this.#lastWire.handshakeHash : undefined
     let signature: Bytes
@@ -865,7 +865,10 @@ export class GuestImpl implements Guest {
     if (this.#vault) {
       const told = await this.#vault.signOut(async (vault, row) => {
         const owner = new GuestImpl(this.#o, this.origin, vault, own(vault.key), true)
-        const session = await owner.#openSession(undefined, options)
+        // A named relay open may wait forever for a sleeping issuer.
+        const limit = AbortSignal.timeout(10_000)
+        const signal = options.signal ? AbortSignal.any([options.signal, limit]) : limit
+        const session = await owner.#openSession(undefined, { ...options, signal })
         try {
           const signature = await sign(row.privateKey, bootstrapMessage(session.handshakeHash))
           const answer = await session.request({ op: "hello", device: row.id, signature: b64u(signature) }, row)
@@ -960,8 +963,8 @@ export class GuestImpl implements Guest {
     return { manifest, files, ...(signed === null ? {} : { signed }) }
   }
 
-  async forget(): Promise<void> {
-    if (this.#vault) await this.#vault.forget()
+  async forget(options?: { onlyIfUnpaired?: boolean }): Promise<void> {
+    if (this.#vault) await this.#vault.forget(options?.onlyIfUnpaired)
     else {
       for (const record of await this.#storage.devices(this.origin)) await this.#storage.deleteDevice(record.id)
       await this.#storage.deletePin(this.slot)

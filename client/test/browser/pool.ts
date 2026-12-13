@@ -2,6 +2,8 @@
 import { openGuest, deleteStorage, type WireConnection as PoolWire } from "../../src/guest/index.ts"
 import { generateHostKey } from "../../src/host/index.ts"
 import { hostId, type Pin } from "../../src/pins.ts"
+import { snapshot, Vault } from "../../src/guest/vault.ts"
+import { newKey } from "../raw.ts"
 import { drive, origin, slot, world, type World } from "../fixture.ts"
 
 const expect = async (result: Promise<unknown>, kind: string) => {
@@ -56,7 +58,7 @@ export async function pool() {
         }
         send(data)
       }
-      ws.deliver = data => deliver(data === "ready" && url.endsWith("/r2/guest") ? selector ?? "ready host=" + selectedId : data)
+      ws.deliver = data => deliver(data === "ready" && url.endsWith("/r2/guest") ? selector ?? "ready host=" + selectedId : data === "ready" ? "ready extra=1" : data)
       return ws
     }
     const options = { slot, origin, hostKey: w.hostPublicKey, clock: w.clock, webSocket }
@@ -74,6 +76,9 @@ export async function pool() {
     if ((await guest.device())?.id !== result.device.id) throw new Error("generic refusal removed a key")
     const prepared = await run(guest.prepare())
     if (prepared.hostId !== id || prepared.relay !== "r2" || opens.at(-1) !== "open any " + id) throw new Error("ready")
+    const mismatch = await run(guest.prepare())
+    await expect(guest.connect({ prepared: mismatch, hostId: hostId(other.hostPublicKey) }), "protocol")
+    await expect(guest.connect({ prepared: mismatch }), "protocol")
     const bootstrap = await run(guest.bootstrap({ prepared }))
     bootstrap.close()
     await expect(guest.bootstrap({ prepared }), "protocol")
@@ -120,6 +125,8 @@ export async function pool() {
     sequence.push(other)
     await expect(run(guest.bootstrap({ hostId: b })), "host-refused")
     if ((await guest.device())?.id !== result.device.id) throw new Error("local refusal erased the phone")
+    sequence.push(w, other)
+    await expect(run(guest.fetchBuild({ async onManifest() { throw new Error("first host refused") } })), "host-refused")
     other.runner.devices.set(result.device.id, w.runner.devices.get(result.device.id)!)
     sequence.push(w, other)
     let preflights = 0
@@ -132,7 +139,14 @@ export async function pool() {
     const fromA = await run(guest.fetchBuild())
     if (fromA.hostId !== id || opens.at(-2) !== "open any " + b || opens.at(-1) !== "open any " + id) throw new Error("batch fallback")
     maxHosts = 16
+    // A replacement on the other issuer must not block a wire on A or
+    // send that issuer's pending key to A.
+    const state = (await snapshot(slot, origin))!
+    const issuer = new Vault(slot, origin, other.hostPublicKey, state.pins)
+    const pending = await issuer.reserve({ ...await newKey(), origin, name: "new", createdAt: Date.now(), state: "pending" }, state.active)
     const live = await wire()
+    if (live.deviceId !== result.device.id || !(await guest.pendingAttempt())) throw new Error("misrouted pending device")
+    await issuer.remove(pending, "unknown")
     await live.acceptWire(answer(live))
     const observed = new Promise<void>(resolve => {
       const stop = guest.onHostsChanged(() => { void guest.hosts().then(hosts => {

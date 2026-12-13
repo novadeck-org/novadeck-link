@@ -13,7 +13,7 @@ const gz = (...paths: string[]): number => paths.reduce((sum, path) => sum + gzi
 const KiB = 1024
 
 describe.skipIf(!built)("the loader's size, gzipped", () => {
-  it("the first page: index.html, its stylesheet, icon and manifest, scheme.js, loader.js and client.js", () => {
+  it("the first page with or without a link, including the Scan and Paste screen", () => {
     expect(gz("index.html", "loader/loader.css", "loader/icon.svg", "loader/app.webmanifest", "loader/scheme.js", "loader/loader.js", "client.js")).toBeLessThan(48 * KiB)
   })
   it("the fonts, fetched beside the first page and kept for good (woff2 is compressed already)", () => {

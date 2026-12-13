@@ -174,10 +174,16 @@ export type GuestOptions = {
 live pins before dialing. A dropped machine cannot be selected again.
 
 **Throws** `LinkError`:
-- `pin-mismatch`: the slot has pins and `hostKey` matches no live pin. The link is refused.
+- `pin-mismatch`: the slot has pins and `hostKey` matches no live pin. Only a sole provisional pin, without a device or drops, allows a new candidate.
 - `unpaired`: no `hostKey` and no pin.
 - `storage`: IndexedDB can't be opened (private mode, blocked).
 - `bad-link`: `origin` isn't an origin, or `hostKey` isn't a 32-byte key.
+
+After an expired first code, the provisional key may be replaced by a new link.
+The new candidate is unpinned and needs a fresh tap. The transaction verifies
+the same generation and absence of any device, then advances the generation.
+An admitted key instead requires explicit `forget({ onlyIfUnpaired: true })`
+for this recovery. A racing device reservation stops that operation.
 
 The pin is written by the library only after a Noise handshake with the candidate key succeeds
 against this slot and origin. A failed knock or handshake leaves the pin as it was.
@@ -255,7 +261,7 @@ export interface Guest {
   }): Promise<Build>
 
   /** Delete this origin's device and pin (rebind cleanup). The loader deletes the rest. */
-  forget(): Promise<void>
+  forget(options?: { onlyIfUnpaired?: boolean }): Promise<void>
 }
 
 /** Delete client.js's whole database (`novadeck-link`) on this origin. client.js holds no
@@ -327,7 +333,7 @@ What each `LinkError` kind means, and which calls throw it:
 `settle` throws none of these: it answers. A computer that can't be reached is its `pending` (with
 the Ending), and any other `LinkError` its `error`, with the kind.
 `signOut` advances the generation and captures both devices before contacting
-their issuers. It clears those keys locally even if the network fails. `told`
+their issuers. Each named open waits up to ten seconds. It clears those keys locally even if the network fails. `told`
 requires confirmation for every possibly enrolled key. Only the computer's
 `ok` or an authenticated sign-out or revocation counts. If interrupted, the
 next open completes local cleanup and preserves an uncertainty warning.
