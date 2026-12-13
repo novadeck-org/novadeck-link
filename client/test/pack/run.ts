@@ -35,9 +35,9 @@ assert.ok(tarball !== undefined && more.length === 0, "one tarball")
 const tgz = join(packs, tarball)
 const files = execFileSync("tar", ["-tzf", tgz], { encoding: "utf8" }).trim().split("\n").map((f) => f.replace(/^package\//, "")).sort()
 
-const meta = ["API.md", "LICENSE", "README.md", "package.json"]
+const meta = ["API.md", "CHANGELOG.md", "LICENSE", "README.md", "package.json"]
 const strays = files.filter((f) => !meta.includes(f) && (!/^dist\/.+\.(js|d\.ts)$/.test(f) || /(^|\/)test|\.test\./.test(f)))
-assert.deepEqual(strays, [], "only dist's .js and .d.ts (no tests), API.md, LICENSE, README.md and package.json")
+assert.deepEqual(strays, [], "only dist's .js and .d.ts (no tests), API.md, CHANGELOG.md, LICENSE, README.md and package.json")
 for (const f of meta) assert.ok(files.includes(f), `${f} is in the tarball`)
 const scripts = files.filter((f) => f.endsWith(".js"))
 for (const js of scripts) assert.ok(files.includes(js.replace(/\.js$/, ".d.ts")), `${js} has its declarations`)
@@ -90,6 +90,11 @@ for (const [name, keys] of Object.entries(expected)) assert.deepEqual(Object.key
 await assert.rejects(import("@novadeck/link-client/dist/noise.js"), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" })
 const host = await import("@novadeck/link-client/host")
 assert.ok(host.bootstrapOps.includes("page.signed"))
+const guest = await import("@novadeck/link-client/guest")
+assert.equal(guest.apiVersion, 2)
+assert.deepEqual(guest.channelVersions, [2])
+assert.equal(guest.requestPair(), false)
+assert.equal(guest.requestUnpair(), false)
 const shared = await import("@novadeck/link-client")
 const slot = host.generateSlotKey()
 assert.match(host.slotOf(slot.publicKey), /^[a-z2-7]{26}$/)
