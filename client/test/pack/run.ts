@@ -7,7 +7,7 @@
 //  4. TypeScript resolves each entry's types, under `nodenext` and under `bundler`, with lib checks on.
 //  5. The client suite runs with the public entries taken from the installed package (hooks.ts).
 //  6. The browser check runs the same way, in Chromium: host and guest bundled from the package.
-//     Its IndexedDB store is still src's (entry.ts passes it in; the store isn't a public entry).
+//     The installed guest uses its own IndexedDB store. Fixtures inspect rows through src/.
 // Opens no port. The scratch folder is removed unless a step fails. With LINK_PACK_OUT set to a
 // folder, the tested tarball is copied there (the publish workflow attaches that file to the release).
 import assert from "node:assert/strict"

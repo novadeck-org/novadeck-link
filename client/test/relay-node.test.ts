@@ -182,13 +182,28 @@ test("against the Node relay: sign in, wire, an 8 MiB download at the 2.5 MiB ca
   }
 })
 
-test("against the Node relay: a wrong host key in the link is refused at the knock (4002)", opts, async () => {
+test("against the Node relay: a wrong key is refused on r1 and waits only for that key on r2", opts, async () => {
   const c = await computer()
   try {
-    const wrong = await openGuest({ slot: c.slot, origin: `http://${c.slot}.localhost:${port}`, hostKey: generateHostKey().publicKey, storage: memoryStorage() })
-    const r = await wrong.signIn({ code: "x", name: "n" }).catch((e: unknown) => e)
-    assert.equal((r as { ending?: { code: number } }).ending?.code, 4002)
+    const options = { slot: c.slot, origin: `http://${c.slot}.localhost:${port}`, hostKey: generateHostKey().publicKey, storage: memoryStorage() }
+    // The simulator socket forces r1. Without it the client discovers r2.
+    const legacy = await openGuest({ ...options, webSocket: url => new WebSocket(url) })
+    await assert.rejects(legacy.signIn({ code: "x", name: "n", signal: AbortSignal.timeout(5000) }),
+      { kind: "ended", ending: { code: 4002, reason: "unknown-phone", advice: "not-this-relay" } })
+    assert.equal(legacy.pinned, false)
+    const wrong = await openGuest(options)
+    const stopped = new AbortController()
+    const states: string[] = []
+    await assert.rejects(wrong.signIn({
+      code: "x", name: "n", signal: AbortSignal.any([stopped.signal, AbortSignal.timeout(5000)]),
+      onState(state) {
+        states.push(state)
+        if (state === "waiting") stopped.abort()
+      },
+    }), { kind: "aborted" })
+    assert.deepEqual(states, ["connecting", "waiting"])
     assert.equal(wrong.pinned, false)
+    assert.deepEqual(c.runner.spent, [])
   } finally {
     c.close()
   }
