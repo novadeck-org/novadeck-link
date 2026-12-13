@@ -14,21 +14,19 @@ describe("drain at the front", () => {
 
   it("every upgrade is accepted, then closed 4007 drained", async () => {
     const c = computer();
-    for (const protocol of ["r1", "r2"] as const) {
-      const host = new Host(relay, c, { protocol });
-      const guest = new Guest(relay, hostName(c), null, protocol);
-      for (const s of [host, guest, dial(relay, hostName(c), "x", protocol)]) {
-        await s.opened;
-        assert.deepEqual(await s.closedWithin(), { code: 4007, reason: "drained" });
-        assert.ok(!s.pending().includes("admitted"));
-      }
+    const host = new Host(relay, c);
+    const guest = new Guest(relay, hostName(c), null);
+    for (const s of [host, guest, dial(relay, hostName(c), "x")]) {
+      await s.opened;
+      assert.deepEqual(await s.closedWithin(), { code: 4007, reason: "drained" });
+      assert.ok(!s.pending().includes("admitted"));
     }
   });
 
-  it("/version, /r1/state and the loader answer with drained: true", async () => {
+  it("/version, /v1/state and the loader answer with drained: true", async () => {
     const c = computer();
     assert.equal(JSON.parse((await get(relay, hostName(c), "/version")).text).drained, true);
-    assert.equal(JSON.parse((await get(relay, hostName(c), "/r1/state")).text).drained, true);
+    assert.equal(JSON.parse((await get(relay, hostName(c), "/v1/state")).text).drained, true);
     assert.equal((await get(relay, hostName(c), "/")).status, 200);
   });
 });
@@ -92,7 +90,7 @@ for (const [name, env] of unconfigured) {
     before(async () => (relay = await startRelay({ ...FAST, ...env })));
     after(() => relay.stop());
 
-    it("refuses admission 503 unconfigured; closes a guest 4003 unconfigured; answers /version, /r1/state and the loader", async () => {
+    it("refuses admission 503 unconfigured; closes a guest 4003 unconfigured; answers /version, /v1/state and the loader", async () => {
       const c = computer();
       const host = env.DOMAIN ? hostName(c) : "relay.example";
       const h = await new Host(relay, c, { host, origin: `https://${host}`, secret: env.ADMIT_SECRET }).refused;
@@ -103,9 +101,9 @@ for (const [name, env] of unconfigured) {
       await g.opened;
       assert.deepEqual(await g.closedWithin(), { code: 4003, reason: "unconfigured" });
       assert.equal(JSON.parse((await get(relay, host, "/version")).text).configured, false);
-      assert.equal(JSON.parse((await get(relay, host, "/r1/state")).text).configured, false);
+      assert.equal(JSON.parse((await get(relay, host, "/v1/state")).text).configured, false);
       assert.equal((await get(relay, host, "/")).status, 200);
-      assert.equal((await get(relay, host, "/elsewhere")).status, 503);
+      assert.equal((await get(relay, host, "/elsewhere")).status, 404);
     });
   });
 }
@@ -147,8 +145,8 @@ describe("single layout (owner mode, one origin)", () => {
     await h.opened;
     const r = await as(b, { rebind: z.slot }).refused;
     assert.equal(`${r.status} ${r.reason}`, "409 conflict");
-    const r2 = await as(b, { rebind: "" }).refused;
-    assert.equal(`${r2.status} ${r2.reason}`, "409 conflict");
+    const conflict = await as(b, { rebind: "" }).refused;
+    assert.equal(`${conflict.status} ${conflict.reason}`, "409 conflict");
     assert.equal((await version()).slot, a.slot);
     const p = await pair(relay, h, a, HOST);
     for (const s of [p.guest, p.data, h]) s.close();
@@ -163,7 +161,7 @@ describe("single layout (owner mode, one origin)", () => {
     await h.opened;
     const p = await pair(relay, h, a, HOST);
     // a later minute than the first binding's, so the next tests can move it within one minute
-    const { minuteNow } = await import("../src/r1.ts");
+    const { minuteNow } = await import("../src/v1.ts");
     moved = minuteNow() + 1;
     const hb = new Host(relay, b, { host: HOST, origin: ORIGIN, secret: SECRET, rebind: a.slot, minute: moved });
     await hb.opened;
@@ -183,7 +181,7 @@ describe("single layout (owner mode, one origin)", () => {
   });
 
   it("fresh rebinds in the binding's last-move minute pass; a replay of one doesn't, even after a restart", async () => {
-    const { admitHeader } = await import("../src/r1.ts");
+    const { admitHeader } = await import("../src/v1.ts");
     const minute = moved; // the last move's minute (above)
     const move = (c: Computer, from: string) =>
       admitHeader({ key: c.key, origin: ORIGIN, minute, knock: c.knock, instance: c.instance, rebind: from, secret: SECRET }).header;
@@ -217,12 +215,13 @@ describe("single layout (owner mode, one origin)", () => {
     await h.opened;
     const p = await pair(relay, h, b, HOST);
     const wrong = new Guest(relay, HOST, a.knock);
-    assert.equal((await wrong.closedWithin()).code, 4002);
+    assert.equal(await wrong.text(), "waiting");
+    wrong.close();
     for (const s of [p.guest, p.data, h]) s.close();
   });
 
   it("a stranger's socket on a single origin gets nothing", async () => {
-    const s = new Sock(relay, HOST, "/r1/host", {});
+    const s = new Sock(relay, HOST, "/v1/host", {});
     assert.equal((await s.refused).status, 400);
   });
 });
@@ -285,25 +284,23 @@ describe("DENY_SLOTS", () => {
   const other = computer();
   const pasted = computer();
   // As an operator pastes them: a bare slot, a hostname in capitals, a URL with a path.
-  before(async () => (relay = await startRelay({ ...OPEN_WILDCARD, DENY_SLOTS: `${"b".repeat(26)}, ${hostName(denied).toUpperCase()}\nhttps://${hostName(pasted)}/r1/host` })));
+  before(async () => (relay = await startRelay({ ...OPEN_WILDCARD, DENY_SLOTS: `${"b".repeat(26)}, ${hostName(denied).toUpperCase()}\nhttps://${hostName(pasted)}/v1/host` })));
   after(() => relay.stop());
 
   it("a denied slot answers 403 denied on every path, the loader's page included; a guest is closed 4003 denied", async () => {
     for (const c of [denied, pasted]) {
-      for (const path of ["/", "/version", "/r1/state", "/r1/host", "/r2/host", "/loader/loader.js"]) {
+      for (const path of ["/", "/version", "/v1/state", "/v1/host", "/loader/loader.js"]) {
         const a = await get(relay, hostName(c), path);
         assert.equal(`${a.status} ${a.headers.get("novadeck-tunnel-reason")}`, "403 denied", path);
       }
-      for (const protocol of ["r1", "r2"] as const) {
-        for (const s of [new Host(relay, c, { protocol }), dial(relay, hostName(c), "x", protocol)]) {
-          const r = await s.refused;
-          assert.equal(`${r.status} ${r.reason}`, "403 denied");
-        }
-        // A browser sees nothing of an HTTP refusal, so the guest hears it in a close.
-        const g = new Guest(relay, hostName(c), null, protocol);
-        await g.opened;
-        assert.deepEqual(await g.closedWithin(), { code: 4003, reason: "denied" });
+      for (const s of [new Host(relay, c), dial(relay, hostName(c), "x")]) {
+        const r = await s.refused;
+        assert.equal(`${r.status} ${r.reason}`, "403 denied");
       }
+      // A browser sees nothing of an HTTP refusal, so the guest hears it in a close.
+      const g = new Guest(relay, hostName(c), null);
+      await g.opened;
+      assert.deepEqual(await g.closedWithin(), { code: 4003, reason: "denied" });
     }
   });
 

@@ -27,7 +27,7 @@ import {
   wireMessage,
 } from "../proofs.ts"
 import { Pacer, type RelayRate } from "../pace.ts"
-import { parseReady, realClock, RelaySocket, type Clock, type Timer, type WebSocketLike } from "../relay.ts"
+import { realClock, RelaySocket, type Clock, type Timer, type WebSocketLike } from "../relay.ts"
 import { LinkError, type LinkErrorKind } from "./error.ts"
 import { Vault, otherDevice, snapshot } from "./vault.ts"
 import { invalidate, type DeviceRow } from "./pin-store.ts"
@@ -243,7 +243,6 @@ export class GuestImpl implements Guest {
     const { signal, onState } = options
     const peers = choices ?? [this]
     const ids = peers.map(peer => peer.id)
-    const r2 = route.protocol === "r2"
     const url = this.origin.replace(/^http/, "ws") + "/" + route.protocol + "/guest"
     await this.#vault.check()
     return new Promise((resolve, reject) => {
@@ -277,14 +276,14 @@ export class GuestImpl implements Guest {
       signal?.addEventListener("abort", onAbort, { once: true })
       onState?.("connecting")
       socket.onOpen(() => {
-        const knock = () => socket.sendText(!r2 ? "knock " + this.id : choices ? "open any " + ids.join(" ") : "open " + this.id)
+        const knock = () => socket.sendText(choices ? "open any " + ids.join(" ") : "open " + this.id)
         void this.#vault.check(undefined, knock, undefined, ids).catch(fail)
       })
       socket.onText(text => {
         if (settled || socket.closed) return
         if (text === "waiting") return onState?.("waiting")
         if (!text.startsWith("ready")) return
-        const selected = r2 ? peers.find(peer => text === "ready host=" + peer.id) : parseReady(text) ? this : undefined
+        const selected = peers.find(peer => text === "ready host=" + peer.id)
         if (!selected) {
           settled = true
           signal?.removeEventListener("abort", onAbort)
@@ -292,7 +291,7 @@ export class GuestImpl implements Guest {
           return reject(new LinkError("protocol"))
         }
         owner = selected
-        socket.markReady(r2)
+        socket.markReady(true)
         settled = true
         signal?.removeEventListener("abort", onAbort)
         onState?.("ready")

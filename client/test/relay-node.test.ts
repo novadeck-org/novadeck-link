@@ -90,7 +90,7 @@ const computer = async (options: { dial?: "ws" } = {}) => {
     hostKey,
     slot,
     origin,
-    dataUrl: `ws://${slot}.localhost:${port}/r1/data`,
+    dataUrl: `ws://${slot}.localhost:${port}/v1/data`,
     maxSend: 40 * 1024 * 1024,
     ...(options.dial === "ws" && { dial: wsDial(wsClass!) }),
     wire: runner.wire,
@@ -105,7 +105,7 @@ const computer = async (options: { dial?: "ws" } = {}) => {
     instance: crypto.getRandomValues(new Uint8Array(16)),
     minute: Math.floor(Date.now() / 60_000),
   })
-  const control = new WebSocket(`ws://${slot}.localhost:${port}/r1/host`, { headers: { "Novadeck-Tunnel-Admit": header } } as never)
+  const control = new WebSocket(`ws://${slot}.localhost:${port}/v1/host`, { headers: { "Novadeck-Tunnel-Admit": header } } as never)
   const controlTexts: string[] = []
   control.addEventListener("message", (e) => {
     const text = String(e.data)
@@ -116,7 +116,7 @@ const computer = async (options: { dial?: "ws" } = {}) => {
     }
   })
   await new Promise<void>((resolve, reject) => {
-    control.addEventListener("open", () => resolve(), { once: true })
+    control.addEventListener("message", e => e.data === "admitted" ? resolve() : reject(new Error("expected admitted")), { once: true })
     control.addEventListener("close", (e) => reject(new Error(`control closed ${e.code} ${e.reason}`)), { once: true })
   })
   const guest = (): Promise<Guest> => openGuest({ slot, origin, hostKey: hostKey.publicKey })
@@ -187,22 +187,10 @@ test("against the Node relay: sign in, wire, an 8 MiB download at the 2.5 MiB ca
   }
 })
 
-test("against the Node relay: a wrong key is refused on r1 and waits only for that key on r2", opts, async (t) => {
+test("against the Node relay: a named open waits only for that key", opts, async () => {
   const c = await computer()
   try {
     const options = { slot: c.slot, origin: `http://${c.slot}.localhost:${port}`, hostKey: generateHostKey().publicKey }
-    // Use real sockets for both routes. Override only discovery for the first dial.
-    const real = fetch
-    const discovery = t.mock.method(globalThis, "fetch", async (...args: Parameters<typeof fetch>) => {
-      const version = await (await real(...args)).json()
-      delete version.maxHosts
-      return Response.json({ ...version, protocols: ["r1"] })
-    })
-    const legacy = await openGuest(options)
-    await assert.rejects(legacy.signIn({ code: "x", name: "n", signal: AbortSignal.timeout(5000) }),
-      { kind: "ended", ending: { code: 4002, reason: "unknown-phone", advice: "not-this-relay" } })
-    assert.equal(legacy.pinned, false)
-    discovery.mock.restore()
     const wrong = await openGuest(options)
     const stopped = new AbortController()
     const states: string[] = []

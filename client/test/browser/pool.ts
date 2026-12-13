@@ -28,7 +28,7 @@ export async function pool() {
   }) } })
   const sequence: World[] = []
   const original = globalThis.fetch
-  let protocols = ["r1", "r2"]
+  let protocols = ["v1"]
   let selector: string | null = null
   let maxHosts: number | undefined = 16
   let reads = 0
@@ -43,22 +43,17 @@ export async function pool() {
     const id = hostId(w.hostPublicKey)
     const webSocket = (url: string) => {
       const selected = sequence.shift() ?? w
-      const selectedId = hostId(selected.hostPublicKey)
       const ws = selected.relay.guestSocket(url)
       const send = ws.send.bind(ws)
       const deliver = ws.deliver.bind(ws)
       ws.send = data => {
         if (typeof data === "string" && !data.startsWith("ack")) {
           opens.push(data)
-          if (url.endsWith("/r2/guest")) {
-            if (!data.startsWith("open ")) throw new Error("wrong protocol")
-            if (!data.split(" ").includes(selectedId)) return ws.remoteClose(4000, "offline")
-            return send("knock " + selectedId)
-          }
+          if (!url.endsWith("/v1/guest") || !data.startsWith("open ")) throw new Error("wrong protocol")
         }
         send(data)
       }
-      ws.deliver = data => deliver(data === "ready" && url.endsWith("/r2/guest") ? selector ?? "ready host=" + selectedId : data === "ready" ? "ready extra=1" : data)
+      ws.deliver = data => deliver(typeof data === "string" && data.startsWith("ready ") ? selector ?? data : data)
       return ws
     }
     const options = { slot, origin, hostKey: w.hostPublicKey, clock: w.clock, webSocket }
@@ -75,7 +70,7 @@ export async function pool() {
     w.runner.revoked.delete(result.device.id)
     if ((await guest.device())?.id !== result.device.id) throw new Error("generic refusal removed a key")
     const prepared = await run(guest.prepare())
-    if (prepared.hostId !== id || prepared.relay !== "r2" || opens.at(-1) !== "open any " + id) throw new Error("ready")
+    if (prepared.hostId !== id || prepared.relay !== "v1" || opens.at(-1) !== "open any " + id) throw new Error("ready")
     const mismatch = await run(guest.prepare())
     await expect(guest.connect({ prepared: mismatch, hostId: hostId(other.hostPublicKey) }), "protocol")
     await expect(guest.connect({ prepared: mismatch }), "protocol")
@@ -92,11 +87,10 @@ export async function pool() {
     const before = opens.length
     await expect(run(guest.prepare()), "discovery")
     if (opens.length !== before) throw new Error("downgrade")
-    protocols = ["r1"]
-    const r1 = await run(guest.bootstrap())
-    if (r1.relay !== "r1" || opens.at(-1) !== "knock " + id) throw new Error("legacy")
-    r1.close()
-    protocols = ["r2"]
+    protocols = ["v2"]
+    await expect(run(guest.bootstrap()), "update-relay")
+    if (opens.length !== before) throw new Error("unsupported relay dialed")
+    protocols = ["v1"]
     maxHosts = 16
     peer = { hostKey: other.hostPublicKey, runnerId: secondId }
     const wire = async () => {
@@ -160,6 +154,6 @@ export async function pool() {
     await expect(openGuest({ ...options, hostKey: dropped[0]! }), "pin-mismatch")
     w.host.closeDevice(result.device.id, 4002, "moved")
     if ((await run(live.ended)).advice !== "moved" || await guest.device()) throw new Error("moved")
-    if (reads !== opens.length + 1) throw new Error("stale discovery")
+    if (reads !== opens.length + 2) throw new Error("stale discovery")
   } finally { globalThis.fetch = original }
 }

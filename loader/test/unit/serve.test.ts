@@ -55,7 +55,7 @@ describe.skipIf(!built)("serveLoader", async () => {
     expect(serveLoader("GET", "/app/").headers.location).toBe("/?from=app")
     expect(serveLoader("GET", "/app/assets/x.js").status).toBe(302)
     expect(serveLoader("GET", "/version")).toBeNull()
-    expect(serveLoader("GET", "/r1/guest")).toBeNull()
+    expect(serveLoader("GET", "/v1/guest")).toBeNull()
     expect(serveLoader("GET", "/loader/../sw.js")).toBeNull()
     expect(serveLoader("GET", "/apple")).toBeNull()
   })

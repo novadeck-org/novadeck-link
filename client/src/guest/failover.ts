@@ -3,13 +3,9 @@
 // preserving preference order; never route a code, proof or prepared socket.
 import type { LinkError } from "./error.ts"
 
-export function remaining<T>(error: LinkError, relay: "r1" | "r2", offered: T[], selected: T | undefined, rest: T[][]): T[][] {
+export function remaining<T>(error: LinkError, offered: T[], selected: T | undefined, rest: T[][]): T[][] {
   const end = error.ending
   if (end?.retryAfterMs !== undefined || (end && ["unpaired", "moved", "paused", "retry-after"].includes(end.advice))) throw error
-  if (relay === "r1") {
-    if (selected || end?.code !== 4002 || end.reason !== "unknown-phone") throw error
-    return rest
-  }
   if (selected) {
     if (!["ended", "host-refused", "handshake", "protocol", "retired"].includes(error.kind)) throw error
     const others = offered.filter(host => host !== selected)

@@ -122,7 +122,9 @@ export const pooled = (options: HostOptions, runnerId: string, pins: (id: string
   host.resumePins()
   host.refreshPins()
 }
-export const admit = (options: AdmissionOptions) => admissionHeader({ ...options, protocol: "r2" })
+export const admit = (options: AdmissionOptions) => admissionHeader(options)
+export const noProtocol: "protocol" extends keyof AdmissionOptions ? false : true = true
+export const version = (wire: WireConnection): "v1" => wire.relay
 export const dial = (ws: WsClass) => wsDial(ws)
 export const open = (options: GuestOptions): Promise<Guest> => openGuest(options)
 // The consumer surface omits simulator hooks on both the named type and the function.

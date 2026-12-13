@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // A slow receiver paused for 30 s across hibernation, each way (design §8; PROTOCOL §1.7 receipts).
-// P5's slow.js and slow-resume.js, on r1's receipts. Phone: the guest stops reading. Host: the
+// P5's slow.js and slow-resume.js, on v1's receipts. Phone: the guest stops reading. Host: the
 // data socket does. Per direction:
 //   overrun: the sender puts 3 MiB (under the 4 MiB cap) into the paused receiver, waits out the
 //     pause (the object hibernates; its counters live in the attachments), then sends 2 MiB more.

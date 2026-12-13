@@ -295,12 +295,9 @@ const pair = async (where: Where, client: GuestModule, worker: ServiceWorker, st
     if (kind === "storage") return storageTrouble(kind, retry)
     if (await interrupted(guest, false)) return
     if (["discovery", "protocol", "host-refused", "unresolved"].includes(kind)) return problem(kind, retry)
-    // The handshake with the link's key didn't check out, or the relay refused the link's knock
-    // (`not-this-relay`, `unknown-phone`: the key isn't its computer's), or the computer refused
-    // it: most likely a QR code from an earlier setup of the computer. Nothing was deleted; a pin
-    // is only written once a handshake succeeds.
-    const refusedKnock = ending?.advice === "not-this-relay" && ending.reason.startsWith("unknown-phone")
-    if (kind === "handshake" || refusedKnock || ending?.advice === "unpaired")
+    // A failed handshake or the computer's refusal may mean this QR code came from an earlier
+    // setup. A pin is only written once a handshake succeeds.
+    if (kind === "handshake" || ending?.advice === "unpaired")
       return scan(where, client, worker, state, "This QR code doesn't match your computer any more. Make a new QR code on your computer.")
     return showEnding(where, ending, retry, [scanAnew])
   }

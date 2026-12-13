@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // A post-deploy smoke check of a live open-mode wildcard relay, on a fresh throwaway slot:
-// /version, /r1/state, the loader's `/`, a host's admission and `ping`, a guest's knock, a pair
-// with `ready` on both, 1 MiB each way with receipts, a close crossing, and how late each close
-// arrived. Prints one JSON report; exits 1 if any step fails.
+// /version, /v1/state, the loader's `/`, the host's `admitted` and `ping`, and a guest's `open K`.
+// The guest gets `ready host=K` and the data socket gets `ready` with limits. Check 1 MiB each
+// way with receipts, close propagation and close latency. Print one JSON report and exit 1
+// if any step fails.
 //
 //   node scripts/smoke.ts                                  # https://{slot}.novadeck.link
 //   node scripts/smoke.ts --origin 'https://{slot}.example.net'
@@ -16,7 +17,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import WebSocket from "ws";
-import { admitHeader, b64u, knockOf, minuteNow, newSlotKey, slotOf } from "../src/r1.ts";
+import { admitHeader, b64u, knockOf, minuteNow, newSlotKey, slotOf } from "../src/v1.ts";
 
 const arg = (name: string, fallback: string | null = null): string | null => {
   const i = process.argv.indexOf(name);
@@ -163,6 +164,9 @@ try {
         const v = JSON.parse(r.status === 200 ? r.body : "{}");
         if (r.status !== 200 || v.relay !== "novadeck-link" || !v.configured || v.drained || v.layout !== "wildcard")
           throw new Error(`${r.status} ${r.body.slice(0, 300)}`);
+        if (!Array.isArray(v.protocols) || v.protocols.length !== 1 || v.protocols[0] !== "v1" ||
+            !Number.isInteger(v.maxHosts) || v.maxHosts < 1 || v.maxHosts > 65 || !Array.isArray(v.channels) || !v.channels.length)
+          throw new Error("invalid v1 capabilities");
         if (typeof v.commit !== "string" || !/^[0-9a-f]{7,40}$/.test(v.commit) || !expectedCommit.startsWith(v.commit))
           throw new Error(`expected commit ${expectedCommit}, got ${String(v.commit)}`);
         if (v.policy?.format !== expectedPolicy.format || v.policy?.revision !== expectedPolicy.revision || v.policy?.digest !== expectedDigest)
@@ -174,7 +178,7 @@ try {
     throw new Error(last);
   });
   await step("state", async () => {
-    const r = await get("/r1/state");
+    const r = await get("/v1/state");
     if (r.status !== 200) throw new Error(`${r.status} ${r.body}`);
     return { body: JSON.parse(r.body) };
   });
@@ -184,21 +188,21 @@ try {
     return { bytes: r.body.length, contentType: r.headers["content-type"] };
   });
   const admit = (instance = randomBytes(16), closeTimeout = 2000) =>
-    new Sock("/r1/host", { "novadeck-tunnel-admit": admitHeader({ key, origin, minute: minuteNow(), knock, instance }).header }, closeTimeout);
+    new Sock("/v1/host", { "novadeck-tunnel-admit": admitHeader({ key, origin, minute: minuteNow(), knock, instance }).header }, closeTimeout);
   const pairWith = async (host: Sock, dataCloseTimeout = 2000) => {
-    const guest = new Sock("/r1/guest");
+    const guest = new Sock("/v1/guest");
     open.push(guest);
     await guest.opened;
-    guest.ws.send("knock " + b64u(knock));
+    guest.ws.send("open " + b64u(knock));
     const openMsg = await host.text();
     if (!openMsg.startsWith("open ")) throw new Error("host got " + openMsg);
-    const data = new Sock("/r1/data", { "novadeck-tunnel-pair": openMsg.slice(5) }, dataCloseTimeout);
+    const data = new Sock("/v1/data", { "novadeck-tunnel-pair": openMsg.slice(5) }, dataCloseTimeout);
     open.push(data);
     await data.opened;
     const ready = await data.text();
     if (!/^ready rate=\d+ burst=\d+ cap=\d+/.test(ready)) throw new Error("data got " + ready);
     const g = await guest.text();
-    if (g !== "ready") throw new Error("guest got " + g);
+    if (g !== "ready host=" + b64u(knock)) throw new Error("guest got " + g);
     return { guest, data, ready };
   };
   /** When `s` got its close frame and when its TCP ended, from t0; with no closeTimeout cap. */
@@ -210,6 +214,7 @@ try {
     const h = admit();
     open.push(h);
     await h.opened;
+    if ((await h.text()) !== "admitted") throw new Error("host was not admitted");
     h.ws.send("ping");
     if ((await h.text()) !== "pong") throw new Error("no pong");
     return h;

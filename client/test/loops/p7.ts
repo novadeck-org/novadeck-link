@@ -84,17 +84,17 @@ const slot = async (port: number) => {
   const host = `${name}.localhost:${port}`
   const origin = `http://${host}`
   const header = admissionHeader({ slotKey, hostPublicKey: hostKey.publicKey, origin, instance: crypto.getRandomValues(new Uint8Array(16)), minute: Math.floor(Date.now() / 60_000) })
-  const control = new WS(`ws://${host}/r1/host`, { headers: { "novadeck-tunnel-admit": header }, closeTimeout: 2000 })
+  const control = new WS(`ws://${host}/v1/host`, { headers: { "novadeck-tunnel-admit": header }, closeTimeout: 2000 })
   await opened(control)
   const ping = setInterval(() => control.readyState === WS.OPEN && control.send("ping"), 20_000)
-  const knock = `knock ${b64u(knockOf(hostKey.publicKey))}`
+  const knock = b64u(knockOf(hostKey.publicKey))
   const pair = async (): Promise<Pair> => {
     const token = nextText(control, (t) => t.startsWith("open "))
-    const guest = new WS(`ws://${host}/r1/guest`, { closeTimeout: 2000 })
+    const guest = new WS(`ws://${host}/v1/guest`, { closeTimeout: 2000 })
     await opened(guest)
-    const guestReady = nextText(guest, (t) => t === "ready")
-    guest.send(knock)
-    const data = new WS(`ws://${host}/r1/data`, { headers: { "novadeck-tunnel-pair": (await token).slice(5) }, closeTimeout: 2000 })
+    const guestReady = nextText(guest, (t) => t === "ready host=" + knock)
+    guest.send("open " + knock)
+    const data = new WS(`ws://${host}/v1/data`, { headers: { "novadeck-tunnel-pair": (await token).slice(5) }, closeTimeout: 2000 })
     const dataReady = nextText(data, (t) => t.startsWith("ready"))
     await opened(data)
     await Promise.all([guestReady, dataReady])

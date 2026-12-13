@@ -43,6 +43,7 @@ test.beforeEach(() => {
     hostKey: hostKeyA,
     unreadable: false,
     close: undefined,
+    protocols: undefined,
     channels: undefined,
     filesDown: false,
     loseAnswer: false,
@@ -207,13 +208,15 @@ test("a new QR code starts from the relay's /version again, keeping the key and 
   expect(await clientRecords(page)).toEqual(expect.arrayContaining(["device", `pin:${slotA}`]))
 })
 
-test("a relay's unknown-phone close deletes nothing: Try again asks the computer, which still knows the phone", async ({ page }) => {
+// The stub reports the ending and leaves the device in place. The real client may
+// already have retired it. These tests check that the loader preserves what remains.
+test("after the computer's signed 4002, Try again reuses the stub's device and pin", async ({ page }) => {
   await pairA(page)
   const before = await clientRecords(page)
   expect(before).toEqual(expect.arrayContaining(["device", `pin:${slotA}`]))
-  stub.state.close = { code: 4002, reason: "unknown-phone", advice: "unpaired" }
+  stub.state.close = { code: 4002, reason: "revoked", advice: "unpaired" }
   await page.goto(`${stub.origin(slotA)}/`)
-  await expect(screen(page)).toHaveAttribute("data-screen", "unknown-phone")
+  await expect(screen(page)).toHaveAttribute("data-screen", "unpaired")
   expect(await clientRecords(page)).toEqual(before)
   stub.state.close = undefined
   await page.getByRole("button", { name: "Try again" }).click()
@@ -221,10 +224,11 @@ test("a relay's unknown-phone close deletes nothing: Try again asks the computer
   expect(await clientRecords(page)).toEqual(before)
 })
 
-test("a relay's unknown-phone close offers a new QR code without forgetting the pin", async ({ page }) => {
+test("after the computer's signed 4002, opening the scanner keeps the stub's device and pin", async ({ page }) => {
   await pairA(page)
-  stub.state.close = { code: 4002, reason: "unknown-phone", advice: "unpaired" }
+  stub.state.close = { code: 4002, reason: "signed-out", advice: "unpaired" }
   await page.goto(`${stub.origin(slotA)}/`)
+  await expect(screen(page)).toHaveAttribute("data-screen", "unpaired")
   await page.getByRole("button", { name: "Pair with a new QR code" }).click()
   await expect(screen(page)).toHaveAttribute("data-screen", "scan")
   expect(await clientRecords(page)).toEqual(expect.arrayContaining(["device", `pin:${slotA}`]))
@@ -589,7 +593,7 @@ test.describe("the address says what became of pairing", () => {
   test("a relay's own close while a pending key is asked about (4002) says nothing, and keeps the key", async ({ page }) => {
     await pairWithLostAnswer(page)
     // Any relay can close a socket this way: it isn't the computer's answer.
-    stub.state.close = { code: 4002, reason: "pending", advice: "unpaired" }
+    stub.state.close = { code: 4002, reason: "pending", advice: "reconnect" }
     const seen = addresses(page)
     await page.goto(`${stub.origin(slotA)}/`)
     await expect(screen(page)).toHaveAttribute("data-screen", "pending")
@@ -960,6 +964,17 @@ test.describe("what the relay and the computer say", () => {
     await page.goto(`${stub.origin(slotA)}/`)
     await expect(screen(page)).toHaveAttribute("data-screen", "relay-update")
     await expect(screen(page)).toContainText("doesn't match the version this loader expects")
+  })
+
+  test("a relay whose /version lacks v1 needs an update before opening a guest", async ({ page }) => {
+    stub.state.protocols = ["v2"]
+    const sockets: string[] = []
+    page.on("websocket", socket => sockets.push(socket.url()))
+    await page.goto(linkFor(stub.origin(slotA), hostKeyA, stub.code()))
+    await expect(screen(page)).toHaveAttribute("data-screen", "relay-update")
+    expect(sockets).toEqual([])
+    expect(stub.state.requests.some(path => path.startsWith("/__stub/"))).toBe(false)
+    expect(await clientRecords(page)).toEqual([])
   })
 
   test("a relay whose /version shares no channel version with its client.js needs an update", async ({ page }) => {

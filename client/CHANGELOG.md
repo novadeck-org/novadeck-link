@@ -1,5 +1,13 @@
 # @novadeck/link-client changelog
 
+## 0.5.0
+
+**Requires a v1 relay.** Remove the `protocol` option from `admissionHeader`.
+It always signs format byte `01`. Use `/v1/host` and wait for `admitted` before
+serving guests. Set `dataUrl` to the slot's `/v1/data` URL and check `/v1/state`
+for status. Guest API 2 and the package exports are unchanged. Each selected
+host now reports `relay: "v1"`.
+
 ## 0.4.0
 
 **Breaking change for guest applications.** Update the runner to support channel 2
@@ -11,8 +19,7 @@ again with a fresh link. The host API from 0.3.0 is unchanged.
 
 - Use `guest.hosts()` and `guest.onHostsChanged()` in place of `guest.hostKey`.
   Choose a pinned machine by `hostId` or let the guest try available machines.
-  The guest discovers r1 or r2 before each new socket and offers only channel 2
-  on either route.
+  The guest checks relay capabilities before each new socket and offers only channel 2.
 - After a successful wire handshake, await `connection.acceptWire()` with the
   connection's channel and the accepted device and server identities. The guest
   checks them before saving the initial pins. When you supply `onManifest`,

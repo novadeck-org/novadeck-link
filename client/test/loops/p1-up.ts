@@ -35,12 +35,12 @@ try {
   const origin = `http://${slot}.localhost:${port}`
   const runner = new StubRunner()
   const runnerId = crypto.randomUUID()
-  const host = createHost({ pool: { runnerId, pins: () => ({ add: [{ runnerId, hostKey: hostKey.publicKey }], drop: [] }) }, hostKey, slot, origin, dataUrl: `ws://${slot}.localhost:${port}/r1/data`, maxSend: 40 * 1024 * 1024, wire: runner.wire, bootstrap: runner.bootstrap })
+  const host = createHost({ pool: { runnerId, pins: () => ({ add: [{ runnerId, hostKey: hostKey.publicKey }], drop: [] }) }, hostKey, slot, origin, dataUrl: `ws://${slot}.localhost:${port}/v1/data`, maxSend: 40 * 1024 * 1024, wire: runner.wire, bootstrap: runner.bootstrap })
   runner.host = host
   const header = admissionHeader({ slotKey, hostPublicKey: hostKey.publicKey, origin, instance: crypto.getRandomValues(new Uint8Array(16)), minute: Math.floor(Date.now() / 60_000) })
-  const control = new WebSocket(`ws://${slot}.localhost:${port}/r1/host`, { headers: { "Novadeck-Tunnel-Admit": header } } as never)
+  const control = new WebSocket(`ws://${slot}.localhost:${port}/v1/host`, { headers: { "Novadeck-Tunnel-Admit": header } } as never)
   control.addEventListener("message", (e) => String(e.data).startsWith("open ") && host.open(String(e.data).slice(5)))
-  await new Promise((r) => control.addEventListener("open", r, { once: true }))
+  await new Promise((r) => control.addEventListener("message", e => e.data === "admitted" && r(e), { once: true }))
   const guest = await openGuest({ slot, origin, hostKey: hostKey.publicKey })
   runner.codes.add("c")
   await guest.signIn({ code: "c", name: "p1" })

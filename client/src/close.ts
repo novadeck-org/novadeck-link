@@ -62,10 +62,7 @@ export const adviseClose = (code: number, reason: string, opened: boolean, signe
     case Close.busy:
       return end(word === "device-limit" ? "too-many-tabs" : "backoff")
     case Close.unknownPhone:
-      // Unsigned: the relay's refusal of a knock (`unknown-phone`) says only that this relay's
-      // computer doesn't hold this link's key; any other is a close the next proof answers.
-      if (signed) return end("unpaired")
-      return end(word === "unknown-phone" ? "not-this-relay" : "reconnect")
+      return end(signed ? "unpaired" : "reconnect")
     case Close.notThisRelay:
       return end("not-this-relay")
     case Close.replaced:

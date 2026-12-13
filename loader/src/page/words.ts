@@ -125,7 +125,6 @@ const closeWords: ReadonlySet<string> = new Set([
   "text",
   "timeout",
   "unconfigured",
-  "unknown-phone",
   "update",
   "update-host",
   "update-page",

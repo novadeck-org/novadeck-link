@@ -22,9 +22,9 @@ export const sign = async (key: DeviceKey, message: Uint8Array): Promise<Bytes> 
   new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key.privateKey, message as Uint8Array<ArrayBuffer>))
 
 export const rawGuest = async (w: World, versions: readonly number[] = [1]) => {
-  const socket = new RelaySocket(w.relay.guestSocket(`wss://${slot}.novadeck.link/r1/guest`))
-  const ready = new Promise<void>((resolve) => socket.onText((t) => t.startsWith("ready") && (socket.markReady(), resolve())))
-  socket.onOpen(() => socket.sendText(`knock ${b64u(knockOf(w.hostPublicKey))}`))
+  const socket = new RelaySocket(w.relay.guestSocket(`wss://${slot}.novadeck.link/v1/guest`))
+  const ready = new Promise<void>((resolve) => socket.onText((t) => t === "ready host=" + b64u(knockOf(w.hostPublicKey)) && (socket.markReady(true), resolve())))
+  socket.onOpen(() => socket.sendText(`open ${b64u(knockOf(w.hostPublicKey))}`))
   await drive(w.clock, ready)
   const established = await drive(
     w.clock,

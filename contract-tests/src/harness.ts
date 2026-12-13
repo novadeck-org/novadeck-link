@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocket } from "ws";
-import { admitHeader, b64u, ed25519FromSeed, knockOf, minuteNow, newSlotKey, slotOf } from "./r1.ts";
+import { admitHeader, b64u, ed25519FromSeed, knockOf, minuteNow, newSlotKey, slotOf } from "./v1.ts";
 import { randomBytes } from "node:crypto";
 
 export const DOMAIN = "novadeck.link";
@@ -215,10 +215,7 @@ export function computer(seed?: number): Computer {
 export const hostName = (c: Computer | string) => `${typeof c === "string" ? c : c.slot}.${DOMAIN}`;
 export const originOf = (c: Computer) => `https://${hostName(c)}`;
 
-export type Protocol = "r1" | "r2";
-
 export interface AdmitOptions {
-  protocol?: Protocol;
   host?: string;
   origin?: string;
   minute?: number;
@@ -239,7 +236,6 @@ export class Host extends Sock {
       o.header ??
       admitHeader({
         key: c.key,
-        format: o.protocol === "r2" ? 2 : 1,
         origin: o.origin ?? originOf(c),
         minute: o.minute ?? minuteNow(),
         nonce: o.nonce,
@@ -248,7 +244,7 @@ export class Host extends Sock {
         rebind: o.rebind,
         secret: o.secret,
       }).header;
-    super(relay, o.host ?? hostName(c), "/" + (o.protocol ?? "r1") + "/host", { "novadeck-tunnel-admit": header });
+    super(relay, o.host ?? hostName(c), "/v1/host", { "novadeck-tunnel-admit": header });
     const ping = o.pingMs ?? 1000;
     if (ping > 0) {
       this.opened.then(
@@ -266,21 +262,22 @@ export class Host extends Sock {
   }
   /** Wait for the next `open <token>`. */
   async nextOpen(timeoutMs = 5000): Promise<string> {
-    const m = await this.text(timeoutMs);
+    let m = await this.text(timeoutMs);
+    if (m === "admitted") m = await this.text(timeoutMs);
     if (!m.startsWith("open ")) throw new Error("expected open, got " + m);
     return m.slice(5);
   }
 }
 
 export class Guest extends Sock {
-  constructor(relay: Relay, host: string, knock?: Buffer | null, protocol: Protocol = "r1") {
-    super(relay, host, "/" + protocol + "/guest");
-    if (knock) this.opened.then(() => this.send((protocol === "r2" ? "open " : "knock ") + b64u(knock)), () => {});
+  constructor(relay: Relay, host: string, knock?: Buffer | null) {
+    super(relay, host, "/v1/guest");
+    if (knock) this.opened.then(() => this.send("open " + b64u(knock)), () => {});
   }
 }
 
-export function dial(relay: Relay, host: string, token: string | null, protocol: Protocol = "r1"): Sock {
-  return new Sock(relay, host, "/" + protocol + "/data", token === null ? {} : { "novadeck-tunnel-pair": token });
+export function dial(relay: Relay, host: string, token: string | null): Sock {
+  return new Sock(relay, host, "/v1/data", token === null ? {} : { "novadeck-tunnel-pair": token });
 }
 
 /** Host online, guest knocks, host dials: returns both ends after their `ready`. */
@@ -291,7 +288,7 @@ export async function pair(relay: Relay, host: Host, c: Computer, hostHeader = h
   await data.opened;
   const ready = await data.text();
   const g = await guest.text();
-  if (g !== "ready") throw new Error("guest got " + g);
+  if (g !== "ready host=" + b64u(c.knock)) throw new Error("guest got " + g);
   return { guest, data, ready };
 }
 

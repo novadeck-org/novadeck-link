@@ -31,13 +31,13 @@ test("cacophony Noise_NK_25519_ChaChaPoly_SHA256 vectors", () => {
     assert.equal(hex(responder.readMessage1(c1)), m1!.payload)
     const w2 = responder.writeMessage2(fromHex(m2!.payload))
     assert.equal(hex(w2.message), m2!.ciphertext)
-    const r2 = initiator.readMessage2(w2.message)
-    assert.equal(hex(r2.payload), m2!.payload)
-    assert.equal(hex(r2.transport.handshakeHash), v.handshake_hash)
+    const read = initiator.readMessage2(w2.message)
+    assert.equal(hex(read.payload), m2!.payload)
+    assert.equal(hex(read.transport.handshakeHash), v.handshake_hash)
     assert.equal(hex(w2.transport.handshakeHash), v.handshake_hash)
     // Transport messages alternate, initiator first.
     rest.forEach((m, i) => {
-      const [sender, receiver] = i % 2 === 0 ? [r2.transport, w2.transport] : [w2.transport, r2.transport]
+      const [sender, receiver] = i % 2 === 0 ? [read.transport, w2.transport] : [w2.transport, read.transport]
       const sealed = sender.send.seal(fromHex(m.payload))
       assert.equal(hex(sealed), m.ciphertext)
       assert.equal(hex(receiver.receive.open(sealed)), m.payload)

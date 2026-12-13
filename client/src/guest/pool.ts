@@ -10,7 +10,7 @@ import { acknowledgeAttempt, machineName, onPinsChanged, type SlotPins } from ".
 import { checked, selectPin, snapshot, Vault } from "./vault.ts"
 
 type Target = Waits & { readonly hostId?: string }
-type Selected = { readonly hostId: string; readonly relay: "r1" | "r2" }
+type Selected = { readonly hostId: string; readonly relay: "v1" }
 export type PoolPrepared = Prepared & Selected
 export type PoolSession = BootstrapSession & Selected
 export type PoolBuild = Build & Selected
@@ -113,7 +113,7 @@ export const openGuest = async (options: Options): Promise<PoolGuest> => {
         if (id !== undefined || options.signal?.aborted || !(error instanceof LinkError) ||
             (offered.length === 1 && !groups.length)) throw error
         const { remaining } = await import("./failover.ts").catch(() => { throw error })
-        groups = remaining(error, route.protocol, offered, ready?.owner, groups)
+        groups = remaining(error, offered, ready?.owner, groups)
         if (!groups.length) throw error
       }
     }

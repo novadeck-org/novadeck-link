@@ -56,7 +56,6 @@ describe("the storage screen in the Novadeck app", () => {
 describe("the small print under an ending", () => {
   it("keeps the code and a known reason word", () => {
     expect(closeDetail({ code: 4000, reason: "offline" }, true)).toBe("4000 offline")
-    expect(closeDetail({ code: 4002, reason: "unknown-phone" }, true)).toBe("4002 unknown-phone")
     expect(closeDetail({ code: 4005, reason: "update-host 3" }, true)).toBe("4005 update-host")
     // The relay's own closes carry a retry hint after the word (contract 1 §1.8).
     expect(closeDetail({ code: 4006, reason: "rate retry=10" }, true)).toBe("4006 rate")

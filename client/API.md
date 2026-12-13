@@ -42,7 +42,7 @@ export type Advice =
   | "moved"            // API 2: authenticated 4002 moved for this device, pair again on the new slot
   | "offline"          // 4000: "waiting for your computer"
   | "paused"           // 4007
-  | "not-this-relay"   // 4003 (reason: "secret" | "unconfigured" | other); the relay's 4002 unknown-phone
+  | "not-this-relay"   // 4003 (reason: "secret" | "unconfigured" | other)
   | "closed"           // 1000/1001: closed on purpose
 
 export type Ending = {
@@ -53,9 +53,7 @@ export type Ending = {
 }
 /** `signed`: the close came from the computer's close frame, read inside the channel. A socket's
  *  close code is anyone's on the path to send, the relay's included, so only a signed 4002 is
- *  `unpaired`. Unsigned, the relay's `4002 unknown-phone` (a knock this relay's computer doesn't
- *  hold) is `not-this-relay`, and any other 4002 is `reconnect`: the next proof gets the
- *  computer's own answer. Default false. */
+ *  `unpaired`. An unsigned 4002 gives `reconnect`. The next proof gets the computer’s own answer. Default false. */
 export function adviseClose(code: number, reason: string, opened: boolean, signed?: boolean): Ending
 /** A reason's detail word and its `key=value` words. */
 export function parseReason(reason: string): { word: string; params: Map<string, string> }
@@ -87,8 +85,8 @@ Reasons follow contract 1 §1.8: a detail word, then `key=value` words; `retry=<
 
 ## Pool guest (API 2)
 
-Version 0.4.0 of the package ships guest API 2. Check `apiVersion === 2`
-before opening a guest. The guest offers only channel 2 over both r1 and r2.
+Version 0.5.0 of the package ships guest API 2. Check `apiVersion === 2`
+before opening a guest. The guest offers only channel 2 over relay v1.
 A channel 1-only runner gives `4005 update-host` before the phone spends a
 code. Show “Update Novadeck on this computer”.
 
@@ -112,7 +110,7 @@ the `storage`, `relayUrl`, `versions`, `oldestSafe`, `clock`, `webSocket` and
   Without it the guest can try another pinned host, preferring the pairing
   host or last successful build source. A named target is mandatory for that
   call. A malformed id gives `bad-link`, a missing pin gives `pin-mismatch`.
-  Each result carries `hostId` and `relay` (`r1` or `r2`). The selection on a
+  Each result carries `hostId` and `relay` (`"v1"`). The selection on a
   prepared socket is a hint until Noise completes. Use that socket once,
   with the same guest and a compatible target.
 - After a successful wire handshake, [accept the connection](#accepting-a-wire-connection)
@@ -131,7 +129,7 @@ the `storage`, `relayUrl`, `versions`, `oldestSafe`, `clock`, `webSocket` and
   on `unknown`, with error `unresolved` until settlement or confirmed reset.
 
 Before each new socket the guest reads a fresh same-origin `/version`.
-Only an explicit legacy response selects r1. Bad capabilities or a failed
+It requires `v1` in `protocols` and an integer `maxHosts` from 1 to 65. Bad capabilities or a failed
 read give `discovery`, and an unsupported protocol set gives `update-relay`.
 Neither authorizes downgrading. A new build source gets its own awaited
 `onManifest` check before any files. See [Shared origin and machine pins](README.md#shared-origin-and-machine-pins).
@@ -209,7 +207,7 @@ all those conditions under the write lock. Sign-out never makes a named pin
 provisional again.
 
 The pin is written by the library only after a Noise handshake with the candidate key succeeds
-against this slot and origin. A failed knock or handshake leaves the pin as it was.
+against this slot and origin. A failed `open` or handshake leaves the pin as it was.
 
 **The pin is on disk before a key is made or a code is spent.** `signIn` opens its connection
 first, which writes the pin, and the write answers only once it's durable (an IndexedDB `strict`
@@ -243,7 +241,8 @@ export interface Guest {
   /** This origin's device, if any. `pending` = a sign-in whose answer may have been lost. */
   device(): Promise<Device | null>
 
-  /** Discover the relay, knock, and wait for `ready`. Use `signal` to bound the whole wait.
+  /** Discover the relay, send `open` or `open any`, and wait for `ready host=K`.
+   *  Use `signal` to bound the whole wait.
    *  Its states drive the "waiting for your computer" screen. */
   prepare(options?: Target): Promise<Prepared>
 
@@ -315,7 +314,7 @@ export type Device = {
 
 // Shorthand used in this document. Neither alias is a package export.
 type Target = Waits & { readonly hostId?: string }
-type Selected = { readonly hostId: string; readonly relay: "r1" | "r2" }
+type Selected = { readonly hostId: string; readonly relay: "v1" }
 export type Prepared = Selected & { readonly abort: () => void }   // opaque socket at `ready`
 
 export type Settled =
@@ -368,9 +367,8 @@ requires confirmation for every possibly enrolled key. Only the computer's
 `ok` or an authenticated sign-out or revocation counts. If interrupted, the
 next open completes local cleanup and preserves an uncertainty warning.
 
-An r1 relay can refuse an unknown knock with `4002 unknown-phone`. A named r2
-open can wait for that exact machine even while another is online. Neither
-response authorises a change to the phone's pins.
+A named open waits for that exact machine even while another is online.
+A relay response cannot change the phone's pins.
 
 **`signIn` does the design's whole lost-answer order itself** (§2):
 1. A pending key from an earlier try with the **same code** is tried with `hello` first (the same
@@ -412,7 +410,7 @@ Bootstrap admissions and later pin updates leave labels on their original keys.
 ```ts
 export interface WireConnection {
   readonly hostId: string
-  readonly relay: "r1" | "r2"
+  readonly relay: "v1"
   acceptWire(answer: { channel: WireChannel; deviceId: string; runnerId: string; name?: string }): Promise<void>
   /** Shaped like `@novadeck/wire`'s Channel: give it to the wire client as is.
    *  Text arrives as `string`, binary as `ArrayBuffer`. */
@@ -509,8 +507,8 @@ the close (7 ms on the Node relay). A 2 s `closeTimeout` bounds it at 2 s and ke
 which the runner's control socket needs (`1000 superseded`, `4004`, `retry=`).
 (`client/test/loops/close-lag.ts`.)
 
-The runner keeps the control socket (dial `/r1/host`, `ping` every 30 s, readmission, backoff,
-`/r1/state`). The library gives it the admission header, and owns every data socket from the
+The runner keeps the control socket (dial `/v1/host`, await `admitted`, `ping` every 30 s, readmission, backoff,
+`/v1/state`). The library gives it the admission header, and owns every data socket from the
 `open` onwards.
 
 ### Keys, slot, knock, admission
@@ -524,7 +522,6 @@ export function knockOf(hostPublicKey: Uint8Array): Uint8Array   // SHA-256("nov
 /** The `Novadeck-Tunnel-Admit` header value (contract 1's layout), signed with the slot key. */
 export function admissionHeader(options: AdmissionOptions): string
 export type AdmissionOptions = {
-  readonly protocol?: "r1" | "r2"          // default r1, signed format byte 1 or 2
   readonly slotKey: Uint8Array | { secretKey: Uint8Array; publicKey: Uint8Array }  // seed, or the pair
   readonly hostPublicKey: Uint8Array
   readonly origin: string                 // the slot's origin
@@ -536,7 +533,7 @@ export type AdmissionOptions = {
 }
 ```
 
-The layout is contract 1 §1.4, checked against `contract-tests/vectors/r1.json`. The runner keeps
+The signed format byte is `0x01`. The layout is contract 1 §1.4, checked against `contract-tests/vectors/v1.json`. The runner keeps
 the clock offset from `Novadeck-Tunnel-Time` / `/version`'s `time` and passes the corrected minute.
 
 ### The host
@@ -548,7 +545,7 @@ export type HostOptions = {
   readonly hostKey: { secretKey: Uint8Array; publicKey: Uint8Array }
   readonly slot: string
   readonly origin: string                         // from the host's own setting, never the relay
-  /** Where `/r1/data` lives, e.g. `wss://<slot>.novadeck.link/r1/data`. */
+  /** Where `/v1/data` lives, e.g. `wss://<slot>.novadeck.link/v1/data`. */
   readonly dataUrl: string
   /** Per connection: queued + in flight. Past it the connection closes (4006), as today.
    *  The runner passes its snapshot size + 8 MiB. */

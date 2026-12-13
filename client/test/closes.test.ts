@@ -9,12 +9,11 @@ import { test } from "node:test"
 import { adviseClose } from "../src/close.ts"
 import { devices, drive, pair, wire, world } from "./fixture.ts"
 
-test("only a signed 4002 is `unpaired`; the relay's knock refusal is `not-this-relay`; any other unsigned 4002 reconnects", () => {
+test("only a signed 4002 is `unpaired`, an unsigned 4002 reconnects", () => {
   assert.equal(adviseClose(4002, "revoked", true, true).advice, "unpaired")
   assert.equal(adviseClose(4002, "signed-out", true, true).advice, "unpaired")
   assert.equal(adviseClose(4002, "revoked", true).advice, "reconnect")
   assert.equal(adviseClose(4002, "signed-out", true, false).advice, "reconnect")
-  assert.equal(adviseClose(4002, "unknown-phone", true).advice, "not-this-relay")
   // 4006 stays a wait, signed or not.
   assert.equal(adviseClose(4006, "handshake", true).advice, "retry-after")
   assert.equal(adviseClose(4006, "budget retry=30", true, true).advice, "retry-after")

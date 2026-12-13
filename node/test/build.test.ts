@@ -89,7 +89,7 @@ describe("node build", () => {
     await relay.restart({ ...FAST, MODE: "owner", DOMAIN, ADMIT_SECRET: SECRET });
     const host = `Host: ${hostName(c)}\r\n`;
     const upgrade = "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
-    for (const target of ["http://[", "//[", "http://a:99999/r1/host"]) {
+    for (const target of ["http://[", "//[", "http://a:99999/v1/host"]) {
       assert.equal(await raw(relay, `GET ${target} HTTP/1.1\r\n${host}Connection: close\r\n\r\n`), "HTTP/1.1 400 Bad Request | malformed", target);
       assert.equal(await raw(relay, `GET ${target} HTTP/1.1\r\n${host}${upgrade}\r\n`), "HTTP/1.1 400 Bad Request | malformed", `${target} (upgrade)`);
     }
@@ -102,7 +102,7 @@ describe("node build", () => {
   it("HSTS=1 without TRUST_PROXY sends no Strict-Transport-Security: Node serves no TLS itself", async () => {
     const c = computer();
     await relay.restart({ ...FAST, MODE: "owner", DOMAIN, ADMIT_SECRET: SECRET, HSTS: "1" });
-    for (const path of ["/", "/version", "/r1/state", "/r1/host"]) {
+    for (const path of ["/", "/version", "/v1/state", "/v1/host"]) {
       assert.equal((await get(relay, hostName(c), path)).headers.get("strict-transport-security"), null, path);
     }
   });

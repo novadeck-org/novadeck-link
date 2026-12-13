@@ -212,7 +212,7 @@ export async function startRelay(o: RelayOptions): Promise<RunningRelay> {
     return p;
   };
 
-  // Per IP, every request under /r1/ or /r2/ (as Cloudflare's rule counts them), over a sliding 10 s.
+  // Per IP, every request under /v1/ (as Cloudflare's rule counts them), over a sliding 10 s.
   const hits = new Map<string, number[]>();
   const overRate = (ip: string, now: number): boolean => {
     const list = (hits.get(ip) ?? []).filter((t) => t > now - 10_000);
@@ -255,7 +255,7 @@ export async function startRelay(o: RelayOptions): Promise<RunningRelay> {
     return req.socket.remoteAddress ?? "";
   };
   const rateRefused = (req: http.IncomingMessage, f: FrontRequest, now: number): Answer | null => {
-    if (!f.pathname.startsWith("/r1/") && !f.pathname.startsWith("/r2/")) return null;
+    if (!f.pathname.startsWith("/v1/")) return null;
     if (settings.drained && f.upgrade) return null; // drain answers first
     return overRate(ipOf(req), now) ? refusal(429, "rate", now) : null;
   };
@@ -335,9 +335,9 @@ export async function startRelay(o: RelayOptions): Promise<RunningRelay> {
     handing: () => void,
   ): Promise<void> => {
     let d: Decision;
-    if (r.kind === "host") d = await p.slot.admitHost(r.admission, r.protocol);
-    else if (r.kind === "guest") d = await p.slot.admitGuest(r.protocol);
-    else d = await p.slot.claim(r.token, r.protocol);
+    if (r.kind === "host") d = await p.slot.admitHost(r.admission);
+    else if (r.kind === "guest") d = await p.slot.admitGuest();
+    else d = await p.slot.claim(r.token);
     if (d.kind === "refuse") return writeRaw(socket, sealed(req, refusal(d.status, d.reason, Date.now())));
     const decision = d;
     let accepted = false;
