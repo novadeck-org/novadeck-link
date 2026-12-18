@@ -115,3 +115,14 @@ test("aborting ends the attempt, and leaves a connection that is up", async () =
   await w.clock.advance(1000)
   assert.equal(peer.channel.open, true)
 })
+
+test("a host that can't keep up ends the connection once too much waits for it", async () => {
+  const w = world()
+  const { peer } = await admit(w, { maxSend: 3 * 1024 * 1024 })
+  // More than the window, so most of it waits here.
+  peer.channel.send(new Uint8Array(2 * 1024 * 1024))
+  assert.equal(peer.channel.open, true)
+  peer.channel.send(new Uint8Array(2.5 * 1024 * 1024))
+  assert.equal(peer.channel.open, false)
+  assert.deepEqual(await drive(w.clock, peer.ended).then(({ code, reason }) => [code, reason]), [4006, "budget"])
+})

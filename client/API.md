@@ -770,6 +770,7 @@ export type PeerOptions = {
   readonly webSocket: (url: string) => WebSocketLike   // `ws`, closeTimeout 2000, no compression
   readonly signal?: AbortSignal                 // ends the attempt, not a connection that is up
   readonly maxReceive?: number                  // default 40 MiB
+  readonly maxSend?: number                     // default 16 MiB waiting; past it, 4006 budget
   readonly pace?: RelayRate                     // default: read from <origin>/version
 }
 export type PeerConnection = {

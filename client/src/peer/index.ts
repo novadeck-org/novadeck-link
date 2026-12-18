@@ -36,6 +36,8 @@ export type PeerOptions = {
   readonly signal?: AbortSignal | undefined
   /** The largest message accepted from the host. Default 40 MiB. */
   readonly maxReceive?: number
+  /** Bytes that may wait here to be sent: past it the connection ends, not queues. Default 16 MiB. */
+  readonly maxSend?: number
   /** The relay's pair rate and burst. Default: read from `<origin>/version` before dialling. */
   readonly pace?: RelayRate
   readonly clock?: Clock
@@ -78,6 +80,8 @@ export const checkPeer = (proof: string, handshakeHash: Uint8Array): PeerProof |
   if (!verifyP256(publicKey, signature, peerMessage(handshakeHash))) return null
   return { deviceId: deviceIdOf(publicKey), publicKey }
 }
+
+const defaultMaxSend = 16 * 1024 * 1024
 
 const keyOf = (key: Uint8Array | string): Bytes => {
   const bytes = typeof key === "string" ? fromB64u(key) : own(key)
@@ -154,6 +158,7 @@ export const openPeer = async (options: PeerOptions): Promise<PeerConnection> =>
     signal?.removeEventListener("abort", onAbort)
   }
   const { handshakeHash, transport } = established
+  const maxSend = options.maxSend ?? defaultMaxSend
 
   const secretKey = p256.utils.randomSecretKey()
   const publicKey = p256.getPublicKey(secretKey, false)
@@ -211,7 +216,11 @@ export const openPeer = async (options: PeerOptions): Promise<PeerConnection> =>
       get open() {
         return secure.ended === null
       },
-      send: (message) => secure.send(message),
+      send: (message) => {
+        const length = typeof message === "string" ? utf8(message).length : message.length
+        if (secure.queued + length > maxSend) return secure.close(Close.limit, "budget")
+        secure.send(message)
+      },
       listen: (receive) => {
         listeners.push(receive)
         for (const data of inbox.splice(0)) receive(data)
