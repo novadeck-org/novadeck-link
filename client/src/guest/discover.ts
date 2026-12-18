@@ -6,14 +6,15 @@ import type { RelayRate } from "../pace.ts"
 import { LinkError } from "./error.ts"
 
 export type Route = { protocol: "v1"; maxHosts: number; rate: RelayRate }
-export const discover = async (origin: string, slot: string, signal?: AbortSignal): Promise<Route> => {
+export const discover = async (origin: string, slot: string, signal?: AbortSignal,
+  mode: RequestMode = "same-origin"): Promise<Route> => {
   const controller = new AbortController()
   const abort = () => controller.abort()
   if (signal?.aborted) throw new LinkError("aborted")
   signal?.addEventListener("abort", abort)
   const timeout = setTimeout(abort, 5000)
   try {
-    const response = await fetch(origin + "/version", { cache: "no-store", mode: "same-origin", redirect: "error",
+    const response = await fetch(origin + "/version", { cache: "no-store", mode, redirect: "error",
       signal: controller.signal })
     const body = await response.json()
     const route = relayRoute(response.status, body)

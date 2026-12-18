@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The peer role, on plain Node: no page, no IndexedDB (node-page.ts isn't imported).
+import assert from "node:assert/strict"
+import { test } from "node:test"
+
+import { b64u } from "../src/bytes.ts"
+import { generateHostKey, knockOf } from "../src/host/index.ts"
+import { checkPeer, LinkError, openPeer, type PeerOptions } from "../src/peer/index.ts"
+import { ClockView } from "./sim.ts"
+import { drive, origin, slot, world, type World } from "./fixture.ts"
+
+const join = (w: World, options: Partial<PeerOptions> = {}) => {
+  const view = new ClockView(w.clock)
+  return openPeer({
+    slot,
+    origin,
+    hostKey: w.hostPublicKey,
+    clock: view,
+    pace: w.relay.limits,
+    webSocket: (url) => {
+      const socket = w.relay.guestSocket(url)
+      socket.view = view
+      return socket
+    },
+    ...options,
+  })
+}
+
+const admit = async (w: World, options: Partial<PeerOptions> = {}, credential = w.runner.credential) => {
+  const peer = await drive(w.clock, join(w, options))
+  const received: unknown[] = []
+  peer.channel.listen((data) => received.push(data))
+  peer.channel.send(JSON.stringify({ token: credential, peer: peer.proof }))
+  await w.clock.advance(1000)
+  return { peer, received }
+}
+
+const refusal = (kind: string) => (error: unknown) => error instanceof LinkError && error.kind === kind
+
+test("a peer is admitted by its credential, and stays through the host's checks", async () => {
+  assert.equal("indexedDB" in globalThis, false)
+  const w = world()
+  const { peer, received } = await admit(w, { hostKey: b64u(w.hostPublicKey) })
+  assert.deepEqual(received, ['{"ok":true}'])
+  // Long enough for several of the host's nonces, each answered with this connection's key.
+  for (let minute = 0; minute < 15; minute++) await w.clock.advance(60_000)
+  assert.equal(peer.channel.open, true)
+  peer.channel.send("still here")
+  await w.clock.advance(1000)
+  assert.equal(received.at(-1), "still here")
+  assert.equal(w.host.count.wire, 1)
+  peer.channel.close()
+  assert.equal((await drive(w.clock, peer.ended)).advice, "closed")
+  await w.clock.advance(1000)
+  assert.equal(w.host.count.wire, 0)
+})
+
+test("each connection has a key of its own, so one computer may hold more than four", async () => {
+  const w = world()
+  const peers = []
+  for (let n = 0; n < 6; n++) peers.push((await admit(w)).peer)
+  assert.equal(new Set(peers.map(({ proof }) => proof.split(".")[1])).size, 6)
+  assert.ok(peers.every(({ channel }) => channel.open))
+})
+
+test("a peer with no credential the runner knows isn't bound, and the host ends it", async () => {
+  const w = world()
+  const { peer, received } = await admit(w, {}, "another")
+  assert.deepEqual(received, ['{"refused":"unknown"}'])
+  assert.equal((await drive(w.clock, peer.ended)).code, 4008)
+})
+
+test("a proof holds for its own connection alone", async () => {
+  const w = world()
+  const one = await admit(w)
+  const two = await admit(w)
+  const [first, second] = w.runner.wireConnections.map(({ connection }) => connection.handshakeHash)
+  assert.ok(checkPeer(one.peer.proof, first!))
+  assert.equal(checkPeer(one.peer.proof, second!), null)
+  assert.ok(checkPeer(two.peer.proof, second!))
+  const [, key, signature] = one.peer.proof.split(".")
+  for (const bad of ["", "p1", `k1.${key}.${signature}`, `p1.${key}`, `p1.${key}.${signature}.x`, `p1.${key}.AAAA`, `p1.${two.peer.proof.split(".")[1]}.${signature}`])
+    assert.equal(checkPeer(bad, first!), null, bad)
+  // Nor is it a phone's token.
+  assert.equal(w.runner.wireConnections[0]!.connection.checkToken(one.peer.proof, () => undefined), null)
+})
+
+test("a relay that pairs a peer with another host gets it nothing", async () => {
+  const w = world()
+  const expected = generateHostKey().publicKey
+  // It answers for the host the peer asked for, and splices it to this one.
+  w.relay.knock = b64u(knockOf(expected))
+  await assert.rejects(drive(w.clock, join(w, { hostKey: expected })), refusal("handshake"))
+  assert.equal(w.runner.wireConnections.length, 0)
+})
+
+test("a key or an origin that is none is refused before any socket", async () => {
+  const w = world()
+  const webSocket = () => assert.fail("dialled")
+  await assert.rejects(join(w, { hostKey: "short", webSocket }), refusal("bad-link"))
+  await assert.rejects(join(w, { hostKey: new Uint8Array(32), webSocket }), refusal("bad-link"))
+  await assert.rejects(join(w, { origin: "https://relay.example/path", webSocket }), refusal("bad-link"))
+})
+
+test("aborting ends the attempt, and leaves a connection that is up", async () => {
+  const w = world()
+  await assert.rejects(join(w, { signal: AbortSignal.abort() }), refusal("aborted"))
+  const attempt = new AbortController()
+  const waiting = join(w, { signal: attempt.signal })
+  attempt.abort()
+  await assert.rejects(drive(w.clock, waiting), refusal("aborted"))
+  const later = new AbortController()
+  const { peer } = await admit(w, { signal: later.signal })
+  later.abort()
+  await w.clock.advance(1000)
+  assert.equal(peer.channel.open, true)
+})

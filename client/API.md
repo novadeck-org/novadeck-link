@@ -1,14 +1,15 @@
 # `@novadeck/link-client` API
 
 The channel library for the tunnel (design: Novadeck's `architecture/tunnel-design.md`, §2, §4, §6).
-It has two roles:
+It has three roles:
 
 | Role | Runs in | Import | Who uses it |
 | --- | --- | --- | --- |
 | **host** | Node 26, inside Novadeck's runner | `@novadeck/link-client/host` | `backend/runner/src/tunnel/` (pins the package) |
 | **guest** | browsers, as `/client.js` | `@novadeck/link-client/guest` | the loader (bundles it as `/client.js`) and the app's tunnel transport (imports `/client.js`) |
+| **peer** | Node 26, inside another computer's Novadeck | `@novadeck/link-client/peer` | links between computers |
 
-Both share `@novadeck/link-client` (constants, close codes, byte helpers). Everything on the wire
+All share `@novadeck/link-client` (constants, close codes, byte helpers). Everything on the wire
 below `ready` is contract 2 in `PROTOCOL.md`; this file is the code interface only.
 
 Conventions:
@@ -753,6 +754,46 @@ export type HostEvent =
   | { type: "relay-limits"; cap: number; rate: number; burst: number }    // "this relay's limits are too tight"
   | { type: "dial-failed"; id: number }
 ```
+
+---
+
+## Peer role: `@novadeck/link-client/peer` (Node 26)
+
+Another computer joining a host: no page, no IndexedDB, nothing kept between connections.
+
+```ts
+export const openPeer: (options: PeerOptions) => Promise<PeerConnection>   // rejects with LinkError
+export type PeerOptions = {
+  readonly slot: string
+  readonly origin: string                       // the slot's origin at its relay
+  readonly hostKey: Uint8Array | string         // the host's X25519 key, or its base64url
+  readonly webSocket: (url: string) => WebSocketLike   // `ws`, closeTimeout 2000, no compression
+  readonly signal?: AbortSignal                 // ends the attempt, not a connection that is up
+  readonly maxReceive?: number                  // default 40 MiB
+  readonly pace?: RelayRate                     // default: read from <origin>/version
+}
+export type PeerConnection = {
+  readonly channel: Channel                     // @novadeck/wire's shape
+  readonly proof: string                        // `p1.<public key>.<signature>`
+  readonly ended: Promise<Ending>
+}
+export const checkPeer: (proof: string, handshakeHash: Uint8Array) => PeerProof | null
+```
+
+The host proves itself by its key, as to a phone. The peer proves itself with a credential the
+runner gave it, sent inside the channel with `proof`. The runner checks the credential first, then
+binds the connection, within the 5 s proof deadline:
+
+```ts
+const peer = checkPeer(proof, connection.handshakeHash)
+if (peer === null || !connection.bind(peer)) return false
+```
+
+**`checkPeer` alone admits nobody.** Anyone can make a key: the proof ties a connection's heartbeat
+to the end that opened it, and the credential says who that is. The key lasts for one connection, so
+`deviceId` is new each time: `pins` is asked about an id it doesn't know and must still answer, the
+limit of 4 connections per device doesn't apply to a peer, and to end a peer's connections the
+runner closes them itself.
 
 ---
 

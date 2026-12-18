@@ -6,6 +6,7 @@ import { sha256 } from "@noble/hashes/sha2.js"
 import { b64u, hex, utf8 } from "../src/bytes.ts"
 import { openGuest, type Guest } from "../src/guest/index.ts"
 import type { GuestOptions } from "../src/guest/engine.ts"
+import { checkPeer } from "../src/peer/index.ts"
 import { request, run, type DeviceRecord } from "../src/guest/store.ts"
 import { encodeOffer } from "../src/negotiate.ts"
 import {
@@ -52,6 +53,8 @@ export class StubRunner {
   readonly revoked = new Set<string>()
   readonly codes = new Set<string>()
   readonly signOuts: string[] = []
+  /** What a peer, another computer, is known by here. */
+  readonly credential = "link-credential"
   /** Devices whose row the runner won't let be replaced (a `via` device, another origin's). */
   readonly unreplaceable = new Set<string>()
   readonly spent: string[] = []
@@ -79,8 +82,8 @@ export class StubRunner {
     this.wireConnections.push(record)
     connection.channel.listen((data) => {
       if (!verified) {
-        const { token } = JSON.parse(data as string) as { token: string }
-        const proof = connection.checkToken(token, (id) => (this.revoked.has(id) ? undefined : this.devices.get(id)?.publicKey))
+        const { token, peer } = JSON.parse(data as string) as { token: string; peer?: string }
+        const proof = peer !== undefined ? (token === this.credential ? checkPeer(peer, connection.handshakeHash) : null) : connection.checkToken(token, (id) => (this.revoked.has(id) ? undefined : this.devices.get(id)?.publicKey))
         if (proof === null) {
           record.verdict = false
           connection.channel.send(JSON.stringify({ refused: "unknown" }))

@@ -21,6 +21,10 @@
     "./guest": {
       "types": "./dist/guest/index.d.ts",
       "default": "./dist/guest/index.js"
+    },
+    "./peer": {
+      "types": "./dist/peer/index.d.ts",
+      "default": "./dist/peer/index.js"
     }
   },
   "files": [

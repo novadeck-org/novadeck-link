@@ -1,5 +1,11 @@
 # @novadeck/link-client changelog
 
+## Unreleased
+
+- `@novadeck/link-client/peer`: `openPeer` joins a host from Node, for linking one computer to
+  another, and `checkPeer` is the host's check of it ([API](API.md#peer-role-novadecklink-clientpeer-node-26)).
+  Relays, the wire protocol and the other entries are unchanged.
+
 ## 0.5.0
 
 **Requires a v1 relay.** Remove the `protocol` option from `admissionHeader`.
