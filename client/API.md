@@ -595,6 +595,7 @@ export interface Host {
   closeDevice(deviceId: string, code?: number, reason?: string): void
   /** Tunnel off, machines off, "Forget every phone": every connection, default 1001. */
   closeAll(code?: number, reason?: string): void
+  closeDevices(code?: number, reason?: string): void   // every connection but peers'
 }
 ```
 
@@ -654,7 +655,7 @@ export interface HostWireConnection {
   close(code?: number, reason?: string): void
 }
 
-export type KeyProof = { readonly deviceId: string; readonly publicKey: Uint8Array; readonly replaces?: Uint8Array }
+export type KeyProof = { readonly deviceId: string; readonly publicKey: Uint8Array; readonly replaces?: Uint8Array; readonly peer?: true }
 export function parseKeyToken(token: string): { deviceId: string; signature: Uint8Array; replaces?: Uint8Array } | null
 ```
 
@@ -792,9 +793,11 @@ if (peer === null || !connection.bind(peer)) return false
 
 **`checkPeer` alone admits nobody.** Anyone can make a key: the proof ties a connection's heartbeat
 to the end that opened it, and the credential says who that is. The key lasts for one connection, so
-`deviceId` is new each time: `pins` is asked about an id it doesn't know and must still answer, the
-limit of 4 connections per device doesn't apply to a peer, and to end a peer's connections the
-runner closes them itself.
+`deviceId` is new each time: the limit of 4 connections per device doesn't apply to a peer, and to end
+one peer's connections the runner closes them itself.
+
+A bound peer isn't a phone: `pins` is never asked about it, `fencePins` doesn't hold it back (the
+change the fence is for may be made with that very computer), and `closeDevices` leaves it up.
 
 ---
 

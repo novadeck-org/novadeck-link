@@ -116,6 +116,32 @@ test("aborting ends the attempt, and leaves a connection that is up", async () =
   assert.equal(peer.channel.open, true)
 })
 
+test("a peer is no phone: no pins, not held by a fence, and up when every phone is closed", async () => {
+  const asked: string[] = []
+  const w = world({
+    pool: {
+      runnerId: "00000000-0000-4000-8000-000000000001",
+      pins: (device) => {
+        asked.push(device)
+        throw new Error("unknown device")
+      },
+    },
+  })
+  const before = await admit(w)
+  w.host.fencePins()
+  const during = await admit(w)
+  assert.deepEqual(during.received, ['{"ok":true}'])
+  w.host.resumePins()
+  w.host.refreshPins()
+  w.host.closeDevices()
+  await w.clock.advance(1000)
+  assert.deepEqual([before.peer.channel.open, during.peer.channel.open], [true, true])
+  assert.deepEqual(asked, [])
+  w.host.closeAll()
+  await w.clock.advance(1000)
+  assert.deepEqual([before.peer.channel.open, during.peer.channel.open], [false, false])
+})
+
 test("a host that can't keep up ends the connection once too much waits for it", async () => {
   const w = world()
   const { peer } = await admit(w, { maxSend: 3 * 1024 * 1024 })

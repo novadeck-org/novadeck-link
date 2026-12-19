@@ -58,7 +58,8 @@ export type Channel = {
   close(): void
 }
 
-export type KeyProof = { readonly deviceId: string; readonly publicKey: Uint8Array; readonly replaces?: Uint8Array }
+/** `peer` marks a proof of `checkPeer`'s: another computer, which gets no pins and no fence holds. */
+export type KeyProof = { readonly deviceId: string; readonly publicKey: Uint8Array; readonly replaces?: Uint8Array; readonly peer?: true }
 
 export interface HostWireConnection {
   readonly channel: Channel
@@ -152,6 +153,8 @@ export interface Host {
   readonly count: { readonly wire: number; readonly bootstrap: number; readonly pending: number }
   closeDevice(deviceId: string, code?: number, reason?: string): void
   closeAll(code?: number, reason?: string): void
+  /** Every connection but those bound to a peer's proof. */
+  closeDevices(code?: number, reason?: string): void
 }
 
 const defaultDial = (url: string, headers: Record<string, string>): WebSocketLike => {
@@ -264,6 +267,10 @@ class HostImpl implements Host {
     for (const c of [...this.connections]) c.close(code, reason)
   }
 
+  closeDevices(code: number = Close.away, reason = "off"): void {
+    for (const c of [...this.connections]) if (!c.peer) c.close(code, reason)
+  }
+
   forget(connection: Connection): void {
     this.connections.delete(connection)
     if (connection.deviceId !== null) {
@@ -317,6 +324,8 @@ class Connection {
   stage: Stage = "dialing"
   mode: "wire" | "bootstrap" | null = null
   deviceId: string | null = null
+  /** Bound to another computer's proof, not a phone's. */
+  peer = false
   // A sign-out committing on this connection: the device's revocation leaves it to answer, and it
   // closes itself once its answer is written.
   signingOut = false
@@ -526,7 +535,7 @@ class Connection {
   }
 
   refreshPins(initial = false): void {
-    if (this.version !== 2 || this.stage !== "bound" || this.deviceId === null || !this.channel) return
+    if (this.version !== 2 || this.stage !== "bound" || this.deviceId === null || !this.channel || this.peer) return
     if (this.host.pinsFenced || this.#refresh !== null) return
     // Bind is synchronous. The initial control goes straight to the socket
     // before success. Only later refreshes wait for buffer or pacing capacity.
@@ -553,7 +562,8 @@ class Connection {
   #bind(proof: KeyProof): boolean {
     if (this.stage === "ended") return false
     if (this.stage === "bound") return this.deviceId === proof.deviceId && this.publicKey !== null && equal(this.publicKey, proof.publicKey)
-    if (this.version === 2 && this.host.pinsFenced) {
+    // A fence holds phones back while their hosts change, which peers may be what changes them.
+    if (this.version === 2 && this.host.pinsFenced && !proof.peer) {
       this.close(Close.away, "off")
       return false
     }
@@ -581,9 +591,10 @@ class Connection {
     }
     this.deviceId = proof.deviceId
     this.publicKey = proof.publicKey
+    this.peer = proof.peer === true
     this.stage = "bound"
     this.#clearDeadline()
-    if (this.version === 2) {
+    if (this.version === 2 && !this.peer) {
       this.refreshPins(true)
       if (!this.#lastPins || this.#isEnded()) {
         this.close(Close.away, "off")

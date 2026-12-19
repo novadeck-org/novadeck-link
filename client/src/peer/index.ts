@@ -16,7 +16,7 @@ import { LinkError } from "../guest/error.ts"
 import { HandshakeError, initiate } from "../handshake.ts"
 import { serializeOrigin } from "../negotiate.ts"
 import { Pacer, type RelayRate } from "../pace.ts"
-import { decodePins, hostId, validHostKey } from "../pins.ts"
+import { hostId, validHostKey } from "../pins.ts"
 import { againMessage, deviceIdOf, publicKeyLength, signatureLength, verifyP256 } from "../proofs.ts"
 import { realClock, RelaySocket, type Clock, type Timer, type WebSocketLike } from "../relay.ts"
 
@@ -58,7 +58,7 @@ export type PeerConnection = {
 }
 
 /** A peer's key, proven over one connection: pass it to `HostWireConnection.bind`. */
-export type PeerProof = { readonly deviceId: string; readonly publicKey: Uint8Array }
+export type PeerProof = { readonly deviceId: string; readonly publicKey: Uint8Array; readonly peer: true }
 
 const peerMessage = (handshakeHash: Uint8Array): Bytes => concat(utf8("peer"), handshakeHash)
 
@@ -78,7 +78,7 @@ export const checkPeer = (proof: string, handshakeHash: Uint8Array): PeerProof |
   const signature = fromB64u(parts[2]!)
   if (publicKey?.length !== publicKeyLength || signature?.length !== signatureLength) return null
   if (!verifyP256(publicKey, signature, peerMessage(handshakeHash))) return null
-  return { deviceId: deviceIdOf(publicKey), publicKey }
+  return { deviceId: deviceIdOf(publicKey), publicKey, peer: true }
 }
 
 const defaultMaxSend = 16 * 1024 * 1024
@@ -173,8 +173,8 @@ export const openPeer = async (options: PeerOptions): Promise<PeerConnection> =>
     clock,
     maxReceive: options.maxReceive ?? policy.maxReceive,
     pacer: new Pacer(rate, clock),
-    controls: ["keepalive", "pins"],
-    readPins: decodePins,
+    // No pins: they are for phones, which look for a host by them. A peer knows its one host.
+    controls: ["keepalive"],
     onMessage: (data) => {
       if (listeners.length === 0) inbox.push(data)
       else for (const listen of listeners) listen(data)
@@ -183,7 +183,6 @@ export const openPeer = async (options: PeerOptions): Promise<PeerConnection> =>
       lastHeard = clock.now()
     },
     onControl: (frame) => {
-      // The host's pins are for phones, which look for a host by them: a peer knows its one host.
       if (frame.type !== "keepalive") return
       const { nonce } = frame
       secure.sendControl(encodeAnswer(nonce, nonce && sign(secretKey, againMessage(nonce, handshakeHash))))
