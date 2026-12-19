@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url"
 
 import { openGuest, type Guest } from "../src/guest/index.ts"
 import { admissionHeader, createHost, generateHostKey, generateSlotKey, slotOf, wsDial, type Host, type HostEvent, type WsClass } from "../src/host/index.ts"
+import { openPeer, type WebSocketLike } from "../src/peer/index.ts"
 import { StubRunner } from "./fixture.ts"
 
 const root = fileURLToPath(new URL("../../", import.meta.url))
@@ -123,6 +124,8 @@ const computer = async (options: { dial?: "ws" } = {}) => {
   return {
     runnerId,
     slot,
+    origin,
+    hostKey: hostKey.publicKey,
     runner,
     host,
     events,
@@ -244,6 +247,35 @@ test("against the Node relay: the documented Node dial, wsDial(ws), carries a wh
     const build = await g.fetchBuild()
     assert.equal(build.files.size, 2)
     w.channel.close()
+  } finally {
+    c.close()
+  }
+})
+
+test("against the Node relay: another computer joins on ws, and moves 8 MiB", opts, async () => {
+  const c = await computer({ dial: "ws" })
+  try {
+    const Socket = wsClass as unknown as new (url: string, options: object) => WebSocketLike
+    const peer = await openPeer({
+      slot: c.slot,
+      origin: c.origin,
+      hostKey: c.hostKey,
+      webSocket: (url) => new Socket(url, { closeTimeout: 2000, perMessageDeflate: false }),
+    })
+    let bytes = 0
+    const admitted = Promise.withResolvers<unknown>()
+    const all = Promise.withResolvers<void>()
+    peer.channel.listen((data) => {
+      if (typeof data === "string") return admitted.resolve(data)
+      bytes += (data as ArrayBuffer).byteLength
+      if (bytes === 8 * 1024 * 1024) all.resolve()
+    })
+    peer.channel.send(JSON.stringify({ token: c.runner.credential, peer: peer.proof }))
+    assert.equal(await admitted.promise, '{"ok":true}')
+    peer.channel.send(`download ${8 * 1024 * 1024}`)
+    await all.promise
+    peer.channel.close()
+    assert.equal((await peer.ended).advice, "closed")
   } finally {
     c.close()
   }

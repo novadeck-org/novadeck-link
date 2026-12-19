@@ -9,6 +9,7 @@ export const entries: Readonly<Record<string, string>> = {
   [fileURLToPath(new URL("../../src/index.ts", import.meta.url))]: "@novadeck/link-client",
   [fileURLToPath(new URL("../../src/host/index.ts", import.meta.url))]: "@novadeck/link-client/host",
   [fileURLToPath(new URL("../../src/guest/index.ts", import.meta.url))]: "@novadeck/link-client/guest",
+  [fileURLToPath(new URL("../../src/peer/index.ts", import.meta.url))]: "@novadeck/link-client/peer",
 }
 
 /** The installed project's folder, or null to test the source. */

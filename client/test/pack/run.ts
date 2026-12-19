@@ -55,7 +55,7 @@ const manifest = JSON.parse(readFileSync(join(unpacked, "package.json"), "utf8")
 assert.equal(manifest.name, "@novadeck/link-client")
 assert.equal(manifest.license, "GPL-3.0-or-later")
 assert.equal(manifest.type, "module")
-assert.deepEqual(Object.keys(manifest.exports), [".", "./host", "./guest"])
+assert.deepEqual(Object.keys(manifest.exports), [".", "./host", "./guest", "./peer"])
 for (const [entry, target] of Object.entries(manifest.exports)) {
   assert.ok(files.includes(target.types.slice(2)) && files.includes(target.default.slice(2)), `${entry}'s files are in the tarball`)
 }
@@ -82,6 +82,7 @@ const expected = {
   "@novadeck/link-client": ["Close", "adviseClose", "b64u", "channelVersions", "deviceIdOf", "fromB64u", "oldestSafeVersion", "parseReason"],
   "@novadeck/link-client/host": ["Close", "admissionHeader", "adviseClose", "b64u", "bootstrapOps", "channelVersions", "createHost", "generateHostKey", "generateSlotKey", "knockOf", "oldestSafeVersion", "parseKeyToken", "slotOf", "wsDial"],
   "@novadeck/link-client/guest": ["Close", "LinkError", "adviseClose", "apiVersion", "channelVersions", "deleteStorage", "openGuest", "requestPair", "requestUnpair", "stored"],
+  "@novadeck/link-client/peer": ["LinkError", "checkPeer", "openPeer"],
 }
 writeFileSync(join(project, "imports.mjs"), `
 import assert from "node:assert/strict"
@@ -109,7 +110,8 @@ writeFileSync(join(project, "consumer.ts"), `
 import { Close, adviseClose, b64u, type Ending } from "@novadeck/link-client"
 import { admissionHeader, bootstrapOps, createHost, generateHostKey, wsDial, type AdmissionOptions, type Host, type HostEvent, type HostOptions, type PinSet, type SignedBuild, type WsClass } from "@novadeck/link-client/host"
 import { LinkError, openGuest, requestPair, requestUnpair, type Guest, type GuestOptions, type SignedEnvelope, type WebSocketLike, type WireConnection } from "@novadeck/link-client/guest"
-// @ts-expect-error: only the three entries are exported
+import { checkPeer, openPeer, type PeerConnection, type PeerOptions, type PeerProof } from "@novadeck/link-client/peer"
+// @ts-expect-error: only the four entries are exported
 import "@novadeck/link-client/dist/noise.js"
 
 export const ending: Ending = adviseClose(Close.lost, "heartbeat", true)
@@ -122,6 +124,8 @@ export const pooled = (options: HostOptions, runnerId: string, pins: (id: string
   host.resumePins()
   host.refreshPins()
 }
+export const joined = (options: PeerOptions): Promise<PeerConnection> => openPeer(options)
+export const proven = (proof: string, hash: Uint8Array): PeerProof | null => checkPeer(proof, hash)
 export const admit = (options: AdmissionOptions) => admissionHeader(options)
 export const noProtocol: "protocol" extends keyof AdmissionOptions ? false : true = true
 export const version = (wire: WireConnection): "v1" => wire.relay
@@ -168,10 +172,10 @@ run("node", ["--import", "./test/pack/hooks.ts", "--test", "--test-concurrency=4
 const redirects = readFileSync(join(project, "redirects.log"), "utf8").trim().split("\n")
 const processes = new Set(redirects.map((line) => line.split(" ")[0])).size
 const targets = new Set(redirects.map((line) => line.split(" ")[1]))
-// The tests import host and guest (no test file imports the shared entry; steps 3 and 4 cover it).
+// The tests import host, guest and peer (no test file imports the shared entry; steps 3 and 4 cover it).
 assert.deepEqual([...targets].sort(), [
-  "@novadeck/link-client/guest", "@novadeck/link-client/host",
-], "host and guest were taken from the package")
+  "@novadeck/link-client/guest", "@novadeck/link-client/host", "@novadeck/link-client/peer",
+], "host, guest and peer were taken from the package")
 assert.ok(processes > 1, "the test files' own processes took the hook")
 const testFiles = readdirSync(join(client, "test"), { recursive: true }).filter((f) => String(f).endsWith(".test.ts"))
 console.log(`ok suite: the client tests pass with the entries from the package (${processes} processes of ${testFiles.length} test files redirected)`)
