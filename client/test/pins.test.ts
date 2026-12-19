@@ -152,6 +152,15 @@ for (const commit of [true, false]) test(`a vote fences a stalled refresh until 
   assert.deepEqual(g.ended, { code: 4002, reason: "revoked" })
 })
 
+test("closing every device closes the phones that are bound", async () => {
+  const { w } = poolWorld()
+  const g = await provenRawGuest(w, { versions })
+  assert.equal(g.ended, null)
+  w.host.closeDevices()
+  await w.clock.advance(100)
+  assert.deepEqual(g.ended, { code: 1001, reason: "off" })
+})
+
 test("a restored fence and a reentrant fence inside the initial snapshot callback both prevent its write", async () => {
   const { w, self, pool } = poolWorld()
   w.host.fencePins()

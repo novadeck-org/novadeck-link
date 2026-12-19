@@ -770,6 +770,7 @@ export type PeerOptions = {
   readonly hostKey: Uint8Array | string         // the host's X25519 key, or its base64url
   readonly webSocket: (url: string) => WebSocketLike   // `ws`, closeTimeout 2000, no compression
   readonly signal?: AbortSignal                 // ends the attempt, not a connection that is up
+  readonly timeoutMs?: number                   // for the relay to join the two; default 30 s
   readonly maxReceive?: number                  // default 40 MiB
   readonly maxSend?: number                     // default 16 MiB waiting; past it, 4006 budget
   readonly pace?: RelayRate                     // default: read from <origin>/version
@@ -793,11 +794,15 @@ if (peer === null || !connection.bind(peer)) return false
 
 **`checkPeer` alone admits nobody.** Anyone can make a key: the proof ties a connection's heartbeat
 to the end that opened it, and the credential says who that is. The key lasts for one connection, so
-`deviceId` is new each time: the limit of 4 connections per device doesn't apply to a peer, and to end
-one peer's connections the runner closes them itself.
+`deviceId` is new each time: the limit of 4 connections per device doesn't apply to a peer. **The
+runner limits how many connections one credential holds**, as peers share the host's 32 connections and
+the relay's 16 with phones, and to end one peer's connections it closes them itself.
+
+A message to the host is at most 256 KiB, as a phone's: a larger one ends the connection, 4006 `size`.
 
 A bound peer isn't a phone: `pins` is never asked about it, `fencePins` doesn't hold it back (the
-change the fence is for may be made with that very computer), and `closeDevices` leaves it up.
+change the fence is for may be made with that very computer), and `closeDevices` leaves it up. One
+still joining is closed with 4008, so it comes back.
 
 ---
 

@@ -268,7 +268,8 @@ class HostImpl implements Host {
   }
 
   closeDevices(code: number = Close.away, reason = "off"): void {
-    for (const c of [...this.connections]) if (!c.peer) c.close(code, reason)
+    // One that hasn't said who it is may be a peer: it is told to come back, not to stay away.
+    for (const c of [...this.connections]) if (!c.peer) c.close(c.deviceId === null ? Close.lost : code, reason)
   }
 
   forget(connection: Connection): void {

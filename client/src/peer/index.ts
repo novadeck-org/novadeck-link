@@ -9,7 +9,7 @@ import { p256 } from "@noble/curves/nist.js"
 import { b64u, concat, fromB64u, own, utf8, type Bytes } from "../bytes.ts"
 import { SecureChannel, type ChannelEnd } from "../channel.ts"
 import { adviseClose, type Ending } from "../close.ts"
-import { Close, guest as policy } from "../constants.ts"
+import { Close, guest as policy, host as hostPolicy, receiptStep } from "../constants.ts"
 import { encodeAnswer, encodeMode } from "../frames.ts"
 import { discover } from "../guest/discover.ts"
 import { LinkError } from "../guest/error.ts"
@@ -34,12 +34,14 @@ export type PeerOptions = {
   readonly webSocket: (url: string) => WebSocketLike
   /** Ends the attempt, not a connection that is up. */
   readonly signal?: AbortSignal | undefined
+  /** How long the relay may take to join this end to the host, once dialled. Default 30 s. */
+  readonly timeoutMs?: number
   /** The largest message accepted from the host. Default 40 MiB. */
   readonly maxReceive?: number
   /** Bytes that may wait here to be sent: past it the connection ends, not queues. Default 16 MiB. */
   readonly maxSend?: number
   /** The relay's pair rate and burst. Default: read from `<origin>/version` before dialling. */
-  readonly pace?: RelayRate
+  readonly pace?: RelayRate | undefined
   readonly clock?: Clock
 }
 
@@ -89,13 +91,19 @@ const keyOf = (key: Uint8Array | string): Bytes => {
   return bytes
 }
 
-// The relay's splice: knock with the host's id, and wait until the relay pairs the two sockets.
-const splice = (socket: RelaySocket, id: string, signal: AbortSignal | undefined): Promise<void> =>
+const defaultTimeoutMs = 30_000
+
+// The relay's splice: knock with the host's id, and wait until the relay pairs the two sockets. A
+// relay that never answers, or holds the wait for a host that is away, is given up on.
+const splice = (socket: RelaySocket, id: string, signal: AbortSignal | undefined, clock: Clock, timeoutMs: number): Promise<void> =>
   new Promise((resolve, reject) => {
     let settled = false
+    let opened = false
+    const timer = clock.setTimeout(() => settle(new LinkError("ended", adviseClose(Close.offline, "timeout", opened))), timeoutMs)
     const settle = (error?: LinkError) => {
       if (settled) return
       settled = true
+      clock.clearTimeout(timer)
       signal?.removeEventListener("abort", onAbort)
       if (error === undefined) return resolve()
       reject(error)
@@ -105,6 +113,7 @@ const splice = (socket: RelaySocket, id: string, signal: AbortSignal | undefined
     if (signal?.aborted) return onAbort()
     signal?.addEventListener("abort", onAbort, { once: true })
     socket.onOpen(() => {
+      opened = true
       if (!settled) socket.sendText(`open ${id}`)
     })
     socket.onText((text) => {
@@ -137,6 +146,9 @@ export const openPeer = async (options: PeerOptions): Promise<PeerConnection> =>
   if (origin === null) throw new LinkError("bad-link")
   const rate = options.pace ?? (await discover(origin, slot, signal, "cors")).rate
   if (signal?.aborted) throw new LinkError("aborted")
+  const pacer = new Pacer(rate, clock)
+  // As the host refuses a relay: with less than this, a message might never fit.
+  if (!(pacer.budget >= receiptStep)) throw new LinkError("ended", adviseClose(Close.update, "relay-limits", true))
   let ws: WebSocketLike
   try {
     ws = options.webSocket(`${origin.replace(/^http/, "ws")}/v1/guest`)
@@ -144,7 +156,7 @@ export const openPeer = async (options: PeerOptions): Promise<PeerConnection> =>
     throw new LinkError("ended", adviseClose(1006, "", false))
   }
   const socket = new RelaySocket(ws)
-  await splice(socket, hostId(hostKey), signal)
+  await splice(socket, hostId(hostKey), signal, clock, options.timeoutMs ?? defaultTimeoutMs)
 
   const onAbort = () => socket.close(Close.normal, "aborted")
   signal?.addEventListener("abort", onAbort, { once: true })
@@ -172,7 +184,7 @@ export const openPeer = async (options: PeerOptions): Promise<PeerConnection> =>
     transport,
     clock,
     maxReceive: options.maxReceive ?? policy.maxReceive,
-    pacer: new Pacer(rate, clock),
+    pacer,
     // No pins: they are for phones, which look for a host by them. A peer knows its one host.
     controls: ["keepalive"],
     onMessage: (data) => {
@@ -217,6 +229,7 @@ export const openPeer = async (options: PeerOptions): Promise<PeerConnection> =>
       },
       send: (message) => {
         const length = typeof message === "string" ? utf8(message).length : message.length
+        if (length > hostPolicy.maxReceive) return secure.close(Close.limit, "size")
         if (secure.queued + length > maxSend) return secure.close(Close.limit, "budget")
         secure.send(message)
       },
