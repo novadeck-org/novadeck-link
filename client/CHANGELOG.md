@@ -1,6 +1,6 @@
 # @novadeck/link-client changelog
 
-## Unreleased
+## 0.6.0
 
 - `@novadeck/link-client/peer`: `openPeer` joins a host from Node, for linking one computer to
   another, and `checkPeer` is the host's check of it ([API](API.md#peer-role-novadecklink-clientpeer-node-26)).
