@@ -5,8 +5,7 @@
 - `@novadeck/link-client/peer`: `openPeer` joins a host from Node, for linking one computer to
   another, and `checkPeer` is the host's check of it ([API](API.md#peer-role-novadecklink-clientpeer-node-26)).
   Relays and the wire protocol are unchanged.
-- The host tells a bound peer from a phone: it gets no pins, `fencePins` doesn't hold it back, and
-  the new `host.closeDevices()` ends every connection but peers'.
+- The host tells a bound peer from a phone: it gets no pins, and `fencePins` doesn't hold it back.
 
 ## 0.5.0
 

@@ -153,8 +153,6 @@ export interface Host {
   readonly count: { readonly wire: number; readonly bootstrap: number; readonly pending: number }
   closeDevice(deviceId: string, code?: number, reason?: string): void
   closeAll(code?: number, reason?: string): void
-  /** Every connection but those bound to a peer's proof. */
-  closeDevices(code?: number, reason?: string): void
 }
 
 const defaultDial = (url: string, headers: Record<string, string>): WebSocketLike => {
@@ -265,11 +263,6 @@ class HostImpl implements Host {
 
   closeAll(code: number = Close.away, reason = "off"): void {
     for (const c of [...this.connections]) c.close(code, reason)
-  }
-
-  closeDevices(code: number = Close.away, reason = "off"): void {
-    // One that hasn't said who it is may be a peer: it is told to come back, not to stay away.
-    for (const c of [...this.connections]) if (!c.peer) c.close(c.deviceId === null ? Close.lost : code, reason)
   }
 
   forget(connection: Connection): void {

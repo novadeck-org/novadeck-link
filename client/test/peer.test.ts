@@ -116,7 +116,7 @@ test("aborting ends the attempt, and leaves a connection that is up", async () =
   assert.equal(peer.channel.open, true)
 })
 
-test("a peer is no phone: no pins, not held by a fence, and up when every phone is closed", async () => {
+test("a peer is no phone: no pins, and not held by a fence", async () => {
   const asked: string[] = []
   const w = world({
     pool: {
@@ -133,7 +133,6 @@ test("a peer is no phone: no pins, not held by a fence, and up when every phone 
   assert.deepEqual(during.received, ['{"ok":true}'])
   w.host.resumePins()
   w.host.refreshPins()
-  w.host.closeDevices()
   await w.clock.advance(1000)
   assert.deepEqual([before.peer.channel.open, during.peer.channel.open], [true, true])
   assert.deepEqual(asked, [])
@@ -218,14 +217,6 @@ test("a connection that goes quiet ends, so the peer joins again", async () => {
   await w.clock.advance(60_000)
   assert.equal(peer.channel.open, false)
   assert.deepEqual(await peer.ended.then(({ reason, advice }) => [reason, advice]), ["heartbeat", "reconnect"])
-})
-
-test("a peer still joining when phones are closed is told to come back", async () => {
-  const w = world()
-  const peer = await drive(w.clock, join(w))
-  await w.clock.advance(100)
-  w.host.closeDevices()
-  assert.equal((await drive(w.clock, peer.ended)).advice, "reconnect")
 })
 
 test("a relay's endless answer is cut off", async () => {

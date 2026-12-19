@@ -595,7 +595,6 @@ export interface Host {
   closeDevice(deviceId: string, code?: number, reason?: string): void
   /** Tunnel off, machines off, "Forget every phone": every connection, default 1001. */
   closeAll(code?: number, reason?: string): void
-  closeDevices(code?: number, reason?: string): void   // every connection but peers'
 }
 ```
 
@@ -800,9 +799,8 @@ the relay's 16 with phones, and to end one peer's connections it closes them its
 
 A message to the host is at most 256 KiB, as a phone's: a larger one ends the connection, 4006 `size`.
 
-A bound peer isn't a phone: `pins` is never asked about it, `fencePins` doesn't hold it back (the
-change the fence is for may be made with that very computer), and `closeDevices` leaves it up. One
-still joining is closed with 4008, so it comes back.
+A bound peer isn't a phone: `pins` is never asked about it, and `fencePins` doesn't hold it back, as
+the change the fence is for may be made with that very computer.
 
 ---
 
